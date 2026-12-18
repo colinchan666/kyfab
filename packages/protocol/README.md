@@ -1,7 +1,7 @@
 # Kyfab protocol
 
 > Status: contract v0.1 is being reviewed for parallel implementation.  
-> Machine-readable artifacts (OpenAPI 3.1, JSON Schema, AsyncAPI) are W1–4 deliverables generated from the reviewed contract.
+> The W2 contract cut provides generated OpenAPI 3.1, JSON Schema, AsyncAPI, fixtures, and mocks for independent development. The contract is validated and frozen at W4 after the M1 PoC.
 
 The current normative contract is [Interface contracts](../../docs/architecture/interface-contracts.md). Supporting definitions:
 

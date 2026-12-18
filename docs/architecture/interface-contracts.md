@@ -1,8 +1,8 @@
 # 接口契约（Phase 1，v0.1）
 
-> 状态：v0.1，供并行开发使用；W1–4 评审后冻结为 v0.1 contract baseline。  
+> 状态：v0.1，供并行开发使用；W2 发布 contract cut 和 mock，W4 根据 M1 PoC 结果冻结为 v0.1 contract baseline。
 > 相关：[开发规范](../engineering/development-standards.md)、[状态机](state-machines.md)、[数据模型](data-model.md)。  
-> 本文是语义与字段契约；OpenAPI 3.1 / JSON Schema / AsyncAPI 是 W1–4 由契约生成的机器可读产物。生成后、未重新生成前，以本文为准，不得私自改变字段语义。
+> 本文是语义与字段契约；OpenAPI 3.1 / JSON Schema / AsyncAPI 在 W2 生成第一批可供各角色独立开发的产物，W4 随契约冻结。生成后、未重新生成前，以本文为准，不得私自改变字段语义。
 
 ## 1. 通用约定
 
@@ -473,7 +473,7 @@ MCP 失败必须返回结构化错误，不把控制面错误文本直接作为�
 
 ## 10. 契约变更
 
-1. v0.1 在 W1–4 评审后冻结；冻结后，任何跨模块字段/状态/路径变更必须走 PR + 契约变更说明，并由相关 DRI 批准。
+1. v0.1 在 W2 发布 contract cut 和 mock；W4 根据 PoC 结果冻结；冻结后，任何跨模块字段/状态/路径变更必须走 PR + 契约变更说明，并由相关 DRI 批准。
 2. 向后兼容变更可以增加字段/事件；删除字段、改变状态含义、改变必填性、改变权限模型必须提升主版本或提供兼容迁移。
 3. `packages/protocol/` 的 OpenAPI/AsyncAPI/JSON Schema 是机器可读产物；文档与生成物不一致时，必须先修契约，再生成并提交。
 4. 客户端/Agent 只能用生成物或公开契约字段；禁止依赖数据库表名、内部 RPC、DSH 私有接口或未声明的响应字段。

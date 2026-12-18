@@ -52,7 +52,7 @@
 1. **契约先于实现。** 一个接口或事件在实现前必须进入 `docs/architecture/interface-contracts.md`；跨模块实现前由相关 DRI 和 A 评审。
 2. **REST API 版本在路径中。** Phase 1 使用 `/api/v1`；破坏性变更只能发布新主版本或通过明确的兼容迁移，不能静默修改字段语义。
 3. **事件类型带 schema version。** 新增可选字段可使用兼容演进；删除或改变必填字段需要新事件版本。
-4. **OpenAPI 和 AsyncAPI/JSON Schema 是从契约生成的机器可读产物。** 生成物不手工修改；生成规则和校验在 W1–4 固化。
+4. **OpenAPI 和 AsyncAPI/JSON Schema 是从契约生成的机器可读产物。** 生成物不手工修改；生成规则和校验在 W1–2 固化，W2 发布可供各角色独立开发的 contract cut 和 mock，W4 随 M1 PoC 冻结。
 5. **统一协议规范。** HTTP API、领域事件、Agent A2A 消息和 Agent Gateway 命令使用本仓库的字段命名和信封约定，不各自发明格式。
 6. **契约只由 DRI 改。** 任务/授权契约由 C 负责，Agent/消息契约由 B 负责，IAM/通用信封由 A 负责，客户端只消费并反馈。跨域变更需要相关双方评审。
 7. **禁止未公开字段依赖。** 页面和 Agent 工具不得假设响应中存在未在契约声明的字段；临时 mock 也必须由正式 schema 生成。
