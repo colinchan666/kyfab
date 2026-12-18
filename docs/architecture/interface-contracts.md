@@ -1,0 +1,480 @@
+# 接口契约（Phase 1，v0.1）
+
+> 状态：v0.1，供并行开发使用；W1–4 评审后冻结为 v0.1 contract baseline。  
+> 相关：[开发规范](../engineering/development-standards.md)、[状态机](state-machines.md)、[数据模型](data-model.md)。  
+> 本文是语义与字段契约；OpenAPI 3.1 / JSON Schema / AsyncAPI 是 W1–4 由契约生成的机器可读产物。生成后、未重新生成前，以本文为准，不得私自改变字段语义。
+
+## 1. 通用约定
+
+- Base path：`/api/v1`。JSON 使用 UTF-8；字段名 `snake_case`；未知字段默认拒绝。
+- ID：UUIDv7 字符串。时间：RFC3339 UTC（如 `2026-12-18T08:00:00Z`）。
+- 枚举：小写 `snake_case`，与状态机文档一致。
+- 资源路径必须带项目/团队/企业作用域；请求身份从 Bearer token 解析，不能通过 body/query 伪造租户或成员身份。
+- 读接口不授予写权限；每个写接口必须在服务端重新做资源级授权。
+- 写接口（POST/PATCH/DELETE）要求 `Idempotency-Key`。创建/状态迁移类请求还要带 `expected_version`；成功后在服务端保存幂等结果。
+- 分页列表：`GET ...?limit=50&cursor=...`，响应 `{ "items": [...], "next_cursor": "..." | null }`。
+- 跨企业/跨项目资源访问按 `404 not_found` 处理，避免泄漏资源存在性；调用者有资源存在性但缺少角色时返回 `403 forbidden`。
+
+### 1.1 错误格式
+
+```json
+{
+  "error": {
+    "code": "task_version_conflict",
+    "message": "Task state changed; refresh and retry.",
+    "details": {"current_version": 5},
+    "request_id": "req_..."
+  }
+}
+```
+
+至少约定以下错误码：`validation_failed`、`unauthenticated`、`forbidden`、`not_found`、`version_conflict`、`state_conflict`、`idempotency_conflict`、`quota_exceeded`、`rate_limited`、`dependency_unavailable`、`internal_error`。HTTP 状态映射：400/401/403/404/409/429/503/500。
+
+### 1.2 Actor
+
+```json
+{"type": "user", "id": "019..."}
+```
+
+`type` 为 `user`、`agent` 或 `system`。Agent 的 actor 还必须能在调用上下文中解析出 owner user；审计记录同时保存 agent 和 owner。
+
+## 2. 身份和认证
+
+- 桌面客户端：OIDC Authorization Code + PKCE；系统浏览器完成登录，深链回调桌面客户端；access token 通过 `Authorization: Bearer <token>` 调用 API。刷新令牌存系统 Keychain，不写日志。
+- Agent Node：使用 runtime 凭据接入 `/api/v1/agent-gateway` WebSocket；不是用户 token。
+- Agent Tool：使用短时 Run Token 调用 MCP 工具和知识接口；不能作为用户 token 使用。
+- Node / Run Token 的最小声明包括：`enterprise_id`、`project_id`、`runtime_id` 或 `run_id`、`agent_id`、`role`、run scope、`exp`。服务端始终重新校验资源和项目状态。
+- 任何 token、模型密钥、Git 凭据、API key 不进入日志、错误响应、调试 dump 或代码仓库。
+
+## 3. 接口矩阵
+
+### 3.1 IAM、企业、团队、Runtime、设置
+
+| Method | Path | 作用 | 主要 actor |
+|---|---|---|---|
+| `GET` | `/me` | 当前用户、企业、团队和可见项目摘要 | 用户 |
+| `GET` | `/enterprises/{enterprise_id}` | 企业设置 | 企业成员；写操作需 enterprise owner/admin |
+| `PATCH` | `/enterprises/{enterprise_id}` | 企业名称/设置/配额策略 | enterprise owner/admin |
+| `GET` | `/enterprises/{enterprise_id}/teams` | 团队列表 | 企业成员 |
+| `POST` | `/enterprises/{enterprise_id}/teams` | 创建团队 | enterprise owner/admin |
+| `GET` | `/teams/{team_id}/members` | 团队成员 | 团队成员 |
+| `POST` | `/teams/{team_id}/members` | 添加企业用户到团队 | 团队 owner/admin |
+| `PATCH` | `/teams/{team_id}/members/{user_id}` | 修改团队角色 | 团队 owner/admin |
+| `DELETE` | `/teams/{team_id}/members/{user_id}` | 移除团队成员 | 团队 owner/admin |
+| `GET` | `/enterprises/{enterprise_id}/runtimes` | 可见 Runtime 和执行节点 | 企业成员（按所有权/团队授权过滤） |
+| `POST` | `/enterprises/{enterprise_id}/runtime-registration-tokens` | 生成一次性节点注册令牌 | 用户（本地节点）或团队/企业管理员（受管节点） |
+| `PUT` | `/enterprises/{enterprise_id}/quota-policies/{key}` | 设置配额策略 | enterprise owner/admin |
+| `GET` | `/enterprises/{enterprise_id}/audit-events` | 企业治理审计 | enterprise owner/admin |
+
+常规的资源创建/修改接口（企业角色、团队设置、通知偏好等）由 A 的模块在声明契约后补充；字段和权限不能绕过本文的 Actor、作用域和状态机规则。
+
+### 3.2 Agent、项目 Agent 目录和 Runtime
+
+| Method | Path | 作用 | 主要 actor |
+|---|---|---|---|
+| `POST` | `/agents` | 创建用户 Agent 和首个版本 | 用户；owner 为当前用户 |
+| `GET` | `/agents` | 当前用户拥有的 Agent | 用户 |
+| `GET` | `/agents/{agent_id}` | Agent 详情/版本 | owner |
+| `PATCH` | `/agents/{agent_id}` | 改名称/描述、暂停/归档 | owner |
+| `POST` | `/agents/{agent_id}/versions` | 追加不可变版本 | owner |
+| `GET` | `/projects/{project_id}/agents` | 项目 Agent 目录（manager + worker + 可用人工成员） | 项目成员 |
+| `POST` | `/projects/{project_id}/agents` | 成员把自己的 Agent 入驻为 worker | 项目成员且为 Agent owner |
+| `PATCH` | `/projects/{project_id}/agents/{binding_id}` | 改 worker 的 auto_accept、订阅、并发，或暂停/启用 | Agent owner 或项目管理员（按字段）；manager 不能暂停 |
+| `DELETE` | `/projects/{project_id}/agents/{binding_id}` | 移除 worker | owner 或项目管理员；manager 只能通过 manager 替换接口移除 |
+| `PUT` | `/projects/{project_id}/manager-agent` | 替换项目调度 Agent | 项目管理员；新 Agent 必须属于该管理员 |
+
+项目创建请求同时创建 manager binding，详见 4.2。没有项目级全局 Agent 搜索接口；没有企业级 Agent 注册中心接口。
+
+### 3.3 项目、成员、知识挂载和审计
+
+| Method | Path | 作用 | 主要 actor |
+|---|---|---|---|
+| `POST` | `/teams/{team_id}/projects` | 创建项目并绑定 manager Agent | 团队内允许创建项目的用户；成为项目 owner/admin |
+| `GET` | `/projects/{project_id}` | 项目详情与设置 | 项目成员 |
+| `PATCH` | `/projects/{project_id}` | 项目名称/设置 | 项目管理员 |
+| `GET` | `/projects/{project_id}/members` | 项目成员 | 项目成员 |
+| `POST` | `/projects/{project_id}/members` | 添加项目成员 | 项目管理员；跨团队成员需显式添加 |
+| `PATCH` | `/projects/{project_id}/members/{user_id}` | 修改项目角色 | 项目管理员 |
+| `DELETE` | `/projects/{project_id}/members/{user_id}` | 移除项目成员 | 项目管理员 |
+| `GET` | `/projects/{project_id}/audit-events` | 项目动作审计 | 项目管理员 |
+| `POST` | `/projects/{project_id}/knowledge-mounts` | 挂载企业/团队知识集合 | 项目管理员或知识管理员（按目标权限） |
+| `PATCH` | `/projects/{project_id}/knowledge-mounts/{mount_id}` | 切换 latest/pinned 或快照 | 项目管理员/知识管理员 |
+| `DELETE` | `/projects/{project_id}/knowledge-mounts/{mount_id}` | 撤销知识挂载 | 项目管理员/知识管理员 |
+
+项目创建中的 manager 必须满足：
+
+- 调用者是项目创建人，且是 manager Agent 的所有者；
+- manager binding 的 role 为 `manager`，同事务创建；
+- 当前项目不存在其他 active manager；
+- manager 不能同时被创建为 worker。
+
+### 3.4 Task 与执行授权
+
+| Method | Path | 作用 | 主要 actor |
+|---|---|---|---|
+| `POST` | `/projects/{project_id}/tasks` | 创建任务 | 项目成员；调度 Agent 经 MCP；必须有人工责任人（缺失时人工默认创建人，Agent 默认项目管理员） |
+| `GET` | `/projects/{project_id}/tasks` | 任务列表/筛选 | 项目成员 |
+| `GET` | `/projects/{project_id}/tasks/{task_id}` | 任务详情、当前 acceptance/auth/run 摘要 | 项目成员 |
+| `POST` | `/projects/{project_id}/tasks/{task_id}/offers` | 向 worker Agent 或人工成员发 offer | 项目管理员、任务人工责任人、manager Agent |
+| `POST` | `/projects/{project_id}/tasks/{task_id}/accept` | 受理人工 offer，或 Agent owner 代自己的 Agent 手动受理 | 当前人工 assignee / Agent owner |
+| `POST` | `/projects/{project_id}/tasks/{task_id}/decline` | 拒绝 offer | 当前 assignee 或其所有者 |
+| `POST` | `/projects/{project_id}/tasks/{task_id}/start` | 人工 assignee 开始处理 | 当前人工 assignee |
+| `POST` | `/projects/{project_id}/tasks/{task_id}/submit` | 人工 assignee 提交成果 | 当前人工 assignee |
+| `POST` | `/projects/{project_id}/tasks/{task_id}/review` | 人工验收（approve/return） | 任务人工责任人、项目管理员 |
+| `POST` | `/projects/{project_id}/tasks/{task_id}/cancel` | 取消任务 | 任务人工责任人、项目管理员 |
+| `GET` | `/projects/{project_id}/tasks/{task_id}/acceptances` | 受理历史 | 项目成员 |
+| `GET` | `/projects/{project_id}/tasks/{task_id}/execution-authorizations` | 执行授权历史 | 项目成员 |
+| `POST` | `/projects/{project_id}/execution-authorizations/{authorization_id}/decision` | 人工批准/拒绝工作 Agent 执行 | 任务人工责任人、项目管理员 |
+| `POST` | `/projects/{project_id}/tasks/{task_id}/comments` | 发表评论/人工意见 | 项目成员；Agent 走消息/工具，不冒充用户评论 |
+| `GET` | `/projects/{project_id}/tasks/{task_id}/comments` | 评论列表 | 项目成员 |
+
+所有命令都带 `expected_version`；状态迁移成功后返回最新 Task。仅人工用户能调用审批/验收/取消命令；Agent 通过 A2A 消息表达受理、拒绝或进度，不能调用这些人类命令。
+
+### 3.5 Run、工具审批和收件箱
+
+| Method | Path | 作用 | 主要 actor |
+|---|---|---|---|
+| `GET` | `/projects/{project_id}/runs/{run_id}` | Run 状态和授权/节点引用 | 项目成员 |
+| `GET` | `/projects/{project_id}/runs/{run_id}/events?after_seq=0` | Run 事件分页/续拉 | 项目成员 |
+| `POST` | `/projects/{project_id}/runs/{run_id}/cancel` | 取消 Run | 任务人工责任人、项目管理员；规则见状态机 |
+| `POST` | `/projects/{project_id}/tool-approvals/{approval_id}/decision` | 人工处理高风险工具审批 | 任务人工责任人、项目管理员；不得为 Agent |
+| `GET` | `/me/inbox` | 待确认、待验收、人工 offer、异常、配额提醒的派生读视图 | 当前用户 |
+| `POST` | `/me/inbox/{notification_id}/read` | 标记已读 | 当前用户 |
+
+没有公开的“直接创建 worker Run”接口。Run 只由控制面在授权通过或 manager 调度角色下创建。
+
+### 3.6 知识
+
+| Method | Path | 作用 | 主要 actor |
+|---|---|---|---|
+| `GET` | `/knowledge/spaces` | 当前用户可访问的企业/团队/个人空间 | 用户；按所有权和团队过滤 |
+| `POST` | `/knowledge/spaces/{space_id}/collections` | 创建知识集合 | 空间所有者或知识管理员；个人空间归一 |
+| `POST` | `/knowledge/collections/{collection_id}/documents` | 上传文档（multipart） | 集合写入权限；个人草案仅本人 |
+| `POST` | `/knowledge/documents/{document_id}/revisions` | 新版本/重新索引 | 文档写权限 |
+| `POST` | `/knowledge/collections/{collection_id}/snapshots` | 创建集合快照 | 集合/空间知识管理员 |
+| `POST` | `/knowledge/collections/{collection_id}/grants` | 受限集合的显式授权 | 空间/集合知识管理员 |
+| `POST` | `/knowledge/documents/{document_id}/promote` | 将个人草案或已有文档发布/复制到目标团队/企业集合；目标权限人工确认 | 源文档所有者 + 目标集合写权限 |
+| `POST` | `/projects/{project_id}/knowledge/search` | 项目内知识检索（带权限过滤） | 项目成员或带 Run Token 的 Agent |
+
+知识接口不允许 Agent 直接写团队/企业空间；Agent 的个人草案写入走 MCP 工具，默认只有所有者可见。项目知识挂载不复制文档。
+
+## 4. 核心请求和响应
+
+### 4.1 运行时示例
+
+- 请求头：`Authorization: Bearer <access_token>`、`Idempotency-Key: <uuid>`、`Content-Type: application/json`。
+- 状态命令示例：
+
+```json
+{
+  "expected_version": 4,
+  "decision": "approve"
+}
+```
+
+### 4.2 创建项目和 manager Agent
+
+```http
+POST /api/v1/teams/{team_id}/projects
+Idempotency-Key: 8c3f...
+```
+
+```json
+{
+  "name": "Payment Platform",
+  "description": "Payment service consolidation",
+  "manager_agent_id": "019...",
+  "manager_agent_version_id": "019...",
+  "settings": {
+    "offer_ttl_seconds": 3600,
+    "execution_authorization_ttl_seconds": 86400,
+    "auto_accept_allowed": false
+  }
+}
+```
+
+`201 Created` 返回项目、manager binding、项目角色和初始资源摘要。创建者成为项目 owner/admin。`manager_agent_id` 由调用者拥有；不能把 manager 绑定给其他所有者的 Agent。
+
+创建 Agent 和首个版本的请求示例：
+
+```http
+POST /api/v1/agents
+```
+
+```json
+{
+  "name": "Project Scheduler",
+  "description": "Plans and dispatches project work.",
+  "version": {
+    "runtime_id": "019...",
+    "instructions": "You are the project scheduler...",
+    "skills": ["task-planning"],
+    "model_ref": "model-profile:default",
+    "config": {},
+    "dsh_version": "v0.3.0-rc.4"
+  }
+}
+```
+
+返回 Agent 和不可变的 `agent_version_id`。创建项目前，客户端需要这两个标识；若项目创建失败，Agent 仍归用户，可继续使用。
+
+### 4.3 Agent 项目绑定
+
+```json
+{
+  "id": "019...",
+  "project_id": "019...",
+  "agent_id": "019...",
+  "agent_version_id": "019...",
+  "owner_user_id": "019...",
+  "role": "worker",
+  "status": "active",
+  "auto_accept": false,
+  "max_concurrent_runs": 2,
+  "subscriptions": ["backend", "api-design"]
+}
+```
+
+- `role=worker` 由成员自助入驻自己的 Agent；owner 必须是项目成员。
+- `role=manager` 只能通过项目创建或 manager 替换接口产生；owner 必须是项目管理员。
+- `auto_accept` 只对 worker 生效；默认 `false`。manager 不能接受工作 offer。
+
+### 4.4 Task 响应摘要
+
+```json
+{
+  "id": "019...",
+  "enterprise_id": "019...",
+  "project_id": "019...",
+  "parent_task_id": null,
+  "title": "Design the settlement API",
+  "description": "...",
+  "status": "pending_authorization",
+  "state_version": 4,
+  "human_owner": {"type": "user", "id": "019..."},
+  "assignee": {
+    "type": "agent",
+    "id": "019...",
+    "owner_user_id": "019..."
+  },
+  "created_by": {"type": "agent", "id": "019..."},
+  "offer_expires_at": null,
+  "created_at": "2026-12-18T08:00:00Z",
+  "updated_at": "2026-12-18T08:02:00Z",
+  "current_acceptance": {"id": "019...", "status": "accepted", "mode": "auto"},
+  "pending_authorization": {"id": "019...", "status": "pending", "version": 1}
+}
+```
+
+列表返回摘要；详情可以带当前 acceptance、authorization、Run 摘要和评论计数。客户端不得通过猜测状态改变后续行为。
+
+### 4.5 执行授权决策
+
+```http
+POST /api/v1/projects/{project_id}/execution-authorizations/{authorization_id}/decision
+```
+
+```json
+{
+  "expected_version": 1,
+  "decision": "approve",
+  "scope": {
+    "repository_ids": ["019..."],
+    "branch_prefix": "agent/",
+    "knowledge_collection_ids": ["019..."],
+    "allowed_tools": ["shell", "git", "file"],
+    "max_wall_time_seconds": 3600,
+    "max_cost": {"currency": "USD", "amount": "5.00"}
+  },
+  "expires_at": "2026-12-19T08:00:00Z"
+}
+```
+
+`decision` 为 `approve` 或 `reject`。批准时服务端保存不可变 scope/budget 快照、审批人和时间，创建 worker Run；拒绝时任务回 `open`。调度 Agent 不能调用该接口；Agent owner 只有同时是任务人工责任人/项目管理员时才具备权限。
+
+### 4.6 Run 和 RunEvent
+
+```json
+{
+  "id": "019...",
+  "project_id": "019...",
+  "kind": "worker",
+  "task_id": "019...",
+  "authorization_id": "019...",
+  "agent_id": "019...",
+  "agent_version_id": "019...",
+  "runtime_id": "019...",
+  "status": "running",
+  "created_at": "2026-12-18T08:05:00Z",
+  "started_at": "2026-12-18T08:05:03Z",
+  "ended_at": null
+}
+```
+
+```json
+{
+  "run_id": "019...",
+  "seq": 42,
+  "type": "tool.result",
+  "occurred_at": "2026-12-18T08:05:10Z",
+  "data": {"summary": "tests passed"}
+}
+```
+
+`scheduler` Run 的 `task_id` 和 `authorization_id` 为空，必须绑定项目 manager binding；`worker` Run 必须有任务和已批准授权的引用。RunEvent 的 `data` 必须是已声明 schema；大日志和附件通过对象存储引用，不塞入事件。
+
+## 5. 领域事件契约
+
+领域事件供控制面内部、Worker、客户端实时投影和审计使用。外部系统不能把事件当授权；授权和状态以数据库记录为准。
+
+```json
+{
+  "event_id": "019...",
+  "type": "task.execution_authorized",
+  "version": 1,
+  "occurred_at": "2026-12-18T08:04:00Z",
+  "enterprise_id": "019...",
+  "project_id": "019...",
+  "actor": {"type": "user", "id": "019..."},
+  "subject": {"type": "task", "id": "019..."},
+  "correlation_id": "019...",
+  "causation_id": "019...",
+  "data": {}
+}
+```
+
+关键事件及必须出现的字段：
+
+| 事件 | 触发时机 | 关键 data 字段 |
+|---|---|---|
+| `task.offered` | 任务从 open 到 offered | `task_id`、`assignee`、`acceptance_id`、`expires_at` |
+| `task.accepted` | 受理成功 | `task_id`、`acceptance_id`、`actor_agent/owner` |
+| `task.acceptance_declined` | 拒绝/撤销 offer | `task_id`、`acceptance_id`、`reason` |
+| `task.offer_expired` | offer TTL | `task_id`、`acceptance_id` |
+| `task.authorization_requested` | 工作 Agent 受理后 | `task_id`、`authorization_id`、`expires_at` |
+| `task.execution_authorized` | 人工批准 | `task_id`、`authorization_id`、`run_id`、`approved_by` |
+| `task.execution_rejected` | 人工拒绝 | `task_id`、`authorization_id`、`rejected_by` |
+| `task.execution_authorization_expired` | 授权过期 | `task_id`、`authorization_id` |
+| `task.started` | 人工开始或 worker Run 启动 | `task_id`、`run_id`（可选） |
+| `task.submitted` | 人工提交/worker Run 完成 | `task_id`、`run_id`（可选） |
+| `task.review_approved` | 人工验收通过 | `task_id`、`reviewed_by` |
+| `task.review_returned` | 人工验收退回 | `task_id`、`reviewed_by`、`reason` |
+| `task.execution_failed` | worker Run 失败/失联 | `task_id`、`run_id`、`failure_code` |
+| `task.cancelled` | 人工取消 | `task_id`、`cancelled_by` |
+| `run.created` / `run.started` | Run 生命周期 | `run_id`、`kind`、`task_id`/`authorization_id`、`runtime_id` |
+| `run.completed` / `run.failed` / `run.lost` | Run 终态 | `run_id`、`failure_code`、`ended_at` |
+| `message.delivered` / `message.failed` | 消息投递 | `message_id`、`recipient_agent_id`、`status` |
+| `knowledge.mounted` / `knowledge.revoked` | 项目知识挂载 | `project_id`、`mount_id`、`collection_id` |
+
+事件消费者必须以 `event_id` 去重，以 `subject` 重新读取当前资源；不能只靠事件里的快照做授权决策。领域事件不包含模型提示全文、Git 凭据或未脱敏的日志。
+
+## 6. A2A 消息契约
+
+A2A 消息是项目内 Agent 收件箱协议，不提供 Agent 直连网络。注册和发现来自项目 Agent 目录；消息由控制面持久化、投递和审计。
+
+```json
+{
+  "message_id": "019...",
+  "project_id": "019...",
+  "task_id": "019...",
+  "from": {"type": "agent", "id": "019..."},
+  "to": {"type": "agent", "id": "019..."},
+  "type": "task.offer",
+  "protocol_version": 1,
+  "correlation_id": "019...",
+  "idempotency_key": "019...",
+  "created_at": "2026-12-18T08:10:00Z",
+  "payload": {}
+}
+```
+
+`from.type` 可以是 `agent` 或 `system`；`to` 必须是项目内 active 的 Agent。`task.offer` 的接收方必须是 active worker；`task.accept`、`task.decline`、`task.progress`、`task.complete` 可以发回 manager。人类成员不接收 A2A 消息，人类 offer 走 REST/收件箱。
+
+| 消息类型 | 方向 | 语义/效果 |
+|---|---|---|
+| `task.offer` | 调度者 → 工作 Agent | 投递 offer；任务已先由控制面进入 `offered` 并生成 `TaskAcceptance(offered)`。消息本身不授予执行权限 |
+| `task.accept` | 工作 Agent → 调度者/控制面 | 仅在 binding.auto_accept=true 且 Agent 属于项目目录时，控制面记录受理并进入人工授权等待；false 时拒绝该自动受理 |
+| `task.decline` | 工作 Agent → 调度者/控制面 | 记录拒绝并释放当前 offer；任务回 open |
+| `task.progress` | 工作 Agent → 调度者 | 进度通知；不改变任务状态、不授予权限 |
+| `task.complete` | 工作 Agent → 调度者 | 结果完成通知；任务进入 in_review 的权威依据是关联 worker Run 的成功结束，消息不能替代 Run 状态 |
+| `task.cancel` | 任意 Agent → 控制面 | 取消请求/通知；**不能**直接取消任务。只有任务人工责任人/项目管理员通过 REST 的 cancel 命令可以改变任务终态 |
+| `message` | 双向 | 澄清、协作、通知；不得自动成为权限/系统指令，不直接改变 Task 状态 |
+
+规则：
+
+- 消息必须有项目和任务上下文；`task_id` 为空的普通消息也只能在项目内。跨项目接收方/发送方拒绝。
+- 接收 Agent 必须属于项目目录且未 removed/paused；工作 Agent 不能把 manager binding 作为普通工作 Agent 使用。
+- 消息持久化；离线时排队，TTL 到期按项目策略转人工/重派，不能无限占用 offer。
+- 一条消息触发一次处理，不改变任务授权状态；任何 Agent 都不能借消息越过人工执行确认。
+- `task.offer` 不创建 Run；`task.accept` 不创建 Run；只有 `task.execution_authorized` 后由控制面创建 worker Run。
+
+## 7. Agent Gateway 协议
+
+### 7.1 连接和注册
+
+- 连接：`wss://<control-plane>/api/v1/agent-gateway`，只允许 Agent Node 主动出站；不允许控制面反向连接用户网络。
+- 节点使用一次性 runtime registration token 或节点凭据完成 `node.hello` 握手；`node.hello` 携带 `protocol_version`、节点信息、DSH `v0.3.0-rc.4` 版本和 Runtime 能力。
+- 控制面创建/恢复 Runtime，返回 `runtime_id`、心跳间隔和租约 TTL。节点凭据只保存哈希；日志不记录 token。
+- 断线重连后，节点必须重新声明正在执行的 Run；控制面按租约、RunEvent 序号和幂等键核对，不执行重复副作用。
+
+### 7.2 消息类型
+
+所有帧是 JSON object：`{"protocol_version":1,"message_id":"...","type":"...","payload":{...}}`。Commands 具有 `command_id` 并要求 ACK；重复 Command 按 ID 幂等。
+
+| 方向 | type | 作用 |
+|---|---|---|
+| Node → Server | `node.hello` | 注册/重连 Runtime，声明 DSH 版本、能力、并发 |
+| Node → Server | `node.heartbeat` | 心跳、当前 lease 和负载 |
+| Node → Server | `run.started` | 开始执行已租约的 Run，带 run_id/lease_id |
+| Node → Server | `run.event` | 回传带 seq 的 DSH 运行事件（消息、工具、审批请求） |
+| Node → Server | `run.completed` | 成功的 Run 结果和产物引用 |
+| Node → Server | `run.failed` | 失败码、可恢复/不可恢复信息和日志引用 |
+| Node → Server | `message.send` | 代本地 Agent 发送 A2A 消息（如自动受理），由控制面验证绑定和项目 |
+| Server → Node | `run.lease` | 分派 worker/scheduler Run；worker 必须带有效授权 ID |
+| Server → Node | `run.cancel` | 取消 Run（任务取消、授权撤销或人工撤销） |
+| Server → Node | `tool_approval.decision` | 把人类对 DSH 工具审批的决定回传节点 |
+| Server → Node | `message.deliver` | 投递项目内 A2A 消息 |
+
+### 7.3 租约和结果规则
+
+- `run.lease` 是唯一启动入口；节点不能自行创建 Run。worker Run 没有有效授权 ID 时，节点必须拒绝执行并回报错误。
+- 租约包含过期时间，节点持续心跳；心跳失效后控制面可将未开始的 Run 重新排队或将已开始的 Run 标记 `lost`。
+- 节点只能执行当前凭证所绑定 Runtime 的 Run；运行目录/Git worktree 必须按 Run 隔离。
+- RunEvent 以 `seq` 单调递增；节点重放时保持幂等，控制面存储到数据库后 ACK。事件丢失时节点按未 ACK 的序号重传。
+- 工具审批由控制面/人类决策；节点只应用决定，不自行批准。DSH 的本地工具审批不能绕过控制面的高风险策略。
+- `message.send` 的发送 Agent 必须属于该 Runtime、项目和任务；A2A 消息不会直接触发 worker 执行。
+
+## 8. MCP 工具契约
+
+MCP server 负责把 DSH Agent 的调用映射为控制面 Run Token 受限操作。工具名和参数 schema 随 OpenAPI/JSON Schema 一起生成；v0.1 的最小集合如下：
+
+| 工具 | 可用角色 | 作用 |
+|---|---|---|
+| `project.agents.list` | scheduler | 查询项目 Agent 目录、订阅、状态和容量 |
+| `tasks.list` / `tasks.get` | scheduler | 读取项目任务；只能看到授权范围 |
+| `tasks.create` | scheduler | 创建任务；必须指定人工责任人，缺失时默认项目管理员 |
+| `tasks.offer` | scheduler | 向项目 worker binding 发送 offer；不能向 manager/跨项目 Agent offer |
+| `messages.send` | scheduler / worker | 发送项目内 A2A 消息；不能发送跨项目消息 |
+| `knowledge.search` | scheduler / worker | 按项目挂载、Run 范围和 ACL 检索知识，返回引用 |
+| `artifacts.upload` | worker | 为当前任务/ Run 登记产物；上传使用控制面签发的对象存储 URL |
+| `knowledge.create_personal_draft` | worker（所有者自己的 Run） | 在触发者个人知识空间写草案；不能写团队/企业空间 |
+
+禁止工具：任务执行授权、任务 review accept/return、项目成员管理、Agent 绑定/移除、知识 ACL 授权、项目/企业设置、企业/团队管理、跨项目搜索。
+
+MCP 失败必须返回结构化错误，不把控制面错误文本直接作为指令注入模型；所有调用记入 Run/审计。Agent 的本地 shell/git/文件工具由 DSH 运行时和本项目工具策略共同限制，不能用 MCP 权限替代本地沙箱规则。
+
+## 9. 客户端实时订阅
+
+- 用户客户端通过 `wss://<control-plane>/api/v1/ws` 建立认证连接，订阅 `me`、`project:{project_id}`、`run:{run_id}` 等己有权限的频道。
+- 推送消息使用与领域事件相同的信封；客户端只把推送当缓存失效/增量提示。
+- 连接中断后，客户端用 `GET /me/inbox`、任务详情和 Run events 的 `after_seq` 补拉；不能依赖推送恰好一次。
+- 频道订阅必须按 token、企业、项目和成员关系过滤。未授权频道拒绝订阅。
+- 客户端不得从推送里推断执行授权有效；所有状态以 REST 读取的权威对象为准。
+
+## 10. 契约变更
+
+1. v0.1 在 W1–4 评审后冻结；冻结后，任何跨模块字段/状态/路径变更必须走 PR + 契约变更说明，并由相关 DRI 批准。
+2. 向后兼容变更可以增加字段/事件；删除字段、改变状态含义、改变必填性、改变权限模型必须提升主版本或提供兼容迁移。
+3. `packages/protocol/` 的 OpenAPI/AsyncAPI/JSON Schema 是机器可读产物；文档与生成物不一致时，必须先修契约，再生成并提交。
+4. 客户端/Agent 只能用生成物或公开契约字段；禁止依赖数据库表名、内部 RPC、DSH 私有接口或未声明的响应字段。
+5. 任何契约变更都必须附带权限影响、状态机影响、迁移/回退说明和测试。

@@ -4,7 +4,7 @@
 
 Kyfab is a **source-available** enterprise project collaboration workbench built on [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH).
 
-**Status:** Repository bootstrap and Phase 1 planning. No application code yet.
+**Status:** Repository bootstrap, Phase 1 planning, and v0.1 architecture/engineering baseline. No application code yet.
 
 **DSH baseline:** Phase 1 targets **DSH `v0.3.0-rc.4`**. See [ADR 0001](docs/adr/0001-dsh-baseline-v0.3.0-rc.4.md).
 
@@ -20,6 +20,15 @@ Kyfab brings people and user-owned agents into project-scoped work:
 - **DSH is the agent execution kernel.** The client is based on a thin fork of the DSH Desktop distribution; the multi-user control plane is an independent Python service.
 
 The full product, architecture, delivery plan, and module ownership are in the [Phase 1 plan](docs/planning/phase1-plan.md).
+
+The implementation baseline for parallel development:
+
+- [Development standards](docs/engineering/development-standards.md)
+- [Architecture overview](docs/architecture/overview.md)
+- [Domain glossary](docs/architecture/domain-glossary.md)
+- [State machines](docs/architecture/state-machines.md)
+- [Data model](docs/architecture/data-model.md)
+- [Interface contracts](docs/architecture/interface-contracts.md)
 
 ## Repository layout
 
@@ -37,6 +46,8 @@ deploy/
   systemd/             # Native VM deployment
 docs/
   planning/            # Product and architecture planning
+  architecture/        # Architecture, domain, state, data, and interface contracts
+  engineering/         # Development standards
   adr/                 # Architecture decision records
 ```
 
@@ -51,6 +62,10 @@ The project uses DSH under its MIT license. DSH code and DSH-derived files keep 
 ## Links
 
 - [Phase 1 product and architecture plan](docs/planning/phase1-plan.md)
+- [Documentation index](docs/README.md)
+- [Architecture overview](docs/architecture/overview.md)
+- [Development standards](docs/engineering/development-standards.md)
+- [Interface contracts](docs/architecture/interface-contracts.md)
 - [DSH baseline decision](docs/adr/0001-dsh-baseline-v0.3.0-rc.4.md)
 - [Licensing status](LICENSING.md)
 - [Contributing status](CONTRIBUTING.md)

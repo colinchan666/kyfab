@@ -16,3 +16,5 @@ Do not include code from Multica, DeepSeek Harness proprietary optional payloads
 DSH upstream contributions are separate and follow the upstream MIT project's contribution process.
 
 For now, maintainers should keep changes small, document decisions in `docs/adr/`, and avoid committing secrets, local paths, API keys, certificates, or private deployment configuration.
+
+The Phase 1 parallel-development baseline is documented in the [development standards](docs/engineering/development-standards.md), [architecture overview](docs/architecture/overview.md), and [interface contracts](docs/architecture/interface-contracts.md). Contract changes require review from the owning module DRI.
