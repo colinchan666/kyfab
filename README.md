@@ -29,6 +29,7 @@ The implementation baseline for parallel development:
 - [State machines](docs/architecture/state-machines.md)
 - [Data model](docs/architecture/data-model.md)
 - [Interface contracts](docs/architecture/interface-contracts.md)
+- [Phase 1 development work breakdown](docs/planning/phase1-work-breakdown.md)
 
 ## Repository layout
 
@@ -62,6 +63,7 @@ The project uses DSH under its MIT license. DSH code and DSH-derived files keep 
 ## Links
 
 - [Phase 1 product and architecture plan](docs/planning/phase1-plan.md)
+- [Phase 1 development work breakdown](docs/planning/phase1-work-breakdown.md)
 - [Documentation index](docs/README.md)
 - [Architecture overview](docs/architecture/overview.md)
 - [Development standards](docs/engineering/development-standards.md)

@@ -5,6 +5,7 @@ This directory contains the Phase 1 product, architecture, and engineering basel
 ## Product and plan
 
 - [Phase 1 product and architecture plan](planning/phase1-plan.md)
+- [Phase 1 development work breakdown](planning/phase1-work-breakdown.md)
 
 ## Architecture
 
