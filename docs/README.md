@@ -5,7 +5,11 @@ This directory contains the Phase 1 product, architecture, and engineering basel
 ## Product and plan
 
 - [Phase 1 product and architecture plan](planning/phase1-plan.md)
-- [Phase 1 development work breakdown](planning/phase1-work-breakdown.md)
+- [Phase 1 workstreams and integration overview](planning/phase1-work-breakdown.md)
+  - [A — Platform and enterprise governance](planning/workstreams/a-platform.md)
+  - [B — Agent platform and runtime](planning/workstreams/b-agent.md)
+  - [C — Project, task, and knowledge](planning/workstreams/c-work.md)
+  - [D — DSH enterprise desktop and workbench](planning/workstreams/d-desktop.md)
 
 ## Architecture
 
