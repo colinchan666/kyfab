@@ -1,0 +1,56 @@
+# OS
+.DS_Store
+Thumbs.db
+
+# Editors
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.mobileprovision
+*.provisionprofile
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.ipynb_checkpoints/
+
+# Node / TypeScript / desktop
+node_modules/
+.pnpm-store/
+.turbo/
+.next/
+dist/
+build/
+out/
+release/
+coverage/
+*.tsbuildinfo
+
+# Local DSH state and logs
+.dsh/
+.dsh-*/
+*.log
+logs/
+
+# Local app data
+*.local
+*.sqlite
+*.sqlite3
