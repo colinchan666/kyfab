@@ -6,6 +6,8 @@ Kyfab is a **source-available** enterprise project collaboration workbench built
 
 **Status:** Repository bootstrap and Phase 1 planning. No application code yet.
 
+**DSH baseline:** Phase 1 targets **DSH `v0.3.0-rc.4`**. See [ADR 0001](docs/adr/0001-dsh-baseline-v0.3.0-rc.4.md).
+
 ## What we are building
 
 Kyfab brings people and user-owned agents into project-scoped work:
@@ -49,6 +51,7 @@ The project uses DSH under its MIT license. DSH code and DSH-derived files keep 
 ## Links
 
 - [Phase 1 product and architecture plan](docs/planning/phase1-plan.md)
+- [DSH baseline decision](docs/adr/0001-dsh-baseline-v0.3.0-rc.4.md)
 - [Licensing status](LICENSING.md)
 - [Contributing status](CONTRIBUTING.md)
 - [DeepSeek Harness upstream](https://github.com/deepseek-ai/deepseek-harness)

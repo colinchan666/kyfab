@@ -22,6 +22,7 @@
 建设方式：
 
 - **DSH 作为 Agent 执行内核**：不 fork DSH 的 Agent 内核；一期客户端采用 **方案 B**，基于 DSH Desktop 定制 Windows/macOS 企业发行版，而不是从零重写一套桌面客户端。
+- **DSH 一期基线固定为 `v0.3.0-rc.4`**：Phase 1 的 DSH Desktop、DSH runtime、Adapter 和兼容性测试都以此版本为准；升级需要单独评估和回归。
 - **工作台是企业发行版的主界面**：通过工作台 bundle 和 DSH Desktop 壳层的薄定制实现；DSH 本地运行时、会话、工具和审批继续复用。
 - **远程多用户控制面独立建设**：用户、权限、任务、知识、Run、消息和审计由独立 Python 控制面承载，不放进 DSH 进程。
 - **控制面采用 Python 独立后台，不以 Node 作为控制面运行时**；Agent Node 仍使用 Node/TypeScript 与 DSH 对接。
@@ -613,6 +614,7 @@ Team-managed Agent Node（VM/容器，Headless DSH） ───────┘
 - DSH 当前版本如果缺少远程启动、流式事件、取消、审批回传或产物回传能力，这是第 1–2 周技术验证的 Go/No-Go 项。
 - 不因适配问题修改 DSH 内核；DSH Desktop 壳层定制必须保持在薄补丁集内，并与 DSH 本地引擎解耦，必要时采用官方接口适配或向上游提需求。
 - DSH Desktop 代码采用 MIT 许可（仓库根 LICENSE、`apps/desktop` 的 package.json、安装包中 `@deepseek-ai/dsh` 的 license 均为 MIT）。在保留版权与许可声明、遵守第三方依赖许可和品牌规范的前提下，企业再分发、修改、商业使用和固定版本携带是允许的；许可/第三方依赖/品牌合规清单以及 SBOM 在 W1–4 完成。
+- 开发基线固定为 **DSH `v0.3.0-rc.4`**；D 负责固定上游版本/commit 和壳层补丁，B 负责 Adapter 与 Agent Node 对 DSH API 的适配。不能自动跟随 DSH 最新版本，任何升级都必须通过兼容矩阵、MIT/第三方声明和回归测试。
 - 每个 Agent 运行固定 DSH 版本范围；节点升级与 Agent 版本解耦，控制面维护兼容矩阵。
 - Run 令牌通过 MCP 或控制面工具接口访问项目任务、知识和消息。
 - 模型调用、工具执行和文件操作在节点侧完成；控制面只接收事件和产物。
@@ -735,7 +737,7 @@ API 使用范围明确的层级路径，避免出现无项目的全局工作接�
 
 企业桌面发行版单独构建和发布，不部署在控制面的 Docker/VM 中：
 
-- 以固定版本的 DSH Desktop 为基础，加上工作台 bundle 和薄壳补丁构建企业发行版；DSH 引擎内核保持独立，壳层补丁不与领域逻辑耦合。
+- 以固定的 DSH Desktop **`v0.3.0-rc.4`** 为基础，加上工作台 bundle 和薄壳补丁构建企业发行版；DSH 引擎内核保持独立，壳层补丁不与领域逻辑耦合。
 - Windows、macOS 各自产出安装包，完成代码签名；macOS 需要 notarization。
 - 自动更新需要有签名校验和版本兼容检查，不能强杀正在运行的工作 Run；DSH 更新后必须跑工作台 bundle 和壳层补丁的兼容回归。
 - CI 使用 Windows、macOS 构建节点；至少冻结一个 Windows 和一个 macOS 版本做回归。
@@ -913,7 +915,7 @@ Agent 在项目中的权限
 
 | 时间 | 目标 | 关键交付 | 退出条件 |
 |---|---|---|---|
-| **W1–4** | 技术验证与方案冻结 | DSH 远程执行验证；DSH Desktop 企业发行版 PoC（工作台 bundle 主界面、薄壳定制、OIDC 登录、Windows/macOS 安装包）；本地 Agent Node bridge 验证；权限/任务状态机；项目 Agent 模型；接口契约 v0；DSH MIT/第三方依赖/品牌合规清单和 SBOM；公开仓库的许可证、README、CONTRIBUTING、SECURITY、CI 基线 | 能在 Windows 和 macOS 安装企业发行版、登录并进入工作台主界面；能远程启动一次 DSH Run 并流式回传；调度 Agent ↔ 工作 Agent 的最小消息验证完成；公开仓库合规基线通过 |
+| **W1–4** | 技术验证与方案冻结 | DSH `v0.3.0-rc.4` 远程执行验证；DSH Desktop 企业发行版 PoC（工作台 bundle 主界面、薄壳定制、OIDC 登录、Windows/macOS 安装包）；本地 Agent Node bridge 验证；权限/任务状态机；项目 Agent 模型；接口契约 v0；DSH MIT/第三方依赖/品牌合规清单和 SBOM；公开仓库的许可证、README、CONTRIBUTING、SECURITY、CI 基线 | 能在 Windows 和 macOS 安装企业发行版、登录并进入工作台主界面；能远程启动一次 DSH Run 并流式回传；调度 Agent ↔ 工作 Agent 的最小消息验证完成；公开仓库合规基线通过 |
 | **W5–9** | 组织与基础控制面 | 企业/团队/项目/成员；IAM 和角色；Agent 资产与 Runtime；项目创建时选择调度 Agent；项目 Agent 入驻；知识库骨架；工作台 bundle 路由和本地 Agent Node bridge 注册 | 两个用户、两个团队、三个项目之间的数据隔离通过；成员移除级联生效；本地 Agent Node 能上线并执行测试 Run |
 | **W10–15** | Alpha 主链路 | 任务/看板/评论；调度 Agent 派发；Agent 受理；人工责任人；人工确认执行；工作 Agent Run；人工受理；知识检索与引用；收件箱；Windows/macOS Alpha 客户端 | 用真实项目完成“项目创建 → Agent 受理 → 人工授权 → Run → 验收”；无授权 Run 测试通过 |
 | **W16–21** | Beta 协同 | 项目 Agent 目录订阅；Agent 间消息；自动受理；多工作 Agent；调度控制台；成员 Agent 退出；审计；配额；通知；企业发行版自动更新 | 4 个用户、2 个 Runtime、3 个 Agent 的项目场景通过；权限、超时、离线和并发测试通过；Windows/macOS 均可升级 |
@@ -1128,7 +1130,7 @@ docs/                     # 产品、架构、部署、贡献、安全文档
 
 - DeepSeek Harness 官方仓库 [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) 的根 [LICENSE](https://github.com/deepseek-ai/deepseek-harness/blob/master/LICENSE) 是 **MIT License**，版权声明为 `Copyright (c) 2026 DeepSeek`。
 - 官方仓库的 `apps/desktop/package.json`（`@deepseek-ai/dsh-desktop`）声明 `license: "MIT"`；当前安装包中的 `@deepseek-ai/dsh` 也声明 MIT。`private: true` 只表示包不发布到 npm，不改变公开源代码的 MIT 许可。
-- 本机当前安装的 DSH 桌面版本为 `0.3.0-rc.1`；核查时上游 `apps/desktop` 为 `0.3.0-rc.4`。具体基线应在开发时固定到明确的 release 或 commit。
+- 一期开发基线固定为 **DSH `v0.3.0-rc.4`**（用户确认）。Phase 1 的 DSH Desktop、DSH runtime、Adapter、Agent Node 和企业发行版均使用该版本；W1–4 验证对应 release 的包、API 与 Windows/macOS 构建产物。
 
 ### MIT 对方案 B 的含义
 
