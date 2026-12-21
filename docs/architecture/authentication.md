@@ -219,6 +219,16 @@ HMAC ID-token algorithms.
   refresh rotates both tokens. A future A-08/A-03 hardening task may add
   refresh-token reuse detection and audit events.
 
+## Accepted decisions (2026-12-21)
+
+- Refresh lifetime is sliding: every rotation resets `refresh_expires_at` to
+  the configured refresh TTL. There is no absolute session lifetime for now.
+- Refresh-token reuse detection remains in the A-08/A-03 hardening backlog at
+  its existing priority; it is not pulled forward as an immediate gate.
+- A duplicate-account / account-linking policy is required for a verified
+  email that maps to a different OIDC subject. A-03's identity key remains
+  `(enterprise_id, oidc_issuer, oidc_subject)` and does not auto-link by email.
+
 ## Verification
 
 `tests/test_oidc.py` covers PKCE/state/nonce parameters, discovery checks, and
