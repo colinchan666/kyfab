@@ -19,6 +19,21 @@ class Cache:
         if not await self.client.ping():
             raise RuntimeError("Redis ping returned false")
 
+    async def consume_rate_limit(
+        self,
+        key: str,
+        *,
+        limit: int,
+        window_seconds: int,
+    ) -> bool:
+        """Count an attempt in a fixed Redis window and return whether it is allowed."""
+
+        async with self.client.pipeline(transaction=True) as pipe:
+            pipe.incr(key)
+            pipe.expire(key, window_seconds, nx=True)
+            count, _ = await pipe.execute()
+        return int(count) <= limit
+
     async def aclose(self) -> None:
         """Close the Redis connection pool."""
 

@@ -161,6 +161,10 @@ rules; otherwise the callback is rejected.
 | `KYFAB_OIDC_REDIRECT_URI` | local control-plane callback | Provider callback URL |
 | `KYFAB_OIDC_DESKTOP_REDIRECT_URI` | `kyfab://auth/callback` | Desktop custom-scheme deep link |
 | `KYFAB_OIDC_DISCOVERY_URL` | issuer + `/.well-known/openid-configuration` | Discovery override |
+| `KYFAB_OIDC_METADATA_CACHE_TTL_SECONDS` | `300` | Discovery cache TTL; `0` disables caching |
+| `KYFAB_OIDC_JWKS_CACHE_TTL_SECONDS` | `300` | JWKS cache TTL; `0` disables caching |
+| `KYFAB_AUTH_LOGIN_START_RATE_LIMIT` | `30` | Login-start attempts per client IP + enterprise slug per window |
+| `KYFAB_AUTH_LOGIN_START_RATE_WINDOW_SECONDS` | `60` | Rate-limit fixed-window length |
 | `KYFAB_AUTH_LOGIN_TRANSACTION_TTL_SECONDS` | `600` | Login transaction lifetime |
 | `KYFAB_AUTH_LOGIN_TICKET_TTL_SECONDS` | `60` | Deep-link ticket lifetime |
 | `KYFAB_AUTH_ACCESS_TOKEN_TTL_SECONDS` | `900` | Access-token lifetime |
@@ -170,6 +174,15 @@ rules; otherwise the callback is rejected.
 provider callback URI, and the desktop redirect URI must all be configured for
 login to be enabled. The control plane is treated as a confidential client;
 the secret is required.
+
+Login start is rate-limited in Redis per client IP and enterprise slug
+(default 30 attempts per 60 seconds). Exceeding it returns `429 rate_limited`;
+a Redis failure fails closed with `503 dependency_unavailable`. Expired login
+transactions and tickets, revoked sessions, and fully expired sessions are
+purged opportunistically when a new login starts. Discovery and JWKS responses
+are TTL-cached; an unknown key id forces one JWKS refresh. The configured
+issuer must exactly match the provider's discovery issuer, including a trailing
+slash if the provider advertises one.
 
 The OIDC discovery document must advertise `code` authorization and PKCE
 `S256`; ID tokens must be asymmetrically signed and carry matching `iss`,
@@ -191,7 +204,9 @@ HMAC ID-token algorithms.
 | 403 | `account_unavailable` | Session's user or enterprise is not active |
 | 403 | `enterprise_disabled` | Enterprise is not active |
 | 404 | `enterprise_not_found` | Unknown enterprise slug |
+| 429 | `rate_limited` | Login-start rate limit exceeded |
 | 500 | `oidc_configuration_invalid` | Desktop redirect URI has no valid scheme |
+| 503 | `dependency_unavailable` | Login rate limiter is unavailable |
 | 503 | `oidc_not_configured` | OIDC settings are not configured |
 | 503 | `oidc_unavailable` | Discovery, JWKS, or token endpoint failed |
 
@@ -228,6 +243,9 @@ HMAC ID-token algorithms.
 - A duplicate-account / account-linking policy is required for a verified
   email that maps to a different OIDC subject. A-03's identity key remains
   `(enterprise_id, oidc_issuer, oidc_subject)` and does not auto-link by email.
+- OAuth `state` is single-use. The callback commits `consumed_at` before the
+  provider token exchange, so a failed exchange or callback requires a fresh
+  login attempt; this tradeoff is accepted for now.
 
 ## Verification
 

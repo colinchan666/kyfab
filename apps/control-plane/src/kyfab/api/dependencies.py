@@ -38,6 +38,7 @@ def get_auth_service(request: Request) -> AuthService:
         session_factory=infrastructure.database.session_factory,
         settings=get_app_settings(request),
         oidc_client=get_oidc_client(request),
+        cache=infrastructure.cache,
     )
 
 

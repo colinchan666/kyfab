@@ -119,6 +119,10 @@ working directory. See [.env.example](.env.example) for local defaults.
 | `KYFAB_OIDC_REDIRECT_URI` | Backend OIDC callback URL | local callback URL |
 | `KYFAB_OIDC_DESKTOP_REDIRECT_URI` | Desktop custom-scheme deep link | `kyfab://auth/callback` |
 | `KYFAB_OIDC_SCOPES` | OIDC scopes requested | `openid email profile` |
+| `KYFAB_OIDC_METADATA_CACHE_TTL_SECONDS` | Discovery cache TTL; `0` disables caching | `300` |
+| `KYFAB_OIDC_JWKS_CACHE_TTL_SECONDS` | JWKS cache TTL; `0` disables caching | `300` |
+| `KYFAB_AUTH_LOGIN_START_RATE_LIMIT` | Login-start attempts per client IP + enterprise slug | `30` |
+| `KYFAB_AUTH_LOGIN_START_RATE_WINDOW_SECONDS` | Login-start rate-limit window | `60` |
 
 Staging and production reject the default local S3 credentials and must set
 their own values.

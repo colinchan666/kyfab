@@ -198,3 +198,74 @@ async def test_token_endpoint_failure_is_not_reflected(
             nonce="nonce-1",
         )
     assert "provider-access-token" not in str(exc_info.value)
+
+
+async def test_discovery_and_jwks_are_cached(
+    oidc_client: OIDCClient,
+    provider: FakeProvider,
+) -> None:
+    verifier = new_code_verifier()
+    for nonce in ("nonce-1", "nonce-2"):
+        await oidc_client.build_authorization_url(
+            state="state-1",
+            nonce=nonce,
+            code_verifier=verifier,
+            redirect_uri=REDIRECT_URI,
+            scopes="openid email profile",
+        )
+    assert provider.request_counts["/.well-known/openid-configuration"] == 1
+
+    metadata = await oidc_client._fetch_metadata()  # noqa: SLF001
+    await oidc_client._fetch_jwks(metadata)  # noqa: SLF001
+    await oidc_client._fetch_jwks(metadata)  # noqa: SLF001
+    assert provider.request_counts["/jwks"] == 1
+
+
+async def test_oidc_discovery_cache_can_be_disabled(provider: FakeProvider) -> None:
+    settings = _settings().model_copy(
+        update={"oidc_metadata_cache_ttl_seconds": 0, "oidc_jwks_cache_ttl_seconds": 0}
+    )
+    client = OIDCClient(settings, transport=httpx.MockTransport(provider.handler))
+
+    for nonce in ("nonce-1", "nonce-2"):
+        await client.build_authorization_url(
+            state="state-1",
+            nonce=nonce,
+            code_verifier=new_code_verifier(),
+            redirect_uri=REDIRECT_URI,
+            scopes="openid email profile",
+        )
+
+    assert provider.request_counts["/.well-known/openid-configuration"] == 2
+
+
+async def test_exchange_refreshes_jwks_for_an_unknown_key_id(
+    oidc_client: OIDCClient,
+    provider: FakeProvider,
+) -> None:
+    async def login(nonce_seed: str) -> None:
+        verifier = new_code_verifier()
+        url = await oidc_client.build_authorization_url(
+            state="state-1",
+            nonce=nonce_seed,
+            code_verifier=verifier,
+            redirect_uri=REDIRECT_URI,
+            scopes="openid email profile",
+        )
+        query = _query(url)
+        provider.nonce = query["nonce"]
+        provider.code_verifier_challenge = query["code_challenge"]
+        await oidc_client.exchange_code(
+            code=provider.authorization_code,
+            code_verifier=verifier,
+            redirect_uri=REDIRECT_URI,
+            nonce=query["nonce"],
+        )
+
+    await login("nonce-1")
+    assert provider.request_counts["/jwks"] == 1
+
+    provider.rotate_signing_key()
+    await login("nonce-2")
+
+    assert provider.request_counts["/jwks"] == 2

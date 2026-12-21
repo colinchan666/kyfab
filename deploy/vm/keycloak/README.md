@@ -45,6 +45,11 @@ the Keycloak distribution from the Aliyun Maven mirror
 and the PostgreSQL JDBC driver, creates the `keycloak` database role/database,
 installs `/etc/systemd/system/keycloak.service`, builds Keycloak, and starts it.
 
+Secret overrides for the DB/admin/test-user passwords and OIDC client secret
+must be non-empty URL-safe ASCII (`[A-Za-z0-9._~-]`). The scripts reject other
+characters because these values are written into shell-sourced env files;
+generated defaults already use random hex/URL-safe tokens.
+
 Manual equivalent:
 
 ```bash

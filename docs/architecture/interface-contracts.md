@@ -13,7 +13,7 @@
 - 枚举：小写 `snake_case`，与状态机文档一致。
 - 资源路径必须带项目/团队/企业作用域；请求身份从 Bearer token 解析，不能通过 body/query 伪造租户或成员身份。
 - 读接口不授予写权限；每个写接口必须在服务端重新做资源级授权。
-- 写接口（POST/PATCH/DELETE）要求 `Idempotency-Key`。创建/状态迁移类请求还要带 `expected_version`；成功后在服务端保存幂等结果。OIDC/会话流程（`/api/v1/auth/oidc/start`、`/api/v1/auth/session/exchange`、`/api/v1/auth/session/refresh`、`/api/v1/auth/logout`）使用 state/ticket/token 的一次性语义，不要求 `Idempotency-Key`；callback 是 GET。
+- 写接口（POST/PATCH/DELETE）要求 `Idempotency-Key`。带版本/状态机的资源在创建和状态迁移类请求中还要带 `expected_version`；未定义 version 字段的 A-04 对象（企业/团队/成员）不要求该字段。成功后在服务端保存幂等结果。OIDC/会话流程（`/api/v1/auth/oidc/start`、`/api/v1/auth/session/exchange`、`/api/v1/auth/session/refresh`、`/api/v1/auth/logout`）使用 state/ticket/token 的一次性语义，不要求 `Idempotency-Key`；callback 是 GET。
 - 分页列表：`GET ...?limit=50&cursor=...`，响应 `{ "items": [...], "next_cursor": "..." | null }`。
 - 跨企业/跨项目资源访问按 `404 not_found` 处理，避免泄漏资源存在性；调用者有资源存在性但缺少角色时返回 `403 forbidden`。
 

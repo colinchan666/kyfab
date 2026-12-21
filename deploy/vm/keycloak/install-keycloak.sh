@@ -36,9 +36,21 @@ random_hex() {
   python3 -c 'import secrets, sys; print(secrets.token_hex(int(sys.argv[1])))' "$1"
 }
 
+validate_secret() {
+  local name="$1"
+  local value="$2"
+  if [[ ! "$value" =~ ^[A-Za-z0-9._~-]+$ ]]; then
+    echo "$name must be non-empty and contain only URL-safe ASCII [A-Za-z0-9._~-]." >&2
+    exit 1
+  fi
+}
+
 KC_DB_PASSWORD="${KC_DB_PASSWORD:-$(random_hex 24)}"
 KC_BOOTSTRAP_ADMIN_PASSWORD="${KC_BOOTSTRAP_ADMIN_PASSWORD:-$(random_hex 16)}"
 KYFAB_KEYCLOAK_TEST_USER_PASSWORD="${KYFAB_KEYCLOAK_TEST_USER_PASSWORD:-$(random_hex 18)}"
+validate_secret KC_DB_PASSWORD "$KC_DB_PASSWORD"
+validate_secret KC_BOOTSTRAP_ADMIN_PASSWORD "$KC_BOOTSTRAP_ADMIN_PASSWORD"
+validate_secret KYFAB_KEYCLOAK_TEST_USER_PASSWORD "$KYFAB_KEYCLOAK_TEST_USER_PASSWORD"
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update

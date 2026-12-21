@@ -23,6 +23,15 @@ random_hex() {
   python3 -c 'import secrets, sys; print(secrets.token_hex(int(sys.argv[1])))' "$1"
 }
 
+validate_secret() {
+  local name="$1"
+  local value="$2"
+  if [[ ! "$value" =~ ^[A-Za-z0-9._~-]+$ ]]; then
+    echo "$name must be non-empty and contain only URL-safe ASCII [A-Za-z0-9._~-]." >&2
+    exit 1
+  fi
+}
+
 KC_SERVER="${KC_HOSTNAME%/}"
 USERNAME="${KYFAB_KEYCLOAK_TEST_USER_USERNAME:-ada}"
 EMAIL="${KYFAB_KEYCLOAK_TEST_USER_EMAIL:-ada@example.com}"
@@ -37,6 +46,8 @@ if [[ -f "$APP_ENV_FILE" ]]; then
   set +a
 fi
 CLIENT_SECRET="${KYFAB_OIDC_CLIENT_SECRET:-$(random_hex 32)}"
+validate_secret USER_PASSWORD "$USER_PASSWORD"
+validate_secret CLIENT_SECRET "$CLIENT_SECRET"
 
 "$KCADM" config credentials \
   --server "$KC_SERVER" \

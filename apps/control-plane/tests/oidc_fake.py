@@ -37,6 +37,7 @@ class FakeProvider:
         self.metadata_supported_methods = ["S256"]
         self.metadata_issuer = ISSUER
         self.token_status = 200
+        self.request_counts: dict[str, int] = {}
 
     def metadata(self) -> dict[str, Any]:
         return {
@@ -53,9 +54,17 @@ class FakeProvider:
 
     def signed_id_token(self, claims: dict[str, Any]) -> str:
         return jwt.encode(
-            {"alg": "RS256", "kid": "test-key", "typ": "JWT"},
+            {"alg": "RS256", "kid": self.key.as_dict(private=False)["kid"], "typ": "JWT"},
             claims,
             self.key,
+        )
+
+    def rotate_signing_key(self, kid: str = "test-key-2") -> None:
+        """Replace the signing key to exercise JWKS cache refresh."""
+
+        self.key = RSAKey.generate_key(
+            2048,
+            parameters={"kid": kid, "use": "sig", "alg": "RS256"},
         )
 
     def claims_for_nonce(self, nonce: str | None) -> dict[str, Any]:
@@ -67,6 +76,7 @@ class FakeProvider:
         return claims
 
     def handler(self, request: httpx.Request) -> httpx.Response:
+        self.request_counts[request.url.path] = self.request_counts.get(request.url.path, 0) + 1
         if request.url == httpx.URL(f"{ISSUER}/.well-known/openid-configuration"):
             return httpx.Response(200, json=self.metadata())
         if request.url == httpx.URL(f"{ISSUER}/jwks"):
