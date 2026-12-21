@@ -29,6 +29,7 @@ The implementation baseline for parallel development:
 - [State machines](docs/architecture/state-machines.md)
 - [Data model](docs/architecture/data-model.md)
 - [Desktop OIDC login and sessions](docs/architecture/authentication.md)
+- [Permission query and guard contract (A-05)](docs/architecture/authorization.md)
 - [Interface contracts](docs/architecture/interface-contracts.md)
 - [Phase 1 workstreams and integration overview](docs/planning/phase1-work-breakdown.md)
 
@@ -134,6 +135,7 @@ The project uses DSH under its MIT license. DSH code and DSH-derived files keep 
 - [DSH baseline decision](docs/adr/0001-dsh-baseline-v0.3.0-rc.4.md)
 - [VMware local development decision](docs/adr/0002-vmware-local-development.md)
 - [OIDC login/session design](docs/architecture/authentication.md)
+- [A-05 permission query and guard](docs/architecture/authorization.md)
 - [OIDC backend session decision](docs/adr/0003-oidc-backend-session-flow.md)
 - [Protocol pipeline decision](docs/adr/0004-protocol-pipeline.md)
 - [VMware development VM guide](deploy/vm/README.md)

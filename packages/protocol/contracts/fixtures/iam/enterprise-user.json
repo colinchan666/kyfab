@@ -1,0 +1,10 @@
+{
+  "id": "0193f60f-0600-782e-a20d-ac88d8caede3",
+  "enterprise_id": "0193f60f-0600-73ba-8dba-25e5d557e71d",
+  "email": "ada@acme.example",
+  "display_name": "Ada Lovelace",
+  "enterprise_role": "member",
+  "status": "active",
+  "created_at": "2026-12-18T08:00:00Z",
+  "updated_at": "2026-12-21T08:05:00Z"
+}

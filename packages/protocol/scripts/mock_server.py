@@ -7,8 +7,9 @@ Run with the control-plane development environment:
     uv run python ../../packages/protocol/scripts/mock_server.py
 
 The mock implements the happy path and representative failure responses for
-OIDC login, enterprise/team/member APIs, and audit-event reads. B/C slices will
-be added alongside this file as their contracts arrive.
+OIDC login, enterprise/team/user/member APIs, audit-event reads, and the
+A-05 permission-query decision contract. B/C slices will be added alongside
+this file as their contracts arrive.
 """
 
 from __future__ import annotations
@@ -27,7 +28,7 @@ from fastapi import FastAPI, Header, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from kyfab.core.ids import new_id
 
@@ -37,9 +38,7 @@ DEFAULT_DESKTOP_REDIRECT = "kyfab://auth/callback"
 LOGIN_TRANSACTION_TTL_SECONDS = 600
 LOGIN_TICKET_TTL_SECONDS = 60
 
-IdempotencyKey = Annotated[
-    str, Header(alias="Idempotency-Key", min_length=1, max_length=255)
-]
+IdempotencyKey = Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=255)]
 
 
 def _utcnow() -> datetime:
@@ -116,6 +115,50 @@ class TeamMemberUpdate(BaseModel):
     role: Literal["owner", "admin", "member"]
 
 
+class EnterpriseUserUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enterprise_role: Literal["owner", "admin", "member"] | None = None
+    status: Literal["active", "disabled"] | None = None
+
+    @model_validator(mode="after")
+    def require_change(self) -> EnterpriseUserUpdate:
+        if self.enterprise_role is None and self.status is None:
+            raise ValueError("At least one of enterprise_role or status is required")
+        return self
+
+
+class TeamUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    status: Literal["active", "archived"] | None = None
+
+    @model_validator(mode="after")
+    def require_change(self) -> TeamUpdate:
+        if self.name is None and self.status is None:
+            raise ValueError("At least one of name or status is required")
+        return self
+
+
+class PermissionResource(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    type: str = Field(min_length=1, max_length=80)
+    id: str
+
+
+class PermissionQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: str = Field(
+        min_length=3,
+        max_length=160,
+        pattern=r"^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$",
+    )
+    resource: PermissionResource
+
+
 @dataclass(slots=True)
 class MockSession:
     access_token: str
@@ -128,6 +171,9 @@ class MockSession:
 class MockState:
     me: dict = field(default_factory=lambda: copy.deepcopy(_fixture("auth/me.json")))
     enterprise: dict = field(default_factory=lambda: copy.deepcopy(_fixture("iam/enterprise.json")))
+    enterprise_users: list[dict] = field(
+        default_factory=lambda: copy.deepcopy(_fixture("iam/enterprise-users.json")["items"])
+    )
     teams: list[dict] = field(
         default_factory=lambda: copy.deepcopy(_fixture("iam/teams.json")["items"])
     )
@@ -229,6 +275,97 @@ def create_mock_app() -> FastAPI:
                 return team
         raise MockError(404, "not_found", "Team not found")
 
+    def _require_enterprise_user(user_id: str) -> dict:
+        for user in mock_state.enterprise_users:
+            if user["id"] == user_id and user["enterprise_id"] == mock_state.enterprise["id"]:
+                return user
+        raise MockError(404, "not_found", "Enterprise user not found")
+
+    def _team_role(team_id: str, user_id: str) -> str | None:
+        for membership in mock_state.members:
+            if membership["team_id"] == team_id and membership["user_id"] == user_id:
+                return membership["role"]
+        return None
+
+    def _user_profile(user: dict) -> dict:
+        return {
+            field: copy.deepcopy(user[field])
+            for field in (
+                "id",
+                "enterprise_id",
+                "email",
+                "display_name",
+                "enterprise_role",
+            )
+        }
+
+    def _sync_user_snapshots(user: dict) -> None:
+        if mock_state.me["user"]["id"] == user["id"]:
+            mock_state.me["user"].update(_user_profile(user))
+        for membership in mock_state.members:
+            if membership["user_id"] == user["id"]:
+                membership["user"].update(_user_profile(user))
+
+    def _permission_decision(session: MockSession, query: PermissionQuery) -> dict:
+        user = next(
+            (item for item in mock_state.enterprise_users if item["id"] == session.user_id),
+            None,
+        )
+        if user is None or user["status"] != "active":
+            return {
+                **query.model_dump(mode="json"),
+                "allowed": False,
+                "reason": "deny_by_default",
+                "role": None,
+            }
+        if query.resource.type == "enterprise":
+            enterprise = _require_enterprise(query.resource.id)
+            if query.action == "enterprise.read":
+                allowed = True
+                reason = "enterprise_role"
+                role = user["enterprise_role"]
+            elif query.action in {
+                "enterprise.manage",
+                "enterprise.user.manage",
+                "enterprise.audit.read",
+                "team.create",
+            }:
+                allowed = user["enterprise_role"] in {"owner", "admin"}
+                reason = "enterprise_role" if allowed else "deny_by_default"
+                role = user["enterprise_role"] if allowed else None
+            else:
+                allowed = False
+                reason = "deny_by_default"
+                role = None
+            if enterprise["status"] != "active":
+                allowed = False
+                reason = "deny_by_default"
+                role = None
+        elif query.resource.type == "team":
+            team = _require_team(query.resource.id)
+            team_role = _team_role(team["id"], session.user_id)
+            if team_role is not None and (
+                query.action == "team.member.read"
+                or (
+                    query.action in {"team.manage", "team.member.manage"}
+                    and team_role in {"owner", "admin"}
+                )
+            ):
+                allowed = True
+                reason = "team_role"
+                role = team_role
+            else:
+                allowed = False
+                reason = "deny_by_default"
+                role = None
+        else:
+            allowed = False
+            reason = "deny_by_default"
+            role = None
+        decision = query.model_dump(mode="json")
+        decision.update(allowed=allowed, reason=reason, role=role)
+        return decision
+
     def _issue_tokens(session: MockSession) -> dict:
         access = f"kfa_mock_{secrets.token_urlsafe(18)}"
         refresh = f"kfr_mock_{secrets.token_urlsafe(18)}"
@@ -253,9 +390,7 @@ def create_mock_app() -> FastAPI:
     def _fingerprint(payload: BaseModel | None) -> str:
         if payload is None:
             return "null"
-        return json.dumps(
-            payload.model_dump(mode="json"), sort_keys=True, separators=(",", ":")
-        )
+        return json.dumps(payload.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
 
     def _idempotency_replay(
         session: MockSession,
@@ -442,6 +577,89 @@ def create_mock_app() -> FastAPI:
         _remember_idempotency(session, scope, idempotency_key, fingerprint, 200, body)
         return JSONResponse(status_code=200, content=body)
 
+    @app.get("/api/v1/enterprises/{enterprise_id}/users")
+    async def list_enterprise_users(
+        enterprise_id: str,
+        request: Request,
+        limit: int = Query(default=50, ge=1, le=200),
+        cursor: str | None = None,
+    ) -> dict:
+        _require_session(request)
+        _require_enterprise(enterprise_id)
+        users = [
+            user for user in mock_state.enterprise_users if user["enterprise_id"] == enterprise_id
+        ]
+        page, next_cursor = _paginate(users, cursor, limit)
+        return {"items": copy.deepcopy(page), "next_cursor": next_cursor}
+
+    @app.patch("/api/v1/enterprises/{enterprise_id}/users/{user_id}")
+    async def patch_enterprise_user(
+        enterprise_id: str,
+        user_id: str,
+        payload: EnterpriseUserUpdate,
+        request: Request,
+        idempotency_key: IdempotencyKey,
+    ) -> Response:
+        session = _require_session(request)
+        fingerprint = _fingerprint(payload)
+        scope = f"enterprise.users.update:{enterprise_id}:{user_id}"
+        replay = _idempotency_replay(session, scope, idempotency_key, fingerprint)
+        if replay is not None:
+            return _idempotent_result(replay)
+        _require_enterprise(enterprise_id)
+        user = _require_enterprise_user(user_id)
+        candidate_role = (
+            payload.enterprise_role
+            if payload.enterprise_role is not None
+            else user["enterprise_role"]
+        )
+        candidate_status = payload.status if payload.status is not None else user["status"]
+        active_owners = [
+            item
+            for item in mock_state.enterprise_users
+            if item["status"] == "active" and item["enterprise_role"] == "owner"
+        ]
+        loses_last_owner = (
+            user["status"] == "active"
+            and user["enterprise_role"] == "owner"
+            and (candidate_status != "active" or candidate_role != "owner")
+            and len(active_owners) == 1
+        )
+        if loses_last_owner:
+            raise MockError(
+                409,
+                "state_conflict",
+                "An enterprise must retain at least one active owner",
+            )
+        if payload.enterprise_role is not None:
+            user["enterprise_role"] = payload.enterprise_role
+        if payload.status is not None:
+            user["status"] = payload.status
+        user["updated_at"] = _iso(_utcnow())
+        _sync_user_snapshots(user)
+        mock_state.audit_events.append(
+            {
+                "id": new_id(),
+                "enterprise_id": enterprise_id,
+                "team_id": None,
+                "project_id": None,
+                "actor_type": "user",
+                "actor_id": session.user_id,
+                "action": "enterprise.user_updated",
+                "resource_type": "enterprise_user",
+                "resource_id": user_id,
+                "result": "success",
+                "metadata": {
+                    "enterprise_role": user["enterprise_role"],
+                    "status": user["status"],
+                },
+                "occurred_at": _iso(_utcnow()),
+            }
+        )
+        body = copy.deepcopy(user)
+        _remember_idempotency(session, scope, idempotency_key, fingerprint, 200, body)
+        return JSONResponse(status_code=200, content=body)
+
     @app.get("/api/v1/enterprises/{enterprise_id}/teams")
     async def list_teams(
         enterprise_id: str,
@@ -503,6 +721,44 @@ def create_mock_app() -> FastAPI:
         _remember_idempotency(session, scope, idempotency_key, fingerprint, 201, body)
         return JSONResponse(status_code=201, content=body)
 
+    @app.patch("/api/v1/teams/{team_id}")
+    async def patch_team(
+        team_id: str,
+        payload: TeamUpdate,
+        request: Request,
+        idempotency_key: IdempotencyKey,
+    ) -> Response:
+        session = _require_session(request)
+        fingerprint = _fingerprint(payload)
+        scope = f"teams.update:{team_id}"
+        replay = _idempotency_replay(session, scope, idempotency_key, fingerprint)
+        if replay is not None:
+            return _idempotent_result(replay)
+        team = _require_team(team_id)
+        if payload.name is not None:
+            team["name"] = payload.name
+        if payload.status is not None:
+            team["status"] = payload.status
+        mock_state.audit_events.append(
+            {
+                "id": new_id(),
+                "enterprise_id": team["enterprise_id"],
+                "team_id": team["id"],
+                "project_id": None,
+                "actor_type": "user",
+                "actor_id": session.user_id,
+                "action": "team.updated",
+                "resource_type": "team",
+                "resource_id": team["id"],
+                "result": "success",
+                "metadata": {"name": team["name"], "status": team["status"]},
+                "occurred_at": _iso(_utcnow()),
+            }
+        )
+        body = copy.deepcopy(team)
+        _remember_idempotency(session, scope, idempotency_key, fingerprint, 200, body)
+        return JSONResponse(status_code=200, content=body)
+
     @app.get("/api/v1/teams/{team_id}/members")
     async def list_members(
         team_id: str,
@@ -535,18 +791,19 @@ def create_mock_app() -> FastAPI:
             for member in mock_state.members
         ):
             raise MockError(409, "conflict", "User is already a team member")
-        existing_user = next(
+        enterprise_user = next(
             (
-                member["user"]
-                for member in mock_state.members
-                if member["user_id"] == payload.user_id
+                candidate
+                for candidate in mock_state.enterprise_users
+                if candidate["id"] == payload.user_id
+                and candidate["enterprise_id"] == team["enterprise_id"]
+                and candidate["status"] == "active"
             ),
             None,
         )
-        user = copy.deepcopy(existing_user) or {
-            **copy.deepcopy(mock_state.me["user"]),
-            "id": payload.user_id,
-        }
+        if enterprise_user is None:
+            raise MockError(404, "not_found", "Enterprise user not found")
+        user = _user_profile(enterprise_user)
         member = {
             "id": new_id(),
             "enterprise_id": team["enterprise_id"],
@@ -633,6 +890,11 @@ def create_mock_app() -> FastAPI:
         ]
         page, next_cursor = _paginate(events, cursor, limit)
         return {"items": copy.deepcopy(page), "next_cursor": next_cursor}
+
+    @app.post("/api/v1/authz/query")
+    async def query_permission(payload: PermissionQuery, request: Request) -> dict:
+        session = _require_session(request)
+        return _permission_decision(session, payload)
 
     return app
 

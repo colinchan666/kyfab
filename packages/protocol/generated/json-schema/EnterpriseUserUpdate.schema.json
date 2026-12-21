@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/a/0.1.0-w2-draft/EnterpriseUserUpdate.schema.json",
+  "title": "EnterpriseUserUpdate",
+  "$defs": {
+    "EnterpriseRole": {
+      "type": "string",
+      "enum": [
+        "owner",
+        "admin",
+        "member"
+      ]
+    },
+    "EnterpriseUserUpdate": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "enterprise_role": {
+          "$ref": "#/$defs/EnterpriseRole"
+        },
+        "status": {
+          "$ref": "#/$defs/UserStatus"
+        }
+      }
+    },
+    "UserStatus": {
+      "type": "string",
+      "enum": [
+        "active",
+        "disabled"
+      ]
+    }
+  },
+  "$ref": "#/$defs/EnterpriseUserUpdate"
+}

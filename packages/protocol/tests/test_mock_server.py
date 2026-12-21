@@ -265,3 +265,114 @@ def test_mock_idempotency_key_replays_and_rejects_a_different_body() -> None:
     assert replay.json() == first.json()
     assert conflict.status_code == 409
     assert conflict.json()["error"]["code"] == "idempotency_conflict"
+
+
+def test_mock_enterprise_users_team_update_and_permission_query() -> None:
+    with TestClient(create_mock_app()) as client:
+        tokens = _login(client)
+        auth = {"Authorization": f"Bearer {tokens['access_token']}"}
+
+        users = client.get(
+            f"/api/v1/enterprises/{ENTERPRISE_ID}/users",
+            headers=auth,
+        )
+        assert users.status_code == 200, users.text
+        _assert_matches("EnterpriseUserListResponse", users.json())
+        ada = next(user for user in users.json()["items"] if user["email"] == "ada@acme.example")
+        grace = next(
+            user for user in users.json()["items"] if user["email"] == "grace@acme.example"
+        )
+        assert ada["enterprise_role"] == "member"
+        assert grace["enterprise_role"] == "owner"
+
+        denied = client.post(
+            "/api/v1/authz/query",
+            headers=auth,
+            json={
+                "action": "enterprise.manage",
+                "resource": {"type": "enterprise", "id": ENTERPRISE_ID},
+            },
+        )
+        assert denied.status_code == 200, denied.text
+        assert denied.json()["allowed"] is False
+        _assert_matches("PermissionDecision", denied.json())
+
+        update_headers = {**auth, "Idempotency-Key": "mock-user-role-update"}
+        updated = client.patch(
+            f"/api/v1/enterprises/{ENTERPRISE_ID}/users/{ada['id']}",
+            headers=update_headers,
+            json={"enterprise_role": "admin"},
+        )
+        assert updated.status_code == 200, updated.text
+        assert updated.json()["enterprise_role"] == "admin"
+        _assert_matches("EnterpriseUser", updated.json())
+        replay = client.patch(
+            f"/api/v1/enterprises/{ENTERPRISE_ID}/users/{ada['id']}",
+            headers=update_headers,
+            json={"enterprise_role": "admin"},
+        )
+        assert replay.status_code == 200
+        assert replay.json() == updated.json()
+
+        allowed = client.post(
+            "/api/v1/authz/query",
+            headers=auth,
+            json={
+                "action": "enterprise.manage",
+                "resource": {"type": "enterprise", "id": ENTERPRISE_ID},
+            },
+        )
+        assert allowed.status_code == 200
+        assert allowed.json()["allowed"] is True
+        assert allowed.json()["reason"] == "enterprise_role"
+        assert allowed.json()["role"] == "admin"
+        _assert_matches("PermissionDecision", allowed.json())
+
+        teams = client.get(f"/api/v1/enterprises/{ENTERPRISE_ID}/teams", headers=auth)
+        team_id = teams.json()["items"][0]["id"]
+        team_allowed = client.post(
+            "/api/v1/authz/query",
+            headers=auth,
+            json={
+                "action": "team.member.manage",
+                "resource": {"type": "team", "id": team_id},
+            },
+        )
+        assert team_allowed.status_code == 200
+        assert team_allowed.json()["allowed"] is True
+        assert team_allowed.json()["reason"] == "team_role"
+        assert team_allowed.json()["role"] == "owner"
+        _assert_matches("PermissionDecision", team_allowed.json())
+
+        team_headers = {**auth, "Idempotency-Key": "mock-team-update"}
+        team_update = client.patch(
+            f"/api/v1/teams/{team_id}",
+            headers=team_headers,
+            json={"name": "Platform Updated", "status": "archived"},
+        )
+        assert team_update.status_code == 200, team_update.text
+        assert team_update.json()["name"] == "Platform Updated"
+        assert team_update.json()["status"] == "archived"
+        _assert_matches("Team", team_update.json())
+        replayed_team = client.patch(
+            f"/api/v1/teams/{team_id}",
+            headers=team_headers,
+            json={"name": "Platform Updated", "status": "archived"},
+        )
+        assert replayed_team.status_code == 200
+        assert replayed_team.json() == team_update.json()
+
+        last_owner = client.patch(
+            f"/api/v1/enterprises/{ENTERPRISE_ID}/users/{grace['id']}",
+            headers={**auth, "Idempotency-Key": "mock-last-owner-change"},
+            json={"enterprise_role": "member"},
+        )
+        assert last_owner.status_code == 409
+        assert last_owner.json()["error"]["code"] == "state_conflict"
+
+        audit = client.get(
+            f"/api/v1/enterprises/{ENTERPRISE_ID}/audit-events",
+            headers=auth,
+        )
+        actions = {event["action"] for event in audit.json()["items"]}
+        assert {"enterprise.user_updated", "team.updated"} <= actions

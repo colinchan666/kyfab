@@ -32,6 +32,10 @@ def test_a_contract_covers_the_implemented_auth_and_iam_surface() -> None:
     assert "/api/v1/enterprises/{enterprise_id}/teams" in paths
     assert "/api/v1/teams/{team_id}/members" in paths
     assert "/api/v1/enterprises/{enterprise_id}/audit-events" in paths
+    assert "/api/v1/enterprises/{enterprise_id}/users" in paths
+    assert "/api/v1/enterprises/{enterprise_id}/users/{user_id}" in paths
+    assert "/api/v1/teams/{team_id}" in paths
+    assert "/api/v1/authz/query" in paths
     assert openapi["info"]["x-contract-owner"] == "A"
 
     for path, method in (
@@ -86,3 +90,35 @@ def test_asyncapi_artifact_is_generated_and_versioned() -> None:
     assert document["asyncapi"] == "3.1.0"
     assert "DomainEvent" in document["channels"]["domainEvents"]["messages"]
     assert "DomainEventEnvelope" in document["components"]["schemas"]
+
+
+def test_a04_admin_and_a05_permission_contract_shape() -> None:
+    openapi = json.loads(
+        (PROTOCOL_ROOT / "generated" / "openapi" / "a-control-plane.openapi.json").read_text()
+    )
+    schemas = openapi["components"]["schemas"]
+    assert set(schemas["PermissionDecision"]["required"]) == {
+        "allowed",
+        "action",
+        "resource",
+        "reason",
+        "role",
+    }
+    assert "deny_by_default" in schemas["PermissionDecision"]["properties"]["reason"]["enum"]
+    assert schemas["PermissionQuery"]["additionalProperties"] is False
+    assert schemas["EnterpriseUserUpdate"]["minProperties"] == 1
+    assert schemas["TeamUpdate"]["minProperties"] == 1
+
+    for path, method in (
+        ("/api/v1/enterprises/{enterprise_id}/users/{user_id}", "patch"),
+        ("/api/v1/teams/{team_id}", "patch"),
+    ):
+        parameters = openapi["paths"][path][method].get("parameters", [])
+        assert any(
+            parameter.get("$ref") == "#/components/parameters/IdempotencyKey"
+            for parameter in parameters
+        )
+
+    query_operation = openapi["paths"]["/api/v1/authz/query"]["post"]
+    assert "IdempotencyKey" not in json.dumps(query_operation)
+    assert "403" not in query_operation["responses"]
