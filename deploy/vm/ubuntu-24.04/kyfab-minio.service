@@ -1,0 +1,22 @@
+[Unit]
+Description=Kyfab development MinIO
+Documentation=https://min.io/docs/
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=kyfab
+Group=kyfab
+EnvironmentFile=/etc/kyfab/minio.env
+ExecStart=/usr/local/bin/minio server /var/lib/kyfab/minio --address 127.0.0.1:9000 --console-address 127.0.0.1:9001
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/var/lib/kyfab/minio
+
+[Install]
+WantedBy=multi-user.target

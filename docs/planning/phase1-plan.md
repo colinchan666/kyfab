@@ -26,7 +26,7 @@
 - **工作台是企业发行版的主界面**：通过工作台 bundle 和 DSH Desktop 壳层的薄定制实现；DSH 本地运行时、会话、工具和审批继续复用。
 - **远程多用户控制面独立建设**：用户、权限、任务、知识、Run、消息和审计由独立 Python 控制面承载，不放进 DSH 进程。
 - **控制面采用 Python 独立后台，不以 Node 作为控制面运行时**；Agent Node 仍使用 Node/TypeScript 与 DSH 对接。
-- **开发、测试和部署同时支持 Docker/Compose 与 VM 原生 systemd 两种路径**，不强制依赖容器。
+- **测试和部署支持 Docker/Compose 与 VM 原生 systemd 两种路径**；**本地开发使用 VMware 上的 Ubuntu 24.04 LTS VM + 原生 systemd 服务，不依赖 Docker**。
 - **一期只交付 Windows 和 macOS 桌面客户端，不做浏览器 Web 端**；客户端通过 HTTPS/WSS 连接控制面。
 - **项目一期按 source-available 方式公开发布**，不设闭源企业模块；项目自有代码使用自定义 source-available 许可（结构参考 Apache-2.0 + 额外条件），DSH 及其衍生文件保留 MIT，项目使用自有名称和品牌；开放外部贡献前启用 CLA。
 - 既有的 `dsh-workbench` 布局原型作为工作台 UI 和壳层定制的起点（该原型暂未纳入本仓库）；其本地任务服务和数据模型不充当企业控制面。
@@ -727,12 +727,12 @@ API 使用范围明确的层级路径，避免出现无项目的全局工作接�
 
 部署与开发环境：
 
-一期同时支持两条运行路径，二者都覆盖开发、测试和部署，不依赖 Docker 专属能力：
+测试和部署同时支持两条运行路径，不依赖 Docker 专属能力；本地开发固定使用 VMware 上的 Ubuntu 24.04 LTS VM 和原生 systemd 服务，不使用 Docker：
 
 | 路径 | 适用场景 | 组成 |
 |---|---|---|
-| **Docker Compose** | 本地开发、联调、测试环境、单机试点和部署 | 控制面 API、Celery Worker、PostgreSQL + pgvector、Redis、MinIO/S3；可选 Nginx 只做 API 反向代理，不托管工作台页面 |
-| **VM 原生（systemd + 反向代理）** | 不允许 Docker 的开发机、内网测试、虚拟机生产和私有化部署 | Python 控制面 systemd 服务、Celery Worker systemd 服务、Nginx API 反向代理、PostgreSQL + pgvector、Redis、MinIO/外部 S3；团队受管 Agent Node 以原生 Node 进程运行 |
+| **Docker Compose** | 测试环境、单机试点和服务端部署（不用于本地开发机） | 控制面 API、Celery Worker、PostgreSQL + pgvector、Redis、MinIO/S3；可选 Nginx 只做 API 反向代理，不托管工作台页面 |
+| **VM 原生（systemd + 反向代理）** | 本地开发（VMware Ubuntu 24.04 VM）、内网测试、虚拟机生产和私有化部署 | Python 控制面 systemd 服务、Celery Worker systemd 服务、Nginx API 反向代理、PostgreSQL + pgvector、Redis、MinIO/外部 S3；团队受管 Agent Node 以原生 Node 进程运行 |
 | **Kubernetes/Helm** | 一期不做；后续多节点扩展可选 | 不作为一期交付前置条件 |
 
 企业桌面发行版单独构建和发布，不部署在控制面的 Docker/VM 中：
@@ -748,8 +748,8 @@ API 使用范围明确的层级路径，避免出现无项目的全局工作接�
 
 - 两种路径使用同一套后端代码、同一套数据库迁移、同一份配置约定和相同的健康检查接口；不能出现 Docker 能跑、VM 不能跑的分支实现。
 - 配置通过环境变量和配置文件提供，不依赖 Docker socket、容器内 DNS、Kubernetes Service 发现等容器专属机制。
-- 开发环境提供 Docker Compose 快速启动；同时提供 VM 原生的启动脚本和 systemd unit 模板。
-- Docker 路径可在虚拟机上运行；VM 原生路径不要求安装 Docker。
+- 本地开发使用现有 VMware Ubuntu 24.04 LTS VM：PostgreSQL 17/pgvector、Redis、MinIO 以原生 systemd 服务运行，控制面通过 VM loopback/SSH tunnel 访问；开发流程不要求 Docker。
+- 部署和测试环境仍可选择 Docker Compose 或 VM 原生 systemd；本地开发不依赖 Docker。
 - Agent Node 是独立执行端，不受控制面的 Docker/VM 部署形态限制；本地 Agent Node 需要 Node/DSH，但不需要安装控制面。
 - 控制面只提供 API，不承载浏览器工作台页面；桌面客户端不依赖控制面托管静态资源。
 - CI 至少覆盖：Python 单测和集成测试、工作台 bundle 测试、企业桌面发行版构建和壳层兼容测试、Agent Node 测试、Windows/macOS 安装包构建、Docker Compose 冒烟、systemd unit 模板校验和数据库迁移测试。
@@ -1048,6 +1048,7 @@ apps/desktop-fork/        # 或公开的 DSH Desktop 补丁集，固定上游版
 packages/protocol/        # OpenAPI、JSON Schema、事件信封
 packages/ui/              # 设计系统和共享组件
 deploy/docker/            # Docker Compose
+deploy/vm/                # VMware Ubuntu 24.04 development VM services
 deploy/systemd/           # VM 原生部署
 docs/                     # 产品、架构、部署、贡献、安全文档
 ```

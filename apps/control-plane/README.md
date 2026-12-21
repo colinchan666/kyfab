@@ -12,12 +12,19 @@ base owned by A; B and C add their domain modules under `src/kyfab/modules/`.
 Prerequisites:
 
 - Python 3.12+ (the repository uses `uv`)
-- Docker Compose, for the local PostgreSQL 17/pgvector, Redis, and MinIO stack
+- An existing Ubuntu 24.04 LTS VMware VM, provisioned for local PostgreSQL
+  17/pgvector, Redis, and MinIO
 
 From the repository root:
 
 ```bash
-make dev-up
+# One-time VM service setup (SSH user must be able to sudo)
+make dev-vm-provision KYFAB_VM_SSH=kyfab@<vm-ip>
+
+# Keep this running in a separate terminal
+make dev-vm-tunnel KYFAB_VM_SSH=kyfab@<vm-ip>
+
+# In the development terminal
 make control-sync
 make control-migrate
 cd apps/control-plane
@@ -34,12 +41,10 @@ curl http://127.0.0.1:8000/health/ready
 The OpenAPI UI is at `http://127.0.0.1:8000/api/v1/docs` in local development.
 In production, docs are disabled unless `KYFAB_DOCS_ENABLED=true`.
 
-Stop or reset local dependencies:
-
-```bash
-make dev-down
-make dev-reset   # removes local PostgreSQL/Redis/MinIO volumes
-```
+The VM setup runs PostgreSQL, Redis, and MinIO as native systemd services on
+the VM loopback interface; local development does not use Docker. See the
+[VMware development VM guide](../../deploy/vm/README.md) for provisioning details,
+direct-VM access, and troubleshooting.
 
 ## Commands
 
@@ -54,9 +59,9 @@ uv run pytest
 uv run alembic upgrade head --sql > /dev/null
 ```
 
-The integration path with the real PostgreSQL, Redis, and MinIO services
-requires Docker Compose. Unit and contract tests use dependency overrides and
-do not require those services.
+The integration path with the real PostgreSQL, Redis, and MinIO services uses
+the VMware development VM and an SSH tunnel. Unit and contract tests use
+dependency overrides and do not require those services.
 
 With the local stack running:
 
@@ -100,7 +105,7 @@ src/kyfab/
     messaging/    B: project-scoped A2A messages
     work/         C: projects, tasks, acceptances, authorizations, artifacts
     knowledge/    C: spaces, documents, revisions, search, project mounts
-tests/            Unit and API/contract tests that do not need Docker
+tests/            Unit and API/contract tests that do not need the VM services
 migrations/       Alembic migrations
 ```
 
@@ -143,3 +148,4 @@ Cross-module boundaries:
 - [Interface contracts](../../docs/architecture/interface-contracts.md)
 - [Development standards](../../docs/engineering/development-standards.md)
 - [A workstream](../../docs/planning/workstreams/a-platform.md)
+- [VMware development VM](../../deploy/vm/README.md)

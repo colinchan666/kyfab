@@ -181,8 +181,9 @@ Windows / macOS 企业桌面发行版（DSH Desktop 薄 fork）
 
 ## 9. 部署拓扑
 
-- **Docker Compose**：控制面 API、Celery Worker、PostgreSQL、Redis、MinIO/S3；可选 Nginx 只做 API 反向代理。
-- **VM 原生 systemd**：控制面服务、Worker 服务、Nginx、外部或本机 PostgreSQL/Redis/对象存储；不要求 Docker。
+- **本地开发**：VMware 上的 Ubuntu 24.04 LTS VM 运行原生 systemd 管理的 PostgreSQL 17/pgvector、Redis 和 MinIO；控制面通过 VM loopback 或 SSH tunnel 访问，不依赖 Docker。
+- **Docker Compose 部署**：控制面 API、Celery Worker、PostgreSQL、Redis、MinIO/S3；可选 Nginx 只做 API 反向代理。
+- **VM 原生 systemd 部署**：控制面服务、Worker 服务、Nginx、外部或本机 PostgreSQL/Redis/对象存储；不要求 Docker。
 - **企业桌面发行版**：独立构建和发布；Windows/macOS 安装包、签名/notarization、自动更新通道。
 - **Agent Node**：本地 bridge 随客户端发行版；团队受管节点 headless 部署在 VM/容器。
 - **浏览器**：不是 Phase 1 工作台入口。

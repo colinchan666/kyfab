@@ -16,7 +16,7 @@ pytestmark = [
 
 
 def test_readiness_with_real_infrastructure() -> None:
-    """App startup and readiness work against the local Compose services."""
+    """App startup and readiness work against the local VMware VM services."""
 
     with TestClient(create_app(Settings(_env_file=None))) as client:
         response = client.get("/health/ready")

@@ -17,6 +17,7 @@
 | JS 工具链 | DSH 基线使用 pnpm 11.28.5；TypeScript、oxlint、Vitest 跟随固定 DSH 版本，不单独升级 |
 | 数据库 | PostgreSQL 17 + pgvector；Redis；S3 兼容对象存储（MinIO 或外部 S3） |
 | 部署 | Docker Compose 与 VM 原生 systemd 均支持；控制面不托管浏览器工作台 |
+| 本地开发依赖 | VMware 上的 Ubuntu 24.04 LTS VM；PostgreSQL 17/pgvector、Redis、MinIO 作为原生 systemd 服务运行，监听 VM loopback，由宿主 SSH tunnel 访问；本地开发不使用 Docker |
 | 客户端交付 | Windows/macOS 企业桌面发行版；浏览器 Web、Linux、移动端不在 Phase 1 |
 | 许可 | 项目自有 source-available 许可待定稿；DSH 为 MIT；外部贡献需 CLA |
 
@@ -34,7 +35,7 @@
 | `apps/desktop-fork/` | 固定 DSH Desktop 版本上的薄壳补丁、构建和发行资源 | D |
 | `packages/protocol/` | OpenAPI、JSON Schema、事件信封、协议生成物 | A 维护契约基础设施；B/C 维护各自领域 schema |
 | `packages/ui/` | 设计系统和不依赖控制面的共享 UI 组件 | D |
-| `deploy/` | Docker Compose、systemd、环境模板和部署脚本 | A |
+| `deploy/` | VMware 开发 VM 配置、systemd、Docker 部署资产和环境模板 | A |
 | `docs/` | 产品方案、架构、ADR、契约、运维和贡献文档 | 各模块 DRI |
 
 ### 2.2 依赖规则
@@ -113,7 +114,7 @@
 ## 7. 测试
 
 - **单元测试**：纯领域逻辑、权限判定、状态机、配额计算和序列化。不可用网络或时间不稳定的断言替代。
-- **集成测试**：PostgreSQL、Redis、对象存储和 outbox；控制面支持 Docker Compose 与 VM 原生路径测试。
+- **集成测试**：PostgreSQL、Redis、对象存储和 outbox；本地集成测试连接 VMware 开发 VM，部署路径仍可为 systemd 或 Docker Compose。
 - **契约测试**：HTTP/Schema、领域事件、Agent A2A 消息、Gateway 命令和 MCP 工具；实现与契约不一致时 CI 失败。
 - **端到端测试**：Windows/macOS 客户端、一个控制面、至少两个 Agent Node；覆盖项目创建、Offer、受理、人工授权、Run、验收。
 - **权限与安全测试**：跨企业、跨项目、项目成员移除、Runtime 所有者、个人知识库、Agent 消息注入、人工授权绕过。

@@ -31,7 +31,7 @@ A 的独立测试方式：启动控制面骨架和本地 PostgreSQL/Redis，用 
 
 | ID | 工作包 | 交付与验收 | 独立依赖 | 窗口 |
 |---|---|---|---|---|
-| **A-01** | **开发环境、版本和 CI 基线** | Python 3.12+、`uv`、ruff/mypy/pytest；TS 工作区用 Node 24.22.3/pnpm；DSH rc.4 pin；根 CI 覆盖 lint/type/test/secret/license 扫描；新成员一条命令能起本地依赖 | — | W1–2 |
+| **A-01** | **开发环境、版本和 CI 基线** | Python 3.12+、`uv`、ruff/mypy/pytest；TS 工作区用 Node 24.22.3/pnpm；DSH rc.4 pin；根 CI 覆盖 lint/type/test/secret/license 扫描；现有 Ubuntu 24.04 VMware VM 可用 `deploy/vm` bootstrap 配置并按 README 验证，本地开发不依赖 Docker | — | W1–2 |
 | **A-02** | **控制面模块化骨架和数据基础** | FastAPI 模块化单体、配置、错误格式、健康检查、Alembic、PostgreSQL/Redis/S3 接入、模块依赖规则；空库和上一版本迁移可执行 | A-01 | W1–3 |
 | **A-03** | **OIDC/SSO、会话与用户供给** | OIDC Authorization Code + PKCE 后端、令牌校验、用户/企业绑定、刷新/退出、桌面深链；W4 PoC，W6 完整；无密码存储；跨企业拒绝测试 | A-02 | W1–6（W4 PoC） |
 | **A-04** | **企业、团队、用户和成员关系 API** | 企业、团队、用户、团队成员关系、企业/团队角色、设置 API；只能访问所属企业；幂等/分页/错误；审计钩子；D 可调用 | A-02 | W3–7 |

@@ -40,10 +40,16 @@ Role-specific workstreams:
 
 ## Development quick start
 
-Prerequisites: Python 3.12+, `uv`, Node `24.22.3`, `pnpm 11.28.5`, and Docker Compose for local PostgreSQL/pgvector, Redis, and MinIO.
+Prerequisites: Python 3.12+, `uv`, Node `24.22.3`, `pnpm 11.28.5`, and an existing Ubuntu 24.04 LTS VMware VM reachable over SSH. Local development runs PostgreSQL 17/pgvector, Redis, and MinIO as native systemd services in that VM; it does not use Docker.
 
 ```bash
-make dev-up
+# One-time VM service setup; requires SSH and sudo in the VM
+make dev-vm-provision KYFAB_VM_SSH=kyfab@<vm-ip>
+
+# Keep the SSH tunnel running in one terminal
+make dev-vm-tunnel KYFAB_VM_SSH=kyfab@<vm-ip>
+
+# In a second terminal
 make control-sync
 make control-migrate
 cd apps/control-plane
@@ -57,7 +63,9 @@ curl http://127.0.0.1:8000/health/live
 curl http://127.0.0.1:8000/health/ready
 ```
 
-See [Control-plane setup](apps/control-plane/README.md) for configuration, tests, module boundaries, and local infrastructure details.
+See [VMware development VM](deploy/vm/README.md) for provisioning and network
+details, and [Control-plane setup](apps/control-plane/README.md) for configuration,
+tests, and module boundaries.
 
 ## Repository layout
 
@@ -71,7 +79,8 @@ packages/
   protocol/            # OpenAPI, JSON Schema, event envelopes
   ui/                  # Design system and shared UI components
 deploy/
-  docker/              # Docker Compose deployment
+  vm/                  # VMware Ubuntu VM development services
+  docker/              # Docker deployment assets (A-10 scope)
   systemd/             # Native VM deployment
 docs/
   planning/            # Product and architecture planning
@@ -97,6 +106,8 @@ The project uses DSH under its MIT license. DSH code and DSH-derived files keep 
 - [Development standards](docs/engineering/development-standards.md)
 - [Interface contracts](docs/architecture/interface-contracts.md)
 - [DSH baseline decision](docs/adr/0001-dsh-baseline-v0.3.0-rc.4.md)
+- [VMware local development decision](docs/adr/0002-vmware-local-development.md)
+- [VMware development VM guide](deploy/vm/README.md)
 - [Licensing status](LICENSING.md)
 - [Contributing status](CONTRIBUTING.md)
 - [DeepSeek Harness upstream](https://github.com/deepseek-ai/deepseek-harness)

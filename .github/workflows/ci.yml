@@ -33,6 +33,8 @@ jobs:
       - run: uv run mypy
       - run: uv run pytest
       - run: uv run alembic upgrade head --sql > /dev/null
+      - name: Check VM bootstrap script syntax
+        run: bash -n ../../deploy/vm/ubuntu-24.04/provision-dev-services.sh
 
   dependency-licenses:
     name: Dependency license policy
@@ -67,13 +69,6 @@ jobs:
       - run: node --version
       - run: pnpm --version
       - run: pnpm run toolchain:check
-
-  compose-config:
-    name: Docker Compose configuration
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: docker compose -f deploy/docker/compose.dev.yml config --quiet
 
   secret-scan:
     name: Secret scan

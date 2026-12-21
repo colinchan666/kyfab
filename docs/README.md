@@ -19,11 +19,13 @@ This directory contains the Phase 1 product, architecture, and engineering basel
 - [Data model](architecture/data-model.md)
 - [Interface contracts](architecture/interface-contracts.md)
 - [ADR 0001: DSH baseline](adr/0001-dsh-baseline-v0.3.0-rc.4.md)
+- [ADR 0002: VMware local development](adr/0002-vmware-local-development.md)
 
 ## Engineering
 
 - [Development standards](engineering/development-standards.md)
 - [Control-plane platform bootstrap](../apps/control-plane/README.md)
+- [VMware development VM](../deploy/vm/README.md)
 - [Protocol package status](../packages/protocol/README.md)
 
 ## Licensing
