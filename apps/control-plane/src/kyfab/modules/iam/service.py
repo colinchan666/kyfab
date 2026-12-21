@@ -2,9 +2,11 @@
 
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import cast
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from kyfab.api.errors import AppError
@@ -336,19 +338,27 @@ class AuthService:
             )
         return enterprise
 
-    async def _resolve_user(
+    async def _find_identity_user(
         self,
         session: AsyncSession,
         enterprise: Enterprise,
         identity: OIDCIdentity,
-    ) -> User:
-        user = await session.scalar(
+    ) -> User | None:
+        return await session.scalar(
             select(User).where(
                 User.enterprise_id == enterprise.id,
                 User.oidc_issuer == identity.issuer,
                 User.oidc_subject == identity.subject,
             )
         )
+
+    async def _resolve_user(
+        self,
+        session: AsyncSession,
+        enterprise: Enterprise,
+        identity: OIDCIdentity,
+    ) -> User:
+        user = await self._find_identity_user(session, enterprise, identity)
         if user is not None:
             if user.status != "active":
                 raise AppError(
@@ -371,18 +381,43 @@ class AuthService:
                 status_code=403,
             )
 
-        user = User(
-            id=new_id(),
-            enterprise_id=enterprise.id,
-            oidc_issuer=identity.issuer,
-            oidc_subject=identity.subject,
-            email=identity.email,
-            display_name=_display_name_for(identity),
-            enterprise_role="member",
-            status="active",
+        now = _utcnow()
+        inserted = await session.scalar(
+            pg_insert(User)
+            .values(
+                id=new_id(),
+                enterprise_id=enterprise.id,
+                oidc_issuer=identity.issuer,
+                oidc_subject=identity.subject,
+                email=identity.email,
+                display_name=_display_name_for(identity),
+                enterprise_role="member",
+                status="active",
+                created_at=now,
+                updated_at=now,
+            )
+            .on_conflict_do_nothing(index_elements=["enterprise_id", "oidc_issuer", "oidc_subject"])
+            .returning(User)
         )
-        session.add(user)
-        await session.flush()
+        if inserted is not None:
+            return cast(User, inserted)
+
+        # Another callback provisioned the same identity concurrently. The
+        # unique constraint selected one winner; use its row instead of
+        # failing the losing login with an IntegrityError.
+        user = await self._find_identity_user(session, enterprise, identity)
+        if user is None:
+            raise AppError(
+                "account_not_provisioned",
+                "No account is provisioned for this identity",
+                status_code=403,
+            )
+        if user.status != "active":
+            raise AppError(
+                "account_disabled",
+                "Account is not active",
+                status_code=403,
+            )
         return user
 
     def _new_tokens(self, now: datetime) -> TokenBundle:

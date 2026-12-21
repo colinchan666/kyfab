@@ -131,10 +131,27 @@ def test_oidc_configuration_helper(settings: Settings) -> None:
         _env_file=None,
         oidc_issuer="https://idp.example/",
         oidc_client_id="kyfab-desktop",
+        oidc_client_secret="test-secret",
+    )
+    missing_secret = Settings(
+        environment="test",
+        _env_file=None,
+        oidc_issuer="https://idp.example/",
+        oidc_client_id="kyfab-desktop",
+    )
+    missing_desktop_redirect = Settings(
+        environment="test",
+        _env_file=None,
+        oidc_issuer="https://idp.example/",
+        oidc_client_id="kyfab-desktop",
+        oidc_client_secret="test-secret",
+        oidc_desktop_redirect_uri="",
     )
 
     assert settings.oidc_is_configured is False
     assert unconfigured.oidc_is_configured is False
+    assert missing_secret.oidc_is_configured is False
+    assert missing_desktop_redirect.oidc_is_configured is False
     assert configured.oidc_is_configured is True
     assert (
         configured.oidc_discovery_endpoint == "https://idp.example/.well-known/openid-configuration"

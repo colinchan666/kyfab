@@ -76,7 +76,12 @@ def error_response(
             request_id=request_id_for(request),
         )
     )
-    return JSONResponse(status_code=status_code, content=envelope.model_dump(mode="json"))
+    request_id = envelope.error.request_id
+    response = JSONResponse(status_code=status_code, content=envelope.model_dump(mode="json"))
+    # Exception handlers run above request_id_middleware for unhandled errors,
+    # so do not rely on the middleware to attach this header.
+    response.headers["X-Request-ID"] = request_id
+    return response
 
 
 def register_exception_handlers(app: FastAPI) -> None:

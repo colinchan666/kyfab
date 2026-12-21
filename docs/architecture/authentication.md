@@ -166,6 +166,11 @@ rules; otherwise the callback is rejected.
 | `KYFAB_AUTH_ACCESS_TOKEN_TTL_SECONDS` | `900` | Access-token lifetime |
 | `KYFAB_AUTH_REFRESH_TOKEN_TTL_SECONDS` | `2592000` | Refresh-token lifetime |
 
+`KYFAB_OIDC_ISSUER`, `KYFAB_OIDC_CLIENT_ID`, `KYFAB_OIDC_CLIENT_SECRET`, the
+provider callback URI, and the desktop redirect URI must all be configured for
+login to be enabled. The control plane is treated as a confidential client;
+the secret is required.
+
 The OIDC discovery document must advertise `code` authorization and PKCE
 `S256`; ID tokens must be asymmetrically signed and carry matching `iss`,
 `aud`, `nonce`, `iat`, `exp` and `sub` claims. The server rejects `none` and
@@ -186,6 +191,7 @@ HMAC ID-token algorithms.
 | 403 | `account_unavailable` | Session's user or enterprise is not active |
 | 403 | `enterprise_disabled` | Enterprise is not active |
 | 404 | `enterprise_not_found` | Unknown enterprise slug |
+| 500 | `oidc_configuration_invalid` | Desktop redirect URI has no valid scheme |
 | 503 | `oidc_not_configured` | OIDC settings are not configured |
 | 503 | `oidc_unavailable` | Discovery, JWKS, or token endpoint failed |
 
@@ -219,7 +225,10 @@ HMAC ID-token algorithms.
 real RSA/JWKS ID-token validation. `tests/integration/test_auth_flow.py` covers
 the full flow against real PostgreSQL, including first-login provisioning,
 single-use state/ticket rejection, refresh rotation, logout, and
-cross-enterprise rejection of an unprovisioned identity.
+cross-enterprise rejection of an unprovisioned identity. These integration
+tests are opt-in locally with `KYFAB_RUN_INTEGRATION=1` (or
+`make control-integration`); CI runs them in an `integration` job with
+PostgreSQL, Redis, and MinIO services.
 
 ### M1 real-provider verification
 

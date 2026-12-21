@@ -9,7 +9,7 @@
     "fixtures": "contracts/fixtures/index.json"
   },
   "source_sha256": {
-    "contracts/openapi/a-control-plane.yaml": "968670f45dfc34dac50e5429ed9c0ab9968da27d276058c50ebdc356a3abf658",
+    "contracts/openapi/a-control-plane.yaml": "503c360b1432509389d59bee055734f9b7a1f772234dc5fad641ac04f908ef2f",
     "contracts/asyncapi/platform-events.yaml": "384b63ad6ace1effe640a3db77141fd1a6cd83da747662bd3b6f870c5a25064d"
   },
   "artifacts": [

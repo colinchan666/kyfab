@@ -72,9 +72,15 @@ class Settings(BaseSettings):
 
     @property
     def oidc_is_configured(self) -> bool:
-        """Whether the control plane has a usable OIDC client configuration."""
+        """Whether the control plane has a usable confidential-client configuration."""
 
-        return bool(self.oidc_issuer and self.oidc_client_id and self.oidc_redirect_uri)
+        return bool(
+            self.oidc_issuer
+            and self.oidc_client_id
+            and self.oidc_client_secret.get_secret_value()
+            and self.oidc_redirect_uri
+            and self.oidc_desktop_redirect_uri
+        )
 
     @property
     def oidc_discovery_endpoint(self) -> str:

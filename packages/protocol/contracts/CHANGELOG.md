@@ -7,5 +7,8 @@
   common domain-event/outbox schemas.
 - Add deterministic JSON Schema bundles, TypeScript generation, fixtures, a
   stateful mock server, and CI freshness checks.
+- Clarify that the deep link carries a one-time ticket plus the echoed,
+  desktop-verified `client_state`, and add the `403` enterprise-disabled
+  response to `/api/v1/auth/oidc/start`.
 - B-19 and C-16 slices are not yet merged; the complete W2 contract cut is
   still pending.

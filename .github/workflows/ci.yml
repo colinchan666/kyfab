@@ -36,6 +36,86 @@ jobs:
       - name: Check VM bootstrap script syntax
         run: bash -n ../../deploy/vm/ubuntu-24.04/provision-dev-services.sh
 
+  integration:
+    name: Control-plane integration (PostgreSQL, Redis, MinIO)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/control-plane
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: kyfab
+          POSTGRES_PASSWORD: kyfab
+          POSTGRES_DB: kyfab
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U kyfab -d kyfab"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      KYFAB_ENVIRONMENT: test
+      KYFAB_DATABASE_URL: postgresql+asyncpg://kyfab:kyfab@127.0.0.1:5432/kyfab
+      KYFAB_REDIS_URL: redis://127.0.0.1:6379/0
+      KYFAB_S3_ENDPOINT_URL: http://127.0.0.1:9000
+      KYFAB_S3_ACCESS_KEY_ID: kyfab
+      KYFAB_S3_SECRET_ACCESS_KEY: kyfab-local-secret
+      KYFAB_S3_BUCKET: kyfab-local
+      KYFAB_S3_REGION: us-east-1
+      KYFAB_RUN_INTEGRATION: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: "0.13.0"
+          enable-cache: true
+      - run: uv python install
+      - run: uv sync --frozen --extra dev
+      - name: Start MinIO
+        run: |
+          docker run -d --name kyfab-minio \
+            -p 9000:9000 \
+            -e MINIO_ROOT_USER=kyfab \
+            -e MINIO_ROOT_PASSWORD=kyfab-local-secret \
+            minio/minio:RELEASE.2025-09-07T16-13-09Z server /data
+          for attempt in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:9000/minio/health/live >/dev/null; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs kyfab-minio
+          exit 1
+      - name: Create MinIO test bucket
+        run: |
+          uv run python - <<'PY'
+          import boto3
+          client = boto3.client(
+              "s3",
+              endpoint_url="http://127.0.0.1:9000",
+              aws_access_key_id="kyfab",
+              aws_secret_access_key="kyfab-local-secret",
+              region_name="us-east-1",
+          )
+          client.create_bucket(Bucket="kyfab-local")
+          PY
+      - name: Run database migrations
+        run: uv run alembic upgrade head
+      - name: Run integration tests against real services
+        run: uv run pytest -m integration
+
   protocol:
     name: Protocol generation, validation, and mock
     runs-on: ubuntu-latest

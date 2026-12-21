@@ -64,8 +64,9 @@ GET  /api/v1/me
 
 The full flow, provisioning rules, settings, and error codes are in
 [desktop OIDC login and sessions](../../docs/architecture/authentication.md).
-OIDC is disabled until `KYFAB_OIDC_ISSUER`, `KYFAB_OIDC_CLIENT_ID`, and the
-redirect URIs are configured. For a verified local provider, see the
+OIDC is disabled until `KYFAB_OIDC_ISSUER`, `KYFAB_OIDC_CLIENT_ID`,
+`KYFAB_OIDC_CLIENT_SECRET`, the provider callback URI, and the desktop redirect
+URI are configured. For a verified local provider, see the
 [Keycloak M1 OIDC guide](../../deploy/vm/keycloak/README.md).
 
 ## Commands
@@ -90,6 +91,9 @@ With the local stack running:
 ```bash
 make control-integration
 ```
+
+CI runs the same integration suite in its `integration` job with PostgreSQL,
+Redis, and MinIO service containers.
 
 ## Configuration
 

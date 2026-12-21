@@ -1,8 +1,11 @@
 import json
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
+import mock_server
+import pytest
 from fastapi.testclient import TestClient
 from jsonschema import Draft202012Validator
 from mock_server import create_mock_app
@@ -10,6 +13,7 @@ from mock_server import create_mock_app
 PROTOCOL_ROOT = Path(__file__).resolve().parents[1]
 SCHEMAS = PROTOCOL_ROOT / "generated" / "json-schema"
 CLIENT_STATE = "desktop-client-state-0001"
+ENTERPRISE_ID = "0193f60f-0600-73ba-8dba-25e5d557e71d"
 
 
 def _schema(name: str) -> dict[str, Any]:
@@ -184,3 +188,80 @@ def test_mock_login_state_and_ticket_are_single_use() -> None:
         assert exchange.status_code == 200
         reused = client.post("/api/v1/auth/session/exchange", json={"ticket": ticket})
         assert reused.status_code == 400
+
+
+def test_mock_oidc_start_returns_a_future_expiry() -> None:
+    with TestClient(create_mock_app()) as client:
+        start = client.post(
+            "/api/v1/auth/oidc/start",
+            json={"enterprise_slug": "acme", "client_state": CLIENT_STATE},
+        )
+
+    assert start.status_code == 200
+    expires_at = datetime.fromisoformat(start.json()["expires_at"])
+    assert expires_at > datetime.now(UTC)
+
+
+def test_mock_oidc_transaction_expiry_is_enforced(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with TestClient(create_mock_app()) as client:
+        start = client.post(
+            "/api/v1/auth/oidc/start",
+            json={"enterprise_slug": "acme", "client_state": CLIENT_STATE},
+        )
+        authorize_url = urlsplit(start.json()["authorization_url"])
+        future = datetime.now(UTC) + timedelta(seconds=601)
+        monkeypatch.setattr(mock_server, "_utcnow", lambda: future)
+        authorized = client.get(
+            f"{authorize_url.path}?{authorize_url.query}",
+            follow_redirects=False,
+        )
+
+    assert authorized.status_code == 400
+    assert authorized.json()["error"]["code"] == "invalid_login_state"
+
+
+def test_mock_write_requires_idempotency_key() -> None:
+    with TestClient(create_mock_app()) as client:
+        tokens = _login(client)
+        response = client.post(
+            f"/api/v1/enterprises/{ENTERPRISE_ID}/teams",
+            headers={"Authorization": f"Bearer {tokens['access_token']}"},
+            json={"name": "Missing key", "slug": "missing-key"},
+        )
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "validation_failed"
+
+
+def test_mock_idempotency_key_replays_and_rejects_a_different_body() -> None:
+    payload = {"name": "Idempotent Team", "slug": "idempotent-team"}
+    other_payload = {"name": "Different Team", "slug": "different-team"}
+    with TestClient(create_mock_app()) as client:
+        tokens = _login(client)
+        headers = {
+            "Authorization": f"Bearer {tokens['access_token']}",
+            "Idempotency-Key": "idempotent-team-create-1",
+        }
+        first = client.post(
+            f"/api/v1/enterprises/{ENTERPRISE_ID}/teams",
+            headers=headers,
+            json=payload,
+        )
+        replay = client.post(
+            f"/api/v1/enterprises/{ENTERPRISE_ID}/teams",
+            headers=headers,
+            json=payload,
+        )
+        conflict = client.post(
+            f"/api/v1/enterprises/{ENTERPRISE_ID}/teams",
+            headers=headers,
+            json=other_payload,
+        )
+
+    assert first.status_code == 201
+    assert replay.status_code == 201
+    assert replay.json() == first.json()
+    assert conflict.status_code == 409
+    assert conflict.json()["error"]["code"] == "idempotency_conflict"

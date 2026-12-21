@@ -84,6 +84,7 @@ def test_unhandled_error_has_public_envelope(settings: Settings) -> None:
 
     assert response.status_code == 500
     assert response.json()["error"]["code"] == "internal_error"
+    assert response.json()["error"]["request_id"] == response.headers["X-Request-ID"]
     assert "internal-only-message" not in response.text
 
 

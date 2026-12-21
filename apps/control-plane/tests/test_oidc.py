@@ -127,6 +127,17 @@ def test_id_token_validation_rejects_expired_token(provider: FakeProvider) -> No
         _validate(provider, claims)
 
 
+def test_id_token_validation_rejects_malformed_jwks(provider: FakeProvider) -> None:
+    client = OIDCClient(_settings())
+
+    with pytest.raises(OIDCInvalidTokenError):
+        client._validate_id_token(  # noqa: SLF001 - direct unit test of the validator
+            provider.signed_id_token(provider.claims_for_nonce("nonce-1")),
+            {},
+            nonce="nonce-1",
+        )
+
+
 def test_id_token_validation_requires_email_verification_claim(
     provider: FakeProvider,
 ) -> None:

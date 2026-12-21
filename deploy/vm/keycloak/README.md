@@ -22,8 +22,10 @@ should use the customer's OIDC IdP or a properly TLS-fronted deployment.
   refresh rotation → logout.
 
 Keycloak configuration is in `/etc/kyfab/keycloak.env` and the generated OIDC
-client settings are in `/etc/kyfab/keycloak-app.env` (both on the VM, root-only).
-No passwords are committed to the repository.
+client settings are in `/etc/kyfab/keycloak-app.env` on the VM. The service
+environment file is `root:keycloak 0640` so the Keycloak process can read it;
+the app env file is root-owned `0600`. No passwords are committed to the
+repository.
 
 ## Provisioning
 
@@ -61,7 +63,18 @@ avoid the MinIO ports already used by the development VM.
 
 The control-plane process runs on the developer host. The Keycloak URL is
 directly reachable from that host, so it does not need the SSH tunnel used for
-PostgreSQL, Redis, and MinIO.
+PostgreSQL, Redis, and MinIO. Start that tunnel with the alternate ports used
+by `.env.m1` below:
+
+```bash
+make dev-vm-tunnel \
+  KYFAB_VM_SSH=root@<vm-ip> \
+  KYFAB_VM_SSH_KEY=/path/to/key.pem \
+  KYFAB_TUNNEL_DB_PORT=15432 \
+  KYFAB_TUNNEL_REDIS_PORT=16379 \
+  KYFAB_TUNNEL_S3_PORT=19000 \
+  KYFAB_TUNNEL_S3_CONSOLE_PORT=19001
+```
 
 Create an ignored local env file with the Keycloak app settings and the host
 tunnel's local service URLs:
@@ -82,6 +95,15 @@ chmod 600 apps/control-plane/.env.m1
 
 The database/Redis/S3 URLs use the alternate local tunnel ports used on the
 developer host. Adjust them if the tunnel ports differ.
+
+Apply migrations with the M1 env file before seeding the M1 enterprise:
+
+```bash
+cd apps/control-plane
+set -a && source .env.m1 && set +a
+uv run alembic upgrade head
+cd ../..
+```
 
 Seed the M1 enterprise (idempotent):
 
@@ -115,8 +137,9 @@ administrator, so trying `ada` or `ada@example.com` there reports
 password.
 
 - **Normal test-user login**: use the app-initiated OIDC flow (or run
-  `make keycloak-smoke`). Both use the `kyfab` realm. Login with the email
-  `ada@example.com` has been verified as well as login with `ada`.
+  `make keycloak-smoke`). Both use the `kyfab` realm. The committed smoke
+  submits `KYFAB_M1_USER_USERNAME` (`ada`); email-as-identifier login
+  (`KYFAB_M1_USER_USERNAME=ada@example.com`) was also verified manually.
 - **User account console**: `http://<vm-ip>:8080/realms/kyfab/account/`.
 - **Keycloak administration**: `http://<vm-ip>:8080/admin/`, username `admin`.
   Read the generated bootstrap password on the VM:

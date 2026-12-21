@@ -44,6 +44,7 @@ def test_a_contract_covers_the_implemented_auth_and_iam_surface() -> None:
 
     # Logout inherits the top-level bearerAuth requirement.
     assert "security" not in paths["/api/v1/auth/logout"]["post"]
+    assert "403" in paths["/api/v1/auth/oidc/start"]["post"]["responses"]
 
 
 def test_domain_event_envelope_is_a_versioned_json_schema() -> None:

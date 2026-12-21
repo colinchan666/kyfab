@@ -84,10 +84,12 @@ not on A's implementation tasks. X-01 owns the cut and reviews all slices.
 `scripts/mock_server.py` is stateful in memory. It serves:
 
 - the mock OIDC start → mock provider authorize → callback → ticket exchange
-  flow with one-time state/ticket behavior;
+  flow with one-time state/ticket behavior and the same TTLs as the backend;
 - `/api/v1/me` plus token refresh rotation and logout;
 - enterprise read/update, team list/create, team-member list/add/update/remove
   with cursor pagination;
+- contract-required `Idempotency-Key` handling on A write endpoints, including
+  same-key replay and `idempotency_conflict` on a changed request body;
 - enterprise audit-event reads.
 
 It is a development fixture, not a production identity provider. Point the

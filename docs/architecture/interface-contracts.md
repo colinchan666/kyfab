@@ -1,6 +1,6 @@
 # 接口契约（Phase 1，v0.1）
 
-> 状态：v0.1，供并行开发使用；W2 发布 contract cut 和 mock，W4 根据 M1 PoC 结果冻结为 v0.1 contract baseline。
+> 状态：v0.1 W2-draft，供并行开发使用；当前机器可读产物只有 A 第一切片，完整 W2 contract cut 仍需 B-19、C-16 合并评审；W4 根据 M1 PoC 结果冻结为 v0.1 contract baseline。
 > 相关：[开发规范](../engineering/development-standards.md)、[状态机](state-machines.md)、[数据模型](data-model.md)。  
 > 本文是语义与字段契约；OpenAPI 3.1 / JSON Schema / AsyncAPI 在 W2 生成第一批可供各角色独立开发的产物，W4 随契约冻结。生成后、未重新生成前，以本文为准，不得私自改变字段语义。
 
@@ -13,7 +13,7 @@
 - 枚举：小写 `snake_case`，与状态机文档一致。
 - 资源路径必须带项目/团队/企业作用域；请求身份从 Bearer token 解析，不能通过 body/query 伪造租户或成员身份。
 - 读接口不授予写权限；每个写接口必须在服务端重新做资源级授权。
-- 写接口（POST/PATCH/DELETE）要求 `Idempotency-Key`。创建/状态迁移类请求还要带 `expected_version`；成功后在服务端保存幂等结果。
+- 写接口（POST/PATCH/DELETE）要求 `Idempotency-Key`。创建/状态迁移类请求还要带 `expected_version`；成功后在服务端保存幂等结果。OIDC/会话流程（`/api/v1/auth/oidc/start`、`/api/v1/auth/session/exchange`、`/api/v1/auth/session/refresh`、`/api/v1/auth/logout`）使用 state/ticket/token 的一次性语义，不要求 `Idempotency-Key`；callback 是 GET。
 - 分页列表：`GET ...?limit=50&cursor=...`，响应 `{ "items": [...], "next_cursor": "..." | null }`。
 - 跨企业/跨项目资源访问按 `404 not_found` 处理，避免泄漏资源存在性；调用者有资源存在性但缺少角色时返回 `403 forbidden`。
 
@@ -52,8 +52,8 @@
 
 | Method | Path | 作用 |
 |---|---|---|
-| `POST` | `/auth/oidc/start` | 桌面提交 `enterprise_slug` 和一次性 `client_state`；返回 OIDC `authorization_url` 与过期时间 |
-| `GET` | `/auth/oidc/callback` | OIDC 提供商回调；校验 state、code 与 ID token 后重定向到桌面深链，只携带一次性 `ticket` |
+| `POST` | `/auth/oidc/start` | 桌面提交 `enterprise_slug` 和每次登录新生成的 `client_state`；返回 OIDC `authorization_url` 与过期时间；服务端只存储并回显 `client_state`，不把它当作服务端一次性凭证 |
+| `GET` | `/auth/oidc/callback` | OIDC 提供商回调；校验 state、code 与 ID token 后重定向到桌面深链，携带一次性 `ticket` 和原样回显的 `client_state`（由桌面校验且必须匹配 pending login），不携带 token |
 | `POST` | `/auth/session/exchange` | 用深链 ticket 换取不透明 access token 和 refresh token |
 | `POST` | `/auth/session/refresh` | 轮换 access/refresh token；返回同一 token 响应形状 |
 | `POST` | `/auth/logout` | 撤销当前 Bearer token 所属会话 |

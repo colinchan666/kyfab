@@ -18,12 +18,12 @@ import json
 import os
 import secrets
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import quote, urlencode
 
-from fastapi import FastAPI, Query, Request, Response
+from fastapi import FastAPI, Header, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse
@@ -34,6 +34,12 @@ from kyfab.core.ids import new_id
 PROTOCOL_ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = PROTOCOL_ROOT / "contracts" / "fixtures"
 DEFAULT_DESKTOP_REDIRECT = "kyfab://auth/callback"
+LOGIN_TRANSACTION_TTL_SECONDS = 600
+LOGIN_TICKET_TTL_SECONDS = 60
+
+IdempotencyKey = Annotated[
+    str, Header(alias="Idempotency-Key", min_length=1, max_length=255)
+]
 
 
 def _utcnow() -> datetime:
@@ -136,6 +142,7 @@ class MockState:
     sessions: dict[str, MockSession] = field(default_factory=dict)
     access_tokens: dict[str, str] = field(default_factory=dict)
     refresh_tokens: dict[str, str] = field(default_factory=dict)
+    idempotency: dict[tuple[str, str, str], dict] = field(default_factory=dict)
 
 
 def _error_envelope(code: str, message: str, details: dict | None = None) -> dict:
@@ -243,6 +250,51 @@ def create_mock_app() -> FastAPI:
                 return session_id
         raise KeyError("mock session is not registered")
 
+    def _fingerprint(payload: BaseModel | None) -> str:
+        if payload is None:
+            return "null"
+        return json.dumps(
+            payload.model_dump(mode="json"), sort_keys=True, separators=(",", ":")
+        )
+
+    def _idempotency_replay(
+        session: MockSession,
+        scope: str,
+        key: str,
+        fingerprint: str,
+    ) -> dict | None:
+        record = mock_state.idempotency.get((session.user_id, scope, key))
+        if record is None:
+            return None
+        if record["fingerprint"] != fingerprint:
+            raise MockError(
+                409,
+                "idempotency_conflict",
+                "Idempotency-Key was reused with a different request",
+            )
+        return record
+
+    def _idempotent_result(record: dict) -> Response:
+        if record["status_code"] == 204:
+            return Response(status_code=204)
+        return JSONResponse(
+            status_code=record["status_code"], content=copy.deepcopy(record["body"])
+        )
+
+    def _remember_idempotency(
+        session: MockSession,
+        scope: str,
+        key: str,
+        fingerprint: str,
+        status_code: int,
+        body: dict | None,
+    ) -> None:
+        mock_state.idempotency[(session.user_id, scope, key)] = {
+            "fingerprint": fingerprint,
+            "status_code": status_code,
+            "body": copy.deepcopy(body),
+        }
+
     @app.get("/mock/health")
     async def health() -> dict[str, str]:
         return {"status": "ok", "service": "kyfab-a-slice-mock"}
@@ -251,17 +303,20 @@ def create_mock_app() -> FastAPI:
     async def start_login(payload: OIDCStartRequest, request: Request) -> JSONResponse:
         if payload.enterprise_slug != mock_state.enterprise["slug"]:
             raise MockError(404, "enterprise_not_found", "Enterprise not found")
+        now = _utcnow()
         state_value = secrets.token_urlsafe(32)
+        expires_at = now + timedelta(seconds=LOGIN_TRANSACTION_TTL_SECONDS)
         mock_state.transactions[state_value] = {
             "enterprise_slug": payload.enterprise_slug,
             "client_state": payload.client_state,
+            "expires_at": expires_at,
         }
         base = str(request.base_url).rstrip("/")
         authorization_url = f"{base}/mock/oidc/authorize?state={quote(state_value)}"
         response = JSONResponse(
             {
                 "authorization_url": authorization_url,
-                "expires_at": _iso(_utcnow()),
+                "expires_at": _iso(expires_at),
             }
         )
         response.headers["Cache-Control"] = "no-store"
@@ -269,7 +324,9 @@ def create_mock_app() -> FastAPI:
 
     @app.get("/mock/oidc/authorize")
     async def mock_authorize(state: str) -> RedirectResponse:
-        if state not in mock_state.transactions:
+        transaction = mock_state.transactions.get(state)
+        if transaction is None or transaction["expires_at"] <= _utcnow():
+            mock_state.transactions.pop(state, None)
             raise MockError(400, "invalid_login_state", "Login state is invalid or expired")
         return RedirectResponse(
             f"/api/v1/auth/oidc/callback?{urlencode({'code': 'mock-code', 'state': state})}",
@@ -286,13 +343,18 @@ def create_mock_app() -> FastAPI:
             raise MockError(
                 400, "oidc_authorization_denied", "OIDC authorization was not completed"
             )
-        transaction = mock_state.transactions.pop(state or "", None)
+        state_value = state or ""
+        transaction = mock_state.transactions.get(state_value)
         if not code or transaction is None:
+            raise MockError(400, "invalid_login_state", "Login state is invalid or expired")
+        mock_state.transactions.pop(state_value, None)
+        if transaction["expires_at"] <= _utcnow():
             raise MockError(400, "invalid_login_state", "Login state is invalid or expired")
         ticket = f"kft_mock_{secrets.token_urlsafe(24)}"
         mock_state.tickets[ticket] = {
             "user_id": mock_state.me["user"]["id"],
             "enterprise_id": mock_state.enterprise["id"],
+            "expires_at": _utcnow() + timedelta(seconds=LOGIN_TICKET_TTL_SECONDS),
         }
         redirect = _append_query(
             os.getenv("KYFAB_MOCK_DESKTOP_REDIRECT_URI", DEFAULT_DESKTOP_REDIRECT),
@@ -306,7 +368,7 @@ def create_mock_app() -> FastAPI:
     @app.post("/api/v1/auth/session/exchange")
     async def exchange(payload: TicketRequest) -> JSONResponse:
         ticket = mock_state.tickets.pop(payload.ticket, None)
-        if ticket is None:
+        if ticket is None or ticket["expires_at"] <= _utcnow():
             raise MockError(400, "invalid_login_ticket", "Login ticket is invalid or expired")
         session_id = new_id()
         session = MockSession(
@@ -362,15 +424,23 @@ def create_mock_app() -> FastAPI:
         enterprise_id: str,
         payload: EnterprisePatch,
         request: Request,
-    ) -> dict:
-        _require_session(request)
+        idempotency_key: IdempotencyKey,
+    ) -> Response:
+        session = _require_session(request)
+        fingerprint = _fingerprint(payload)
+        scope = f"enterprise.patch:{enterprise_id}"
+        replay = _idempotency_replay(session, scope, idempotency_key, fingerprint)
+        if replay is not None:
+            return _idempotent_result(replay)
         enterprise = _require_enterprise(enterprise_id)
         if payload.name is not None:
             enterprise["name"] = payload.name
         if payload.settings is not None:
             enterprise["settings"] = payload.settings
         enterprise["updated_at"] = _iso(_utcnow())
-        return copy.deepcopy(enterprise)
+        body = copy.deepcopy(enterprise)
+        _remember_idempotency(session, scope, idempotency_key, fingerprint, 200, body)
+        return JSONResponse(status_code=200, content=body)
 
     @app.get("/api/v1/enterprises/{enterprise_id}/teams")
     async def list_teams(
@@ -390,8 +460,14 @@ def create_mock_app() -> FastAPI:
         enterprise_id: str,
         payload: TeamCreate,
         request: Request,
-    ) -> dict:
+        idempotency_key: IdempotencyKey,
+    ) -> Response:
         session = _require_session(request)
+        fingerprint = _fingerprint(payload)
+        scope = f"enterprise.teams.create:{enterprise_id}"
+        replay = _idempotency_replay(session, scope, idempotency_key, fingerprint)
+        if replay is not None:
+            return _idempotent_result(replay)
         _require_enterprise(enterprise_id)
         if any(
             team["enterprise_id"] == enterprise_id and team["slug"] == payload.slug
@@ -423,7 +499,9 @@ def create_mock_app() -> FastAPI:
                 "occurred_at": _iso(_utcnow()),
             }
         )
-        return copy.deepcopy(team)
+        body = copy.deepcopy(team)
+        _remember_idempotency(session, scope, idempotency_key, fingerprint, 201, body)
+        return JSONResponse(status_code=201, content=body)
 
     @app.get("/api/v1/teams/{team_id}/members")
     async def list_members(
@@ -439,8 +517,18 @@ def create_mock_app() -> FastAPI:
         return {"items": copy.deepcopy(page), "next_cursor": next_cursor}
 
     @app.post("/api/v1/teams/{team_id}/members", status_code=201)
-    async def add_member(team_id: str, payload: TeamMemberCreate, request: Request) -> dict:
-        _require_session(request)
+    async def add_member(
+        team_id: str,
+        payload: TeamMemberCreate,
+        request: Request,
+        idempotency_key: IdempotencyKey,
+    ) -> Response:
+        session = _require_session(request)
+        fingerprint = _fingerprint(payload)
+        scope = f"teams.members.create:{team_id}"
+        replay = _idempotency_replay(session, scope, idempotency_key, fingerprint)
+        if replay is not None:
+            return _idempotent_result(replay)
         team = _require_team(team_id)
         if any(
             member["team_id"] == team_id and member["user_id"] == payload.user_id
@@ -469,7 +557,9 @@ def create_mock_app() -> FastAPI:
             "user": user,
         }
         mock_state.members.append(member)
-        return copy.deepcopy(member)
+        body = copy.deepcopy(member)
+        _remember_idempotency(session, scope, idempotency_key, fingerprint, 201, body)
+        return JSONResponse(status_code=201, content=body)
 
     @app.patch("/api/v1/teams/{team_id}/members/{user_id}")
     async def update_member(
@@ -477,8 +567,14 @@ def create_mock_app() -> FastAPI:
         user_id: str,
         payload: TeamMemberUpdate,
         request: Request,
-    ) -> dict:
-        _require_session(request)
+        idempotency_key: IdempotencyKey,
+    ) -> Response:
+        session = _require_session(request)
+        fingerprint = _fingerprint(payload)
+        scope = f"teams.members.update:{team_id}:{user_id}"
+        replay = _idempotency_replay(session, scope, idempotency_key, fingerprint)
+        if replay is not None:
+            return _idempotent_result(replay)
         _require_team(team_id)
         member = next(
             (
@@ -491,11 +587,23 @@ def create_mock_app() -> FastAPI:
         if member is None:
             raise MockError(404, "not_found", "Team member not found")
         member["role"] = payload.role
-        return copy.deepcopy(member)
+        body = copy.deepcopy(member)
+        _remember_idempotency(session, scope, idempotency_key, fingerprint, 200, body)
+        return JSONResponse(status_code=200, content=body)
 
     @app.delete("/api/v1/teams/{team_id}/members/{user_id}", status_code=204)
-    async def remove_member(team_id: str, user_id: str, request: Request) -> Response:
-        _require_session(request)
+    async def remove_member(
+        team_id: str,
+        user_id: str,
+        request: Request,
+        idempotency_key: IdempotencyKey,
+    ) -> Response:
+        session = _require_session(request)
+        fingerprint = _fingerprint(None)
+        scope = f"teams.members.delete:{team_id}:{user_id}"
+        replay = _idempotency_replay(session, scope, idempotency_key, fingerprint)
+        if replay is not None:
+            return _idempotent_result(replay)
         _require_team(team_id)
         index = next(
             (
@@ -508,6 +616,7 @@ def create_mock_app() -> FastAPI:
         if index is None:
             raise MockError(404, "not_found", "Team member not found")
         mock_state.members.pop(index)
+        _remember_idempotency(session, scope, idempotency_key, fingerprint, 204, None)
         return Response(status_code=204)
 
     @app.get("/api/v1/enterprises/{enterprise_id}/audit-events")

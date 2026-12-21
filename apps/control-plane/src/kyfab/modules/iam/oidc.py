@@ -118,7 +118,7 @@ class OIDCClient:
                 read = response.json()
         except (httpx.HTTPError, ValueError) as exc:
             raise OIDCUnavailableError("OIDC JWKS lookup failed") from exc
-        if not isinstance(read, dict):
+        if not isinstance(read, dict) or not isinstance(read.get("keys"), list):
             raise OIDCUnavailableError("OIDC provider returned invalid JWKS")
         return cast(dict[str, Any], read)
 
@@ -219,7 +219,7 @@ class OIDCClient:
                 sub={"essential": True},
             )
             registry.validate(claims)
-        except (JoseError, ValueError) as exc:
+        except (JoseError, ValueError, KeyError, TypeError) as exc:
             raise OIDCInvalidTokenError("OIDC ID token validation failed") from exc
 
         subject = claims.get("sub")
