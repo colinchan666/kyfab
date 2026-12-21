@@ -8,6 +8,7 @@
 
 | 方法与路径 | 权限 | 说明 |
 |---|---|---|
+| `GET /api/v1/me` | 当前用户 | 返回用户、企业、active 团队成员摘要和可见项目摘要 |
 | `GET /api/v1/enterprises/{enterprise_id}` | 企业成员 | 读取当前企业的名称、状态、设置和时间戳 |
 | `PATCH /api/v1/enterprises/{enterprise_id}` | 企业 owner/admin | 修改企业 `name` 和完整 `settings`，需要 `Idempotency-Key` |
 | `GET /api/v1/enterprises/{enterprise_id}/users` | 企业成员 | 游标分页列出企业用户目录（含状态和角色） |
@@ -22,6 +23,10 @@
 | `GET /api/v1/enterprises/{enterprise_id}/audit-events` | 企业 owner/admin | 游标分页读取企业治理审计记录 |
 
 `team_id` 或成员路径中的目标用户若属于其他企业，统一按 `404 not_found` 处理，避免泄漏资源存在性；同一企业内的团队成员权限不足返回 `403 forbidden`。企业管理员不会自动获得团队内容/成员列表权限，必须成为该团队成员。
+
+`GET /api/v1/me` 的 `teams` 来自当前用户的 active 团队关系，按团队创建时间稳定排序。`projects` 的
+契约字段已定义，但 C-02 的表和实现尚未落地；A-04 目前返回空数组，不能伪造项目权限，C 项目模型合并
+后再接入。其他角色的可见项目摘要也必须先由 C 的项目成员关系确认。
 
 ## 数据模型
 

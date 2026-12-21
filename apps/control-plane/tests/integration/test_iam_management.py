@@ -166,6 +166,12 @@ def test_iam_enterprise_team_membership_and_audit() -> None:
     try:
         with TestClient(app) as client:
             act("owner")
+            me = client.get("/api/v1/me")
+            assert me.status_code == 200, me.text
+            _assert_schema("MeResponse", me.json())
+            assert me.json()["teams"] == []
+            assert me.json()["projects"] == []
+
             response = client.get(f"/api/v1/enterprises/{enterprise_id}")
             assert response.status_code == 200, response.text
             _assert_schema("Enterprise", response.json())
@@ -220,6 +226,18 @@ def test_iam_enterprise_team_membership_and_audit() -> None:
             assert created.status_code == 201, created.text
             _assert_schema("Team", created.json())
             team_id = created.json()["id"]
+            me_with_team = client.get("/api/v1/me")
+            assert me_with_team.status_code == 200, me_with_team.text
+            _assert_schema("MeResponse", me_with_team.json())
+            assert me_with_team.json()["teams"] == [
+                {
+                    "id": team_id,
+                    "name": "Platform",
+                    "slug": team_slug,
+                    "role": "owner",
+                }
+            ]
+            assert me_with_team.json()["projects"] == []
             replayed = client.post(
                 f"/api/v1/enterprises/{enterprise_id}/teams",
                 headers=team_headers,
