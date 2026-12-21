@@ -49,11 +49,40 @@ class Settings(BaseSettings):
 
     infrastructure_timeout_seconds: float = Field(default=2.0, gt=0, le=30)
 
+    # OIDC is disabled until issuer/client/redirect settings are configured.
+    oidc_issuer: str = ""
+    oidc_client_id: str = ""
+    oidc_client_secret: SecretStr = SecretStr("")
+    oidc_scopes: str = "openid email profile"
+    oidc_redirect_uri: str = "http://localhost:8000/api/v1/auth/oidc/callback"
+    oidc_desktop_redirect_uri: str = "kyfab://auth/callback"
+    oidc_discovery_url: str | None = None
+    oidc_http_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
+
+    auth_login_transaction_ttl_seconds: int = Field(default=600, ge=30, le=3600)
+    auth_login_ticket_ttl_seconds: int = Field(default=60, ge=10, le=300)
+    auth_access_token_ttl_seconds: int = Field(default=900, ge=60, le=3600)
+    auth_refresh_token_ttl_seconds: int = Field(default=2_592_000, ge=3600, le=7_776_000)
+
     @property
     def docs_are_enabled(self) -> bool:
         if self.docs_enabled is not None:
             return self.docs_enabled
         return self.environment != "production"
+
+    @property
+    def oidc_is_configured(self) -> bool:
+        """Whether the control plane has a usable OIDC client configuration."""
+
+        return bool(self.oidc_issuer and self.oidc_client_id and self.oidc_redirect_uri)
+
+    @property
+    def oidc_discovery_endpoint(self) -> str:
+        """Return the explicit discovery URL or derive it from the issuer."""
+
+        if self.oidc_discovery_url:
+            return self.oidc_discovery_url
+        return f"{self.oidc_issuer.rstrip('/')}/.well-known/openid-configuration"
 
     @model_validator(mode="after")
     def validate_non_local_credentials(self) -> Self:

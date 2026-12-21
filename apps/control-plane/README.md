@@ -3,9 +3,9 @@
 Python 3.12+ modular monolith for Kyfab. This directory is the shared platform
 base owned by A; B and C add their domain modules under `src/kyfab/modules/`.
 
-> Status: platform bootstrap (A-01/A-02). Health, configuration, infrastructure
-> clients, error handling, and migrations are in place; domain APIs are not.
-> The final project license is still pending.
+> Status: platform bootstrap (A-01/A-02) plus the A-03 OIDC login and session
+> path. Other domain APIs are not yet in place. The final project license is
+> still pending.
 
 ## Quick start
 
@@ -45,6 +45,27 @@ The VM setup runs PostgreSQL, Redis, and MinIO as native systemd services on
 the VM loopback interface; local development does not use Docker. See the
 [VMware development VM guide](../../deploy/vm/README.md) for provisioning details,
 direct-VM access, and troubleshooting.
+
+## Authentication (A-03)
+
+Desktop login uses OIDC Authorization Code + PKCE in the system browser, then
+returns to the desktop through a one-time deep-link ticket. The control plane
+validates the provider ID token, binds the identity to an enterprise user, and
+issues opaque access/refresh tokens. Passwords are never stored.
+
+```text
+POST /api/v1/auth/oidc/start
+GET  /api/v1/auth/oidc/callback
+POST /api/v1/auth/session/exchange
+POST /api/v1/auth/session/refresh
+POST /api/v1/auth/logout
+GET  /api/v1/me
+```
+
+The full flow, provisioning rules, settings, and error codes are in
+[desktop OIDC login and sessions](../../docs/architecture/authentication.md).
+OIDC is disabled until `KYFAB_OIDC_ISSUER`, `KYFAB_OIDC_CLIENT_ID`, and the
+redirect URIs are configured.
 
 ## Commands
 
@@ -87,6 +108,12 @@ working directory. See [.env.example](.env.example) for local defaults.
 | `KYFAB_DOCS_ENABLED` | Override OpenAPI docs availability | environment-based |
 | `KYFAB_API_V1_PREFIX` | Documented API prefix | `/api/v1` |
 | `KYFAB_DSH_BASELINE_VERSION` | Pinned DSH version reported by liveness | `v0.3.0-rc.4` |
+| `KYFAB_OIDC_ISSUER` | OIDC provider issuer; empty disables login | empty |
+| `KYFAB_OIDC_CLIENT_ID` | OIDC client identifier | empty |
+| `KYFAB_OIDC_CLIENT_SECRET` | OIDC client secret; environment only | empty |
+| `KYFAB_OIDC_REDIRECT_URI` | Backend OIDC callback URL | local callback URL |
+| `KYFAB_OIDC_DESKTOP_REDIRECT_URI` | Desktop custom-scheme deep link | `kyfab://auth/callback` |
+| `KYFAB_OIDC_SCOPES` | OIDC scopes requested | `openid email profile` |
 
 Staging and production reject the default local S3 credentials and must set
 their own values.
@@ -95,10 +122,10 @@ their own values.
 
 ```text
 src/kyfab/
-  api/            FastAPI app, error envelope, request ID, health routes
+  api/            FastAPI app, error envelope, request ID, health/auth/me routes
   core/           Config, logging, IDs, PostgreSQL/Redis/S3 clients, probes
   modules/        Domain packages by owner:
-    iam/          A: enterprises, teams, memberships, roles
+    iam/          A: enterprise-scoped users, OIDC login transactions/sessions
     platform/     A: audit, outbox, idempotency, notifications, settings
     agent/        B: agents, versions, runtimes, project bindings
     runtime/      B: runs, leases, events, tool approvals
@@ -146,6 +173,7 @@ Cross-module boundaries:
 - [Architecture overview](../../docs/architecture/overview.md)
 - [Data model](../../docs/architecture/data-model.md)
 - [Interface contracts](../../docs/architecture/interface-contracts.md)
+- [Desktop OIDC login and sessions](../../docs/architecture/authentication.md)
 - [Development standards](../../docs/engineering/development-standards.md)
 - [A workstream](../../docs/planning/workstreams/a-platform.md)
 - [VMware development VM](../../deploy/vm/README.md)

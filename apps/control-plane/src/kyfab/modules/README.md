@@ -4,7 +4,7 @@ This directory follows the module ownership in the Phase 1 architecture:
 
 | Package | Owner | Scope |
 |---|---|---|
-| `iam` | A | Enterprises, teams, users, memberships, roles |
+| `iam` | A | Enterprise-scoped users, OIDC login transactions, sessions and roles |
 | `platform` | A | Audit, outbox, idempotency, notifications, settings |
 | `agent` | B | User-owned agents, versions, runtimes, project bindings, project agent directory |
 | `runtime` | B | Runs, leases, run events, tool approvals |
@@ -21,5 +21,5 @@ Rules:
 - Readiness/health probes belong in `core/health.py`; this directory is for
   domain behavior.
 
-The packages are intentionally empty in the platform bootstrap. B and C add
-their implementations under their own module packages.
+The IAM package contains the A-03 authentication path. Other domain packages
+remain placeholders until their owners add their implementations.

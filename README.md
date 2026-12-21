@@ -4,7 +4,7 @@
 
 Kyfab is a **source-available** enterprise project collaboration workbench built on [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH).
 
-**Status:** Repository bootstrap, Phase 1 planning, architecture baseline, and the initial control-plane platform bootstrap. Product domain features are not implemented yet.
+**Status:** Repository bootstrap, Phase 1 planning, architecture baseline, the initial control-plane platform bootstrap, and the A-03 OIDC login/session backend. Other product domain features are not implemented yet.
 
 **DSH baseline:** Phase 1 targets **DSH `v0.3.0-rc.4`**. See [ADR 0001](docs/adr/0001-dsh-baseline-v0.3.0-rc.4.md).
 
@@ -28,6 +28,7 @@ The implementation baseline for parallel development:
 - [Domain glossary](docs/architecture/domain-glossary.md)
 - [State machines](docs/architecture/state-machines.md)
 - [Data model](docs/architecture/data-model.md)
+- [Desktop OIDC login and sessions](docs/architecture/authentication.md)
 - [Interface contracts](docs/architecture/interface-contracts.md)
 - [Phase 1 workstreams and integration overview](docs/planning/phase1-work-breakdown.md)
 
@@ -107,6 +108,8 @@ The project uses DSH under its MIT license. DSH code and DSH-derived files keep 
 - [Interface contracts](docs/architecture/interface-contracts.md)
 - [DSH baseline decision](docs/adr/0001-dsh-baseline-v0.3.0-rc.4.md)
 - [VMware local development decision](docs/adr/0002-vmware-local-development.md)
+- [OIDC login/session design](docs/architecture/authentication.md)
+- [OIDC backend session decision](docs/adr/0003-oidc-backend-session-flow.md)
 - [VMware development VM guide](deploy/vm/README.md)
 - [Licensing status](LICENSING.md)
 - [Contributing status](CONTRIBUTING.md)

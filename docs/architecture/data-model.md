@@ -53,7 +53,7 @@ User ── Agent (owner_user_id)
 
 | Schema | 模块 | 表范围 |
 |---|---|---|
-| `iam` | 企业/团队/IAM | enterprises、users、teams、team_memberships |
+| `iam` | 企业/团队/IAM | enterprises、users、teams、team_memberships、auth_transactions、login_tickets、auth_sessions |
 | `work` | 项目/任务 | projects、project_members、tasks、task_acceptances、task_execution_authorizations、comments、artifacts |
 | `agent` | Agent 平台 | agents、agent_versions、runtimes、project_agent_bindings、project_agent_subscriptions |
 | `runtime` | 调度与执行 | runs、run_events、tool_approvals |
@@ -67,12 +67,21 @@ User ── Agent (owner_user_id)
 
 | 实体 | 关键字段 | 约束/说明 |
 |---|---|---|
-| `iam.enterprises` | `id`、`name`、`slug`、`status`、`settings`、`created_at` | `slug` 唯一；租户最高边界 |
+| `iam.enterprises` | `id`、`name`、`slug`、`status`、`settings`、`created_at`、`updated_at` | `slug` 唯一；租户最高边界 |
 | `iam.users` | `id`、`enterprise_id`、`oidc_issuer`、`oidc_subject`、`email`、`display_name`、`enterprise_role`、`status`、`created_at`、`updated_at` | 属于唯一企业；`enterprise_role` 为 owner/admin/member；唯一 `(enterprise_id, oidc_issuer, oidc_subject)` |
 | `iam.teams` | `id`、`enterprise_id`、`name`、`slug`、`status`、`created_at` | 唯一 `(enterprise_id, slug)`；不允许嵌套团队 |
 | `iam.team_memberships` | `id`、`enterprise_id`、`team_id`、`user_id`、`role`、`created_at` | 唯一 `(team_id, user_id)`；role 为 owner/admin/member |
+| `iam.auth_transactions` | `id`、`enterprise_id`、`state_hash`、`nonce`、`code_verifier`、`oidc_redirect_uri`、`desktop_redirect_uri`、`client_state`、`expires_at`、`consumed_at`、`created_at` | 一次性 OIDC 登录事务；只存 `state` 的哈希；短 TTL |
+| `iam.login_tickets` | `id`、`ticket_hash`、`enterprise_id`、`user_id`、`expires_at`、`consumed_at`、`created_at` | 桌面深链的一次性 ticket；只存哈希 |
+| `iam.auth_sessions` | `id`、`enterprise_id`、`user_id`、`access_token_hash`、`refresh_token_hash`、`access_expires_at`、`refresh_expires_at`、`revoked_at`、`created_at`、`rotated_at` | 不透明 access/refresh token 只存 SHA-256 哈希；刷新时轮换，logout 撤销 |
 
 `iam.users` 是企业内业务用户；OIDC 只提供认证身份，不拥有 Agent 或知识。没有独立的 `EnterpriseMembership` 业务实体。
+
+企业 SSO 的自动供给配置位于 `iam.enterprises.settings.sso`：
+`allowed_email_domains` 是允许的邮箱域名列表，`auto_provision` 默认为
+`true`。只有邮箱已验证且域名允许时才可新建 `member`；已有绑定用户保留其
+企业角色。桌面 OIDC 登录和会话细节见
+[认证设计](authentication.md)。
 
 ### 4.2 Project、任务和授权
 

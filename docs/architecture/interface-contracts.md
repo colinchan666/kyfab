@@ -46,6 +46,22 @@
 - Node / Run Token 的最小声明包括：`enterprise_id`、`project_id`、`runtime_id` 或 `run_id`、`agent_id`、`role`、run scope、`exp`。服务端始终重新校验资源和项目状态。
 - 任何 token、模型密钥、Git 凭据、API key 不进入日志、错误响应、调试 dump 或代码仓库。
 
+### 2.1 桌面登录与会话（A-03 v0.1）
+
+| Method | Path | 作用 |
+|---|---|---|
+| `POST` | `/auth/oidc/start` | 桌面提交 `enterprise_slug` 和一次性 `client_state`；返回 OIDC `authorization_url` 与过期时间 |
+| `GET` | `/auth/oidc/callback` | OIDC 提供商回调；校验 state、code 与 ID token 后重定向到桌面深链，只携带一次性 `ticket` |
+| `POST` | `/auth/session/exchange` | 用深链 ticket 换取不透明 access token 和 refresh token |
+| `POST` | `/auth/session/refresh` | 轮换 access/refresh token；返回同一 token 响应形状 |
+| `POST` | `/auth/logout` | 撤销当前 Bearer token 所属会话 |
+| `GET` | `/me` | 当前用户和企业摘要；A-03 返回 `user` 和 `enterprise`，团队/项目摘要由 A-04 扩展 |
+
+登录使用 OIDC Authorization Code + PKCE（S256）、state 和 nonce；控制面不保存密码，
+不把提供商 token 返回给桌面，不把 access/refresh token 放入深链。完整流程图、
+请求/响应示例、企业自动供给规则、设置和错误码见
+[桌面 OIDC 登录与会话](authentication.md)。
+
 ## 3. 接口矩阵
 
 ### 3.1 IAM、企业、团队、Runtime、设置
