@@ -393,3 +393,192 @@ def test_iam_enterprise_team_membership_and_audit() -> None:
             )
     finally:
         _cleanup(settings, data)
+
+
+def test_iam_enterprise_users_and_team_update() -> None:
+    settings = Settings(environment="test", _env_file=None)
+    data = _seed(settings)
+    app = create_app(settings)
+    holder: dict[str, AuthPrincipal] = {}
+    principals = {
+        "owner": _principal(
+            data, user_id=data["owner_id"], email=data["owner_email"], role="owner"
+        ),
+        "member": _principal(
+            data, user_id=data["member_id"], email=data["member_email"], role="member"
+        ),
+        "outsider": _principal(
+            data,
+            user_id=data["outsider_id"],
+            email=data["outsider_email"],
+            role="member",
+            enterprise_id=data["other_enterprise_id"],
+            enterprise_slug=data["other_enterprise_slug"],
+        ),
+    }
+    holder["principal"] = principals["owner"]
+    app.dependency_overrides[get_current_principal] = lambda: holder["principal"]
+
+    def act(role: str) -> None:
+        holder["principal"] = principals[role]
+
+    enterprise_id = data["enterprise_id"]
+    suffix = data["suffix"]
+    try:
+        with TestClient(app) as client:
+            act("owner")
+            users = client.get(f"/api/v1/enterprises/{enterprise_id}/users")
+            assert users.status_code == 200, users.text
+            _assert_schema("EnterpriseUserListResponse", users.json())
+            by_id = {item["id"]: item for item in users.json()["items"]}
+            assert by_id[data["owner_id"]]["enterprise_role"] == "owner"
+            assert by_id[data["member_id"]]["enterprise_role"] == "member"
+            assert by_id[data["member_id"]]["status"] == "active"
+
+            first_page = client.get(
+                f"/api/v1/enterprises/{enterprise_id}/users", params={"limit": 1}
+            )
+            assert first_page.status_code == 200
+            assert len(first_page.json()["items"]) == 1
+            assert first_page.json()["next_cursor"] is not None
+            second_page = client.get(
+                f"/api/v1/enterprises/{enterprise_id}/users",
+                params={"limit": 1, "cursor": first_page.json()["next_cursor"]},
+            )
+            assert second_page.status_code == 200
+            assert len(second_page.json()["items"]) == 1
+            assert second_page.json()["next_cursor"] is None
+            assert {
+                first_page.json()["items"][0]["id"],
+                second_page.json()["items"][0]["id"],
+            } == {data["owner_id"], data["member_id"]}
+
+            act("member")
+            assert client.get(f"/api/v1/enterprises/{enterprise_id}/users").status_code == 200
+            denied = client.patch(
+                f"/api/v1/enterprises/{enterprise_id}/users/{data['owner_id']}",
+                headers={"Idempotency-Key": f"enterprise-user-denied-{suffix}"},
+                json={"enterprise_role": "member"},
+            )
+            assert denied.status_code == 403
+
+            act("outsider")
+            assert client.get(f"/api/v1/enterprises/{enterprise_id}/users").status_code == 404
+
+            act("owner")
+            last_owner = client.patch(
+                f"/api/v1/enterprises/{enterprise_id}/users/{data['owner_id']}",
+                headers={"Idempotency-Key": f"enterprise-last-owner-{suffix}"},
+                json={"enterprise_role": "member"},
+            )
+            assert last_owner.status_code == 409
+            assert last_owner.json()["error"]["code"] == "state_conflict"
+
+            empty_patch = client.patch(
+                f"/api/v1/enterprises/{enterprise_id}/users/{data['member_id']}",
+                headers={"Idempotency-Key": f"enterprise-user-empty-{suffix}"},
+                json={},
+            )
+            assert empty_patch.status_code == 400
+            assert empty_patch.json()["error"]["code"] == "validation_failed"
+
+            user_headers = {"Idempotency-Key": f"enterprise-user-update-{suffix}"}
+            changed = client.patch(
+                f"/api/v1/enterprises/{enterprise_id}/users/{data['member_id']}",
+                headers=user_headers,
+                json={"enterprise_role": "admin", "status": "disabled"},
+            )
+            assert changed.status_code == 200, changed.text
+            assert changed.json()["enterprise_role"] == "admin"
+            assert changed.json()["status"] == "disabled"
+            _assert_schema("EnterpriseUser", changed.json())
+            replayed = client.patch(
+                f"/api/v1/enterprises/{enterprise_id}/users/{data['member_id']}",
+                headers=user_headers,
+                json={"enterprise_role": "admin", "status": "disabled"},
+            )
+            assert replayed.status_code == 200
+            assert replayed.json() == changed.json()
+            conflict = client.patch(
+                f"/api/v1/enterprises/{enterprise_id}/users/{data['member_id']}",
+                headers=user_headers,
+                json={"enterprise_role": "member"},
+            )
+            assert conflict.status_code == 409
+            assert conflict.json()["error"]["code"] == "idempotency_conflict"
+
+            reactivated = client.patch(
+                f"/api/v1/enterprises/{enterprise_id}/users/{data['member_id']}",
+                headers={"Idempotency-Key": f"enterprise-user-reactivate-{suffix}"},
+                json={"status": "active"},
+            )
+            assert reactivated.status_code == 200
+            assert reactivated.json()["status"] == "active"
+            assert reactivated.json()["enterprise_role"] == "admin"
+
+            created = client.post(
+                f"/api/v1/enterprises/{enterprise_id}/teams",
+                headers={"Idempotency-Key": f"team-for-update-{suffix}"},
+                json={"name": "Update Team", "slug": f"update-{suffix}"},
+            )
+            assert created.status_code == 201, created.text
+            team_id = created.json()["id"]
+
+            team_headers = {"Idempotency-Key": f"team-update-{suffix}"}
+            team_updated = client.patch(
+                f"/api/v1/teams/{team_id}",
+                headers=team_headers,
+                json={"name": "Renamed Team", "status": "archived"},
+            )
+            assert team_updated.status_code == 200, team_updated.text
+            assert team_updated.json()["name"] == "Renamed Team"
+            assert team_updated.json()["status"] == "archived"
+            _assert_schema("Team", team_updated.json())
+            replayed_team = client.patch(
+                f"/api/v1/teams/{team_id}",
+                headers=team_headers,
+                json={"name": "Renamed Team", "status": "archived"},
+            )
+            assert replayed_team.status_code == 200
+            assert replayed_team.json() == team_updated.json()
+            team_conflict = client.patch(
+                f"/api/v1/teams/{team_id}",
+                headers=team_headers,
+                json={"name": "Different Team"},
+            )
+            assert team_conflict.status_code == 409
+            assert team_conflict.json()["error"]["code"] == "idempotency_conflict"
+
+            empty_team_patch = client.patch(
+                f"/api/v1/teams/{team_id}",
+                headers={"Idempotency-Key": f"team-update-empty-{suffix}"},
+                json={},
+            )
+            assert empty_team_patch.status_code == 400
+
+            act("member")
+            assert (
+                client.patch(
+                    f"/api/v1/teams/{team_id}",
+                    headers={"Idempotency-Key": f"team-update-denied-{suffix}"},
+                    json={"name": "Denied Team"},
+                ).status_code
+                == 403
+            )
+            act("outsider")
+            assert (
+                client.patch(
+                    f"/api/v1/teams/{team_id}",
+                    headers={"Idempotency-Key": f"team-update-hidden-{suffix}"},
+                    json={"name": "Hidden Team"},
+                ).status_code
+                == 404
+            )
+
+            act("owner")
+            audit = client.get(f"/api/v1/enterprises/{enterprise_id}/audit-events")
+            assert audit.status_code == 200
+            actions = {event["action"] for event in audit.json()["items"]}
+            assert {"enterprise.user_updated", "team.updated"} <= actions
+    finally:
+        _cleanup(settings, data)

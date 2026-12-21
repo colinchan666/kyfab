@@ -1,6 +1,6 @@
 # 企业、团队与成员治理 API（A-04）
 
-状态：A-04 首切片已实现（2026-12-21）。机器可读契约见
+状态：A-04 W2 契约切片已实现（2026-12-21）。机器可读契约见
 [`a-control-plane.yaml`](../../packages/protocol/contracts/openapi/a-control-plane.yaml)。
 统一授权接口仍由 A-05 提供；当前路由使用 IAM 模块内的临时角色守卫，后续可迁移到 A-05 的 Query/Guard。
 
@@ -10,8 +10,11 @@
 |---|---|---|
 | `GET /api/v1/enterprises/{enterprise_id}` | 企业成员 | 读取当前企业的名称、状态、设置和时间戳 |
 | `PATCH /api/v1/enterprises/{enterprise_id}` | 企业 owner/admin | 修改企业 `name` 和完整 `settings`，需要 `Idempotency-Key` |
+| `GET /api/v1/enterprises/{enterprise_id}/users` | 企业成员 | 游标分页列出企业用户目录（含状态和角色） |
+| `PATCH /api/v1/enterprises/{enterprise_id}/users/{user_id}` | 企业 owner/admin | 修改企业用户角色/启用状态；必须保留至少一个 active owner，需要 `Idempotency-Key` |
 | `GET /api/v1/enterprises/{enterprise_id}/teams` | 企业成员 | 游标分页列出企业团队 |
 | `POST /api/v1/enterprises/{enterprise_id}/teams` | 企业 owner/admin | 创建团队并自动把创建者设为团队 owner，需要 `Idempotency-Key` |
+| `PATCH /api/v1/teams/{team_id}` | 团队 owner/admin | 修改团队名称/状态，需要 `Idempotency-Key` |
 | `GET /api/v1/teams/{team_id}/members` | 团队成员 | 游标分页列出团队成员及其用户摘要 |
 | `POST /api/v1/teams/{team_id}/members` | 团队 owner/admin | 添加同一企业内的活跃用户，需要 `Idempotency-Key` |
 | `PATCH /api/v1/teams/{team_id}/members/{user_id}` | 团队 owner/admin | 修改团队角色，需要 `Idempotency-Key` |
@@ -22,6 +25,7 @@
 
 ## 数据模型
 
+- `iam.users`：企业用户已有 `enterprise_role` 和 `status` 字段；用户目录接口不暴露 OIDC subject/令牌。
 - `iam.teams`：企业内团队，唯一 `(enterprise_id, slug)`；`status` 为 `active`/`archived`。
 - `iam.team_memberships`：团队成员关系，唯一 `(team_id, user_id)`；`role` 为 `owner`/`admin`/`member`。
 - `platform.audit_events`：只追加的企业治理审计记录。
@@ -39,13 +43,14 @@ A-04 写接口必须带 `Idempotency-Key`（1–255 字符）：
 - 幂等记录与业务变更、审计写入处于同一数据库事务；幂等记录的保留 TTL 暂为 24 小时；
 - 未成功的请求不会留下可重放的幂等结果。
 
-scope 包含资源路径（例如 `team.members.update:{team_id}:{user_id}`），因此不同端点的同名字符串是独立幂等域。此实现为 A-04 的最小数据库幂等层，A-08 负责后续的通用化、清理和保留策略。
+scope 包含资源路径（例如 `team.members.update:{team_id}:{user_id}`），因此不同端点的同名字符串是独立幂等域。本轮新增的写接口使用 `enterprise.users.update:{enterprise_id}:{user_id}` 和 `team.update:{team_id}` scope。此实现为 A-04 的最小数据库幂等层，A-08 负责后续的通用化、清理和保留策略。
 
 ## 分页
 
 列表接口接受 `limit`（1–200，默认 50）和 `cursor`。排序：
 
 - 团队：`(created_at, id)` 升序；
+- 企业用户：`(created_at, id)` 升序；
 - 团队成员：`(created_at, id)` 升序；
 - 审计事件：`(occurred_at, id)` 升序。
 
@@ -56,7 +61,9 @@ scope 包含资源路径（例如 `team.members.update:{team_id}:{user_id}`）�
 A-04 写操作在同一事务内向 `platform.audit_events` 追加记录，`result=success`：
 
 - `enterprise.updated`
+- `enterprise.user_updated`
 - `team.created`
+- `team.updated`
 - `team.member_added`
 - `team.member_role_changed`
 - `team.member_removed`
@@ -67,10 +74,10 @@ A-04 写操作在同一事务内向 `platform.audit_events` 追加记录，`resu
 
 以下能力在计划中与企业管理相邻，但当前 X-01 A 契约尚未定义请求/响应形状，因此没有自行发明：
 
-- 企业用户目录/搜索、企业角色和状态变更 API
-- 团队设置字段及更新 API
-- 团队删除/归档 API
-- 最后一名团队 owner 保护的进一步策略（当前仅由契约角色守卫约束）
+- 企业用户搜索/筛选（当前只提供分页目录）
+- 更丰富的团队设置（当前 `PATCH /teams/{team_id}` 只支持 name/status）
+- 团队删除 API（通过状态字段归档）
+- 最后一名团队 owner 保护的进一步策略（企业 active owner 保护已实现）
 - 通用 `outbox_events`、通知与配额
 
 这些需要与 B/C/D 消费方先补 X-01 契约，再进入后续 A-04/A-14 工作。
