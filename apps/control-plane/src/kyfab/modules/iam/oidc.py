@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
 from dataclasses import dataclass
 from typing import Any, cast
 
 import httpx
 from authlib.integrations.httpx_client import AsyncOAuth2Client
 from joserfc import jwt
-from joserfc.errors import JoseError
+from joserfc.errors import InvalidKeyIdError, JoseError
 from joserfc.jwk import KeySet
 from joserfc.jwt import JWTClaimsRegistry
 
@@ -69,6 +71,10 @@ class OIDCClient:
     ) -> None:
         self._settings = settings
         self._transport = transport
+        self._metadata_cache: tuple[float, dict[str, Any]] | None = None
+        self._jwks_cache: tuple[str, float, dict[str, Any]] | None = None
+        self._metadata_lock = asyncio.Lock()
+        self._jwks_lock = asyncio.Lock()
 
     def _require_configuration(self) -> None:
         if not self._settings.oidc_is_configured:
@@ -76,51 +82,85 @@ class OIDCClient:
 
     async def _fetch_metadata(self) -> dict[str, Any]:
         self._require_configuration()
-        try:
-            async with httpx.AsyncClient(
-                timeout=self._settings.oidc_http_timeout_seconds,
-                transport=self._transport,
-            ) as client:
-                response = await client.get(self._settings.oidc_discovery_endpoint)
-                response.raise_for_status()
-                read = response.json()
-        except (httpx.HTTPError, ValueError) as exc:
-            raise OIDCUnavailableError("OIDC discovery failed") from exc
+        ttl = self._settings.oidc_metadata_cache_ttl_seconds
+        if ttl > 0:
+            cached = self._metadata_cache
+            if cached is not None and cached[0] > time.monotonic():
+                return cached[1]
 
-        if not isinstance(read, dict):
-            raise OIDCUnavailableError("OIDC discovery returned invalid metadata")
-        metadata = cast(dict[str, Any], read)
+        async with self._metadata_lock:
+            if ttl > 0:
+                cached = self._metadata_cache
+                if cached is not None and cached[0] > time.monotonic():
+                    return cached[1]
+            try:
+                async with httpx.AsyncClient(
+                    timeout=self._settings.oidc_http_timeout_seconds,
+                    transport=self._transport,
+                ) as client:
+                    response = await client.get(self._settings.oidc_discovery_endpoint)
+                    response.raise_for_status()
+                    read = response.json()
+            except (httpx.HTTPError, ValueError) as exc:
+                raise OIDCUnavailableError("OIDC discovery failed") from exc
 
-        if metadata.get("issuer") != self._settings.oidc_issuer:
-            raise OIDCUnavailableError("OIDC discovery issuer does not match configuration")
-        for key in ("authorization_endpoint", "token_endpoint", "jwks_uri"):
-            if not isinstance(metadata.get(key), str) or not metadata[key]:
-                raise OIDCUnavailableError(f"OIDC discovery is missing {key}")
-        response_types = metadata.get("response_types_supported")
-        if not isinstance(response_types, list) or "code" not in response_types:
-            raise OIDCUnavailableError("OIDC provider does not advertise authorization code flow")
-        methods = metadata.get("code_challenge_methods_supported")
-        if not isinstance(methods, list) or "S256" not in methods:
-            raise OIDCUnavailableError("OIDC provider does not advertise PKCE S256 support")
-        return metadata
+            if not isinstance(read, dict):
+                raise OIDCUnavailableError("OIDC discovery returned invalid metadata")
+            metadata = cast(dict[str, Any], read)
 
-    async def _fetch_jwks(self, metadata: dict[str, Any]) -> dict[str, Any]:
+            if metadata.get("issuer") != self._settings.oidc_issuer:
+                raise OIDCUnavailableError("OIDC discovery issuer does not match configuration")
+            for key in ("authorization_endpoint", "token_endpoint", "jwks_uri"):
+                if not isinstance(metadata.get(key), str) or not metadata[key]:
+                    raise OIDCUnavailableError(f"OIDC discovery is missing {key}")
+            response_types = metadata.get("response_types_supported")
+            if not isinstance(response_types, list) or "code" not in response_types:
+                raise OIDCUnavailableError(
+                    "OIDC provider does not advertise authorization code flow"
+                )
+            methods = metadata.get("code_challenge_methods_supported")
+            if not isinstance(methods, list) or "S256" not in methods:
+                raise OIDCUnavailableError("OIDC provider does not advertise PKCE S256 support")
+            if ttl > 0:
+                self._metadata_cache = (time.monotonic() + ttl, metadata)
+            return metadata
+
+    async def _fetch_jwks(
+        self,
+        metadata: dict[str, Any],
+        *,
+        force: bool = False,
+    ) -> dict[str, Any]:
         jwks_uri = metadata["jwks_uri"]
         if not isinstance(jwks_uri, str):
             raise OIDCUnavailableError("OIDC provider has an invalid JWKS URI")
-        try:
-            async with httpx.AsyncClient(
-                timeout=self._settings.oidc_http_timeout_seconds,
-                transport=self._transport,
-            ) as client:
-                response = await client.get(jwks_uri)
-                response.raise_for_status()
-                read = response.json()
-        except (httpx.HTTPError, ValueError) as exc:
-            raise OIDCUnavailableError("OIDC JWKS lookup failed") from exc
-        if not isinstance(read, dict) or not isinstance(read.get("keys"), list):
-            raise OIDCUnavailableError("OIDC provider returned invalid JWKS")
-        return cast(dict[str, Any], read)
+        ttl = self._settings.oidc_jwks_cache_ttl_seconds
+        if not force and ttl > 0:
+            cached = self._jwks_cache
+            if cached is not None and cached[0] == jwks_uri and cached[1] > time.monotonic():
+                return cached[2]
+
+        async with self._jwks_lock:
+            if not force and ttl > 0:
+                cached = self._jwks_cache
+                if cached is not None and cached[0] == jwks_uri and cached[1] > time.monotonic():
+                    return cached[2]
+            try:
+                async with httpx.AsyncClient(
+                    timeout=self._settings.oidc_http_timeout_seconds,
+                    transport=self._transport,
+                ) as client:
+                    response = await client.get(jwks_uri)
+                    response.raise_for_status()
+                    read = response.json()
+            except (httpx.HTTPError, ValueError) as exc:
+                raise OIDCUnavailableError("OIDC JWKS lookup failed") from exc
+            if not isinstance(read, dict) or not isinstance(read.get("keys"), list):
+                raise OIDCUnavailableError("OIDC provider returned invalid JWKS")
+            jwks = cast(dict[str, Any], read)
+            if ttl > 0:
+                self._jwks_cache = (jwks_uri, time.monotonic() + ttl, jwks)
+            return jwks
 
     async def build_authorization_url(
         self,
@@ -192,7 +232,15 @@ class OIDCClient:
         if not isinstance(id_token, str) or not id_token:
             raise OIDCInvalidTokenError("OIDC provider did not return an ID token")
         jwks = await self._fetch_jwks(metadata)
-        return self._validate_id_token(id_token, jwks, nonce=nonce)
+        try:
+            return self._validate_id_token(id_token, jwks, nonce=nonce)
+        except OIDCInvalidTokenError as exc:
+            # A cached JWKS may predate a provider key rotation. Refresh once
+            # for an unknown key id, then accept a normal validation failure.
+            if not isinstance(exc.__cause__, InvalidKeyIdError):
+                raise
+            jwks = await self._fetch_jwks(metadata, force=True)
+            return self._validate_id_token(id_token, jwks, nonce=nonce)
 
     def _validate_id_token(
         self,

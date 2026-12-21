@@ -1,15 +1,18 @@
 """A-03 OIDC login, user provisioning, and opaque session lifecycle."""
 
+import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import cast
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from sqlalchemy import select
+from redis.exceptions import RedisError
+from sqlalchemy import and_, delete, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from kyfab.api.errors import AppError
+from kyfab.core.cache import Cache
 from kyfab.core.config import Settings
 from kyfab.core.ids import new_id
 from kyfab.modules.iam.models import (
@@ -31,6 +34,8 @@ from kyfab.modules.iam.tokens import (
     new_code_verifier,
     new_opaque_token,
 )
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,16 +79,19 @@ class AuthService:
         session_factory: async_sessionmaker[AsyncSession],
         settings: Settings,
         oidc_client: OIDCClient,
+        cache: Cache,
     ) -> None:
         self._session_factory = session_factory
         self._settings = settings
         self._oidc = oidc_client
+        self._cache = cache
 
     async def start_oidc_login(
         self,
         *,
         enterprise_slug: str,
         client_state: str,
+        client_ip: str,
     ) -> LoginStart:
         """Create a one-time login transaction and return the provider URL."""
 
@@ -93,10 +101,13 @@ class AuthService:
                 "OIDC login is not configured",
                 status_code=503,
             )
+        await self._enforce_login_start_rate_limit(client_ip, enterprise_slug)
         now = _utcnow()
         async with self._session_factory() as session:
             enterprise = await self._get_active_enterprise(session, enterprise_slug)
+            await self._purge_expired_auth_state(session, now)
             enterprise_id = enterprise.id
+            await session.commit()
 
         state = new_opaque_token()
         nonce = new_opaque_token()
@@ -325,6 +336,53 @@ class AuthService:
             if stored.revoked_at is None:
                 stored.revoked_at = _utcnow()
                 await session.commit()
+
+    async def _enforce_login_start_rate_limit(self, client_ip: str, enterprise_slug: str) -> None:
+        """Limit unauthenticated login-start attempts per client IP and enterprise."""
+
+        key = f"kyfab:auth:login-start:{client_ip}:{enterprise_slug}"
+        try:
+            allowed = await self._cache.consume_rate_limit(
+                key,
+                limit=self._settings.auth_login_start_rate_limit,
+                window_seconds=self._settings.auth_login_start_rate_window_seconds,
+            )
+        except RedisError as exc:
+            logger.warning(
+                "OIDC login-start rate limiter unavailable type=%s",
+                type(exc).__name__,
+            )
+            raise AppError(
+                "dependency_unavailable",
+                "Login rate limiter is unavailable",
+                status_code=503,
+            ) from exc
+        if not allowed:
+            raise AppError(
+                "rate_limited",
+                "Too many login attempts; retry later",
+                status_code=429,
+                details={
+                    "retry_after_seconds": self._settings.auth_login_start_rate_window_seconds,
+                },
+            )
+
+    async def _purge_expired_auth_state(self, session: AsyncSession, now: datetime) -> None:
+        """Remove expired login state and dead sessions during a login start."""
+
+        await session.execute(delete(AuthTransaction).where(AuthTransaction.expires_at <= now))
+        await session.execute(delete(LoginTicket).where(LoginTicket.expires_at <= now))
+        await session.execute(
+            delete(AuthSession).where(
+                or_(
+                    AuthSession.revoked_at.is_not(None),
+                    and_(
+                        AuthSession.refresh_expires_at <= now,
+                        AuthSession.access_expires_at <= now,
+                    ),
+                )
+            )
+        )
 
     async def _get_active_enterprise(self, session: AsyncSession, slug: str) -> Enterprise:
         enterprise = await session.scalar(select(Enterprise).where(Enterprise.slug == slug))

@@ -58,7 +58,11 @@ class Settings(BaseSettings):
     oidc_desktop_redirect_uri: str = "kyfab://auth/callback"
     oidc_discovery_url: str | None = None
     oidc_http_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
+    oidc_metadata_cache_ttl_seconds: int = Field(default=300, ge=0, le=86_400)
+    oidc_jwks_cache_ttl_seconds: int = Field(default=300, ge=0, le=86_400)
 
+    auth_login_start_rate_limit: int = Field(default=30, ge=1, le=10_000)
+    auth_login_start_rate_window_seconds: int = Field(default=60, ge=1, le=3600)
     auth_login_transaction_ttl_seconds: int = Field(default=600, ge=30, le=3600)
     auth_login_ticket_ttl_seconds: int = Field(default=60, ge=10, le=300)
     auth_access_token_ttl_seconds: int = Field(default=900, ge=60, le=3600)

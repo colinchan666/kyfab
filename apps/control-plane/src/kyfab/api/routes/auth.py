@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Response, status
+from fastapi import APIRouter, Depends, Request, Response, status
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -74,6 +74,7 @@ def _no_store(response: Response) -> None:
 @router.post("/oidc/start", response_model=OIDCLoginStartResponse)
 async def start_oidc_login(
     payload: OIDCLoginStartRequest,
+    request: Request,
     response: Response,
     auth_service: Annotated[AuthService, Depends(get_auth_service)],
 ) -> OIDCLoginStartResponse:
@@ -82,6 +83,7 @@ async def start_oidc_login(
     login = await auth_service.start_oidc_login(
         enterprise_slug=payload.enterprise_slug,
         client_state=payload.client_state,
+        client_ip=request.client.host if request.client else "unknown",
     )
     _no_store(response)
     return OIDCLoginStartResponse(

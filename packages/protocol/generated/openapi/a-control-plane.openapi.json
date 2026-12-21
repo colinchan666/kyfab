@@ -92,6 +92,9 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "503": {
             "$ref": "#/components/responses/ServiceUnavailable"
           }
@@ -817,6 +820,16 @@
       },
       "Conflict": {
         "description": "Resource state, version, or idempotency conflict",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            }
+          }
+        }
+      },
+      "RateLimited": {
+        "description": "Too many login-start attempts in the current window",
         "content": {
           "application/json": {
             "schema": {

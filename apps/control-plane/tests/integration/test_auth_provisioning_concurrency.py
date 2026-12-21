@@ -5,6 +5,7 @@ import uuid
 import pytest
 from sqlalchemy import delete, select
 
+from kyfab.core.cache import create_cache
 from kyfab.core.config import Settings
 from kyfab.core.database import create_database
 from kyfab.core.ids import new_id
@@ -43,10 +44,12 @@ def test_concurrent_first_logins_provision_one_user() -> None:
             status="active",
             settings={"sso": {"allowed_email_domains": [domain]}},
         )
+        cache = create_cache(settings)
         service = AuthService(
             session_factory=database.session_factory,
             settings=settings,
             oidc_client=OIDCClient(settings),
+            cache=cache,
         )
 
         try:
@@ -83,5 +86,6 @@ def test_concurrent_first_logins_provision_one_user() -> None:
                 await session.execute(delete(Enterprise).where(Enterprise.slug == slug))
                 await session.commit()
             await database.dispose()
+            await cache.aclose()
 
     asyncio.run(run())
