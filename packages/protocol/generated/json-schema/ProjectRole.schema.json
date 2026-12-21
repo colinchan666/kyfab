@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/a/0.1.0-w2-draft/ProjectRole.schema.json",
+  "title": "ProjectRole",
+  "$defs": {
+    "ProjectRole": {
+      "type": "string",
+      "enum": [
+        "owner",
+        "admin",
+        "member",
+        "viewer"
+      ]
+    }
+  },
+  "$ref": "#/$defs/ProjectRole"
+}

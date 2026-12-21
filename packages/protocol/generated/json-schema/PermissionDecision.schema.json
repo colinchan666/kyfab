@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/a/0.1.0-w2-draft/PermissionDecision.schema.json",
+  "title": "PermissionDecision",
+  "$defs": {
+    "PermissionDecision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "allowed",
+        "action",
+        "resource",
+        "reason",
+        "role"
+      ],
+      "properties": {
+        "allowed": {
+          "type": "boolean"
+        },
+        "action": {
+          "type": "string"
+        },
+        "resource": {
+          "$ref": "#/$defs/PermissionResource"
+        },
+        "reason": {
+          "type": "string",
+          "enum": [
+            "enterprise_role",
+            "team_role",
+            "project_role",
+            "resource_owner",
+            "resource_grant",
+            "task_responsibility",
+            "run_scope",
+            "deny_by_default"
+          ]
+        },
+        "role": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "owner",
+            "admin",
+            "member",
+            "viewer",
+            null
+          ],
+          "description": "Matched role when the decision is role-based; null when ownership, scope, explicit grant, task responsibility, or deny-by-default determines the result."
+        }
+      }
+    },
+    "PermissionResource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "id"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Resource type token such as enterprise, team, project, agent, runtime, task, run, knowledge_space, collection, document, or artifact."
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        }
+      }
+    }
+  },
+  "$ref": "#/$defs/PermissionDecision"
+}

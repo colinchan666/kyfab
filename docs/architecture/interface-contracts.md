@@ -79,6 +79,9 @@
 | `POST` | `/teams/{team_id}/members` | 添加企业用户到团队 | 团队 owner/admin |
 | `PATCH` | `/teams/{team_id}/members/{user_id}` | 修改团队角色 | 团队 owner/admin |
 | `DELETE` | `/teams/{team_id}/members/{user_id}` | 移除团队成员 | 团队 owner/admin |
+| `PATCH` | `/teams/{team_id}` | 修改团队名称/状态 | 团队 owner/admin |
+| `GET` | `/enterprises/{enterprise_id}/users` | 企业用户目录 | 企业成员 |
+| `PATCH` | `/enterprises/{enterprise_id}/users/{user_id}` | 修改企业用户角色/启用状态 | enterprise owner/admin；不得移除最后一个 active owner |
 | `GET` | `/enterprises/{enterprise_id}/runtimes` | 可见 Runtime 和执行节点 | 企业成员（按所有权/团队授权过滤） |
 | `POST` | `/enterprises/{enterprise_id}/runtime-registration-tokens` | 生成一次性节点注册令牌 | 用户（本地节点）或团队/企业管理员（受管节点） |
 | `PUT` | `/enterprises/{enterprise_id}/quota-policies/{key}` | 设置配额策略 | enterprise owner/admin |
@@ -175,6 +178,18 @@
 | `POST` | `/projects/{project_id}/knowledge/search` | 项目内知识检索（带权限过滤） | 项目成员或带 Run Token 的 Agent |
 
 知识接口不允许 Agent 直接写团队/企业空间；Agent 的个人草案写入走 MCP 工具，默认只有所有者可见。项目知识挂载不复制文档。
+
+### 3.7 权限 Query 与 Guard（A-05 首切片）
+
+`POST /api/v1/authz/query` 对当前 Bearer 会话对应的 actor 求一个 `action` 和一个 `resource` 的权限。
+actor、企业、成员身份不能通过 body/query 指定。`allowed=false` 是正常决策；格式错误的是 400，未认证
+是 401，跨企业或不存在资源是 404。查询只读，不需要 `Idempotency-Key`，其结果只是 UI/诊断信息，
+**不是授权凭证**；所有写路径必须在提交前用同一套策略重新执行服务端 Guard。
+
+权限来源包括 enterprise/team/project 角色、资源所有权、显式资源授权、任务人工责任人和 Run scope；
+企业角色不会自动带来团队或项目权限。动作命名、初始动作目录、拒绝原因和 Agent 交集规则见
+[权限查询与授权守卫](authorization.md)。详情结构为 `PermissionQuery` / `PermissionDecision`，定义在
+[`a-control-plane.yaml`](../../packages/protocol/contracts/openapi/a-control-plane.yaml)。
 
 ## 4. 核心请求和响应
 

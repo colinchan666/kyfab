@@ -18,6 +18,7 @@ This directory contains the Phase 1 product, architecture, and engineering basel
 - [State machines](architecture/state-machines.md)
 - [Data model](architecture/data-model.md)
 - [Desktop OIDC login and sessions](architecture/authentication.md)
+- [权限查询与授权守卫（A-05）](architecture/authorization.md)
 - [Interface contracts](architecture/interface-contracts.md)
 - [ADR 0001: DSH baseline](adr/0001-dsh-baseline-v0.3.0-rc.4.md)
 - [ADR 0002: VMware local development](adr/0002-vmware-local-development.md)

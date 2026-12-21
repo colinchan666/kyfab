@@ -5,11 +5,14 @@ info:
   description: |
     A-owned public control-plane slices for the W2 contract cut: shared
     envelopes, desktop OIDC/session endpoints, the current A-03 `/me`
-    summary, enterprise/team membership APIs, and audit-event reads.
+    summary, enterprise/team/user administration, enterprise audit-event
+    reads, and the A-05 permission-query decision endpoint.
 
-    The semantic source is docs/architecture/interface-contracts.md and
-    docs/architecture/authentication.md. B-19 and C-16 add their own slices
-    separately; X-01 composes them into the complete contract cut.
+    The semantic source is docs/architecture/interface-contracts.md. Permission
+    semantics are in docs/architecture/authorization.md and authentication
+    details are in docs/architecture/authentication.md. B-19 and C-16 add
+    their own slices separately; X-01 composes them into the complete contract
+    cut.
   x-contract-owner: A
   x-contract-status: w2-draft
   x-contract-change-control: docs/architecture/interface-contracts.md
@@ -31,6 +34,8 @@ tags:
     description: Team membership administration
   - name: audit
     description: Enterprise governance audit
+  - name: authorization
+    description: Permission decisions for the authenticated actor
 paths:
   /api/v1/auth/oidc/start:
     post:
@@ -250,6 +255,69 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+  /api/v1/enterprises/{enterprise_id}/users:
+    parameters:
+      - $ref: "#/components/parameters/EnterpriseId"
+    get:
+      tags: [enterprises]
+      operationId: listEnterpriseUsers
+      summary: List users in an enterprise
+      description: |-
+        Active enterprise members may list the user directory for team and
+        project administration. The response is cursor paginated.
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: Enterprise user page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnterpriseUserListResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/enterprises/{enterprise_id}/users/{user_id}:
+    parameters:
+      - $ref: "#/components/parameters/EnterpriseId"
+      - $ref: "#/components/parameters/UserId"
+    patch:
+      tags: [enterprises]
+      operationId: updateEnterpriseUser
+      summary: Update an enterprise user's role or status
+      description: |-
+        Requires enterprise owner/admin. An enterprise must retain at least
+        one active owner; a change that would remove the last active owner is
+        rejected with conflict. Idempotency-Key is required.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EnterpriseUserUpdate"
+      responses:
+        "200":
+          description: Updated enterprise user
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnterpriseUser"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
   /api/v1/enterprises/{enterprise_id}/teams:
     parameters:
       - $ref: "#/components/parameters/EnterpriseId"
@@ -290,6 +358,40 @@ paths:
       responses:
         "201":
           description: Team created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Team"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /api/v1/teams/{team_id}:
+    parameters:
+      - $ref: "#/components/parameters/TeamId"
+    patch:
+      tags: [teams]
+      operationId: updateTeam
+      summary: Update a team's name or lifecycle status
+      description: |-
+        Requires team owner/admin. Idempotency-Key is required.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TeamUpdate"
+      responses:
+        "200":
+          description: Updated team
           content:
             application/json:
               schema:
@@ -430,6 +532,39 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/authz/query:
+    post:
+      tags: [authorization]
+      operationId: queryPermission
+      summary: Evaluate one permission for the authenticated actor
+      description: |-
+        Evaluates the authenticated actor's effective permission for one
+        action and resource. Identity and tenant scope come exclusively from
+        the bearer session; the request cannot name another actor or tenant.
+        A 200 response with allowed=false is a normal decision (unknown or
+        unsupported actions deny by default). This query is advisory for UI
+        and diagnostics: server-side guards must re-evaluate the same action
+        before a mutating operation is committed. The endpoint is read-only
+        and does not require Idempotency-Key.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PermissionQuery"
+      responses:
+        "200":
+          description: Permission decision
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PermissionDecision"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
 components:
@@ -864,3 +999,126 @@ components:
             $ref: "#/components/schemas/AuditEvent"
         next_cursor:
           type: [string, "null"]
+
+    ProjectRole:
+      type: string
+      enum: [owner, admin, member, viewer]
+    EnterpriseUser:
+      type: object
+      additionalProperties: false
+      required:
+        [id, enterprise_id, email, display_name, enterprise_role, status, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        enterprise_id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        display_name:
+          type: string
+        enterprise_role:
+          $ref: "#/components/schemas/EnterpriseRole"
+        status:
+          $ref: "#/components/schemas/UserStatus"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    EnterpriseUserUpdate:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        enterprise_role:
+          $ref: "#/components/schemas/EnterpriseRole"
+        status:
+          $ref: "#/components/schemas/UserStatus"
+    EnterpriseUserListResponse:
+      type: object
+      additionalProperties: false
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/EnterpriseUser"
+        next_cursor:
+          type: [string, "null"]
+    TeamUpdate:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        status:
+          $ref: "#/components/schemas/TeamStatus"
+    PermissionResource:
+      type: object
+      additionalProperties: false
+      required: [type, id]
+      properties:
+        type:
+          type: string
+          minLength: 1
+          maxLength: 80
+          description: >-
+            Resource type token such as enterprise, team, project, agent,
+            runtime, task, run, knowledge_space, collection, document, or
+            artifact.
+        id:
+          type: string
+          format: uuid
+    PermissionQuery:
+      type: object
+      additionalProperties: false
+      required: [action, resource]
+      properties:
+        action:
+          type: string
+          minLength: 3
+          maxLength: 160
+          pattern: '^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$'
+          description: >-
+            Dot-separated action token such as project.member.manage or
+            team.member.manage. The initial catalog is documented in
+            docs/architecture/authorization.md; unknown actions deny by default.
+        resource:
+          $ref: "#/components/schemas/PermissionResource"
+    PermissionDecision:
+      type: object
+      additionalProperties: false
+      required: [allowed, action, resource, reason, role]
+      properties:
+        allowed:
+          type: boolean
+        action:
+          type: string
+        resource:
+          $ref: "#/components/schemas/PermissionResource"
+        reason:
+          type: string
+          enum:
+            - enterprise_role
+            - team_role
+            - project_role
+            - resource_owner
+            - resource_grant
+            - task_responsibility
+            - run_scope
+            - deny_by_default
+        role:
+          type: [string, "null"]
+          enum: [owner, admin, member, viewer, null]
+          description: >-
+            Matched role when the decision is role-based; null when ownership,
+            scope, explicit grant, task responsibility, or deny-by-default
+            determines the result.

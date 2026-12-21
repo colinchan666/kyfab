@@ -1,0 +1,10 @@
+{
+  "allowed": false,
+  "action": "enterprise.manage",
+  "resource": {
+    "type": "enterprise",
+    "id": "0193f60f-0600-73ba-8dba-25e5d557e71d"
+  },
+  "reason": "deny_by_default",
+  "role": null
+}

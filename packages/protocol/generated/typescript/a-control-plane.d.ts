@@ -145,6 +145,54 @@ export interface paths {
         patch: operations["updateEnterprise"];
         trace?: never;
     };
+    "/api/v1/enterprises/{enterprise_id}/users": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                enterprise_id: components["parameters"]["EnterpriseId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * List users in an enterprise
+         * @description Active enterprise members may list the user directory for team and
+         *     project administration. The response is cursor paginated.
+         */
+        get: operations["listEnterpriseUsers"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/enterprises/{enterprise_id}/users/{user_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                enterprise_id: components["parameters"]["EnterpriseId"];
+                user_id: components["parameters"]["UserId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Update an enterprise user's role or status
+         * @description Requires enterprise owner/admin. An enterprise must retain at least
+         *     one active owner; a change that would remove the last active owner is
+         *     rejected with conflict. Idempotency-Key is required.
+         */
+        patch: operations["updateEnterpriseUser"];
+        trace?: never;
+    };
     "/api/v1/enterprises/{enterprise_id}/teams": {
         parameters: {
             query?: never;
@@ -169,6 +217,28 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/v1/teams/{team_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: components["parameters"]["TeamId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Update a team's name or lifecycle status
+         * @description Requires team owner/admin. Idempotency-Key is required.
+         */
+        patch: operations["updateTeam"];
         trace?: never;
     };
     "/api/v1/teams/{team_id}/members": {
@@ -240,6 +310,33 @@ export interface paths {
         get: operations["listEnterpriseAuditEvents"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/authz/query": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Evaluate one permission for the authenticated actor
+         * @description Evaluates the authenticated actor's effective permission for one
+         *     action and resource. Identity and tenant scope come exclusively from
+         *     the bearer session; the request cannot name another actor or tenant.
+         *     A 200 response with allowed=false is a normal decision (unknown or
+         *     unsupported actions deny by default). This query is advisory for UI
+         *     and diagnostics: server-side guards must re-evaluate the same action
+         *     before a mutating operation is committed. The endpoint is read-only
+         *     and does not require Idempotency-Key.
+         */
+        post: operations["queryPermission"];
         delete?: never;
         options?: never;
         head?: never;
@@ -412,6 +509,58 @@ export interface components {
         AuditEventListResponse: {
             items: components["schemas"]["AuditEvent"][];
             next_cursor: string | null;
+        };
+        /** @enum {string} */
+        ProjectRole: "owner" | "admin" | "member" | "viewer";
+        EnterpriseUser: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            enterprise_id: string;
+            /** Format: email */
+            email: string;
+            display_name: string;
+            enterprise_role: components["schemas"]["EnterpriseRole"];
+            status: components["schemas"]["UserStatus"];
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        EnterpriseUserUpdate: {
+            enterprise_role?: components["schemas"]["EnterpriseRole"];
+            status?: components["schemas"]["UserStatus"];
+        };
+        EnterpriseUserListResponse: {
+            items: components["schemas"]["EnterpriseUser"][];
+            next_cursor: string | null;
+        };
+        TeamUpdate: {
+            name?: string;
+            status?: components["schemas"]["TeamStatus"];
+        };
+        PermissionResource: {
+            /** @description Resource type token such as enterprise, team, project, agent, runtime, task, run, knowledge_space, collection, document, or artifact. */
+            type: string;
+            /** Format: uuid */
+            id: string;
+        };
+        PermissionQuery: {
+            /** @description Dot-separated action token such as project.member.manage or team.member.manage. The initial catalog is documented in docs/architecture/authorization.md; unknown actions deny by default. */
+            action: string;
+            resource: components["schemas"]["PermissionResource"];
+        };
+        PermissionDecision: {
+            allowed: boolean;
+            action: string;
+            resource: components["schemas"]["PermissionResource"];
+            /** @enum {string} */
+            reason: "enterprise_role" | "team_role" | "project_role" | "resource_owner" | "resource_grant" | "task_responsibility" | "run_scope" | "deny_by_default";
+            /**
+             * @description Matched role when the decision is role-based; null when ownership, scope, explicit grant, task responsibility, or deny-by-default determines the result.
+             * @enum {string|null}
+             */
+            role: "owner" | "admin" | "member" | "viewer" | null;
         };
     };
     responses: {
@@ -705,6 +854,68 @@ export interface operations {
             409: components["responses"]["Conflict"];
         };
     };
+    listEnterpriseUsers: {
+        parameters: {
+            query?: {
+                limit?: components["parameters"]["Limit"];
+                cursor?: components["parameters"]["Cursor"];
+            };
+            header?: never;
+            path: {
+                enterprise_id: components["parameters"]["EnterpriseId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Enterprise user page */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EnterpriseUserListResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    updateEnterpriseUser: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                enterprise_id: components["parameters"]["EnterpriseId"];
+                user_id: components["parameters"]["UserId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EnterpriseUserUpdate"];
+            };
+        };
+        responses: {
+            /** @description Updated enterprise user */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EnterpriseUser"];
+                };
+            };
+            400: components["responses"]["ValidationError"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+        };
+    };
     listTeams: {
         parameters: {
             query?: {
@@ -752,6 +963,39 @@ export interface operations {
         responses: {
             /** @description Team created */
             201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Team"];
+                };
+            };
+            400: components["responses"]["ValidationError"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    updateTeam: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                team_id: components["parameters"]["TeamId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TeamUpdate"];
+            };
+        };
+        responses: {
+            /** @description Updated team */
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -912,6 +1156,33 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    queryPermission: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PermissionQuery"];
+            };
+        };
+        responses: {
+            /** @description Permission decision */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PermissionDecision"];
+                };
+            };
+            400: components["responses"]["ValidationError"];
+            401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
         };
     };

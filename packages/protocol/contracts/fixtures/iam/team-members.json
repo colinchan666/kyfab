@@ -12,7 +12,7 @@
         "enterprise_id": "0193f60f-0600-73ba-8dba-25e5d557e71d",
         "email": "ada@acme.example",
         "display_name": "Ada Lovelace",
-        "enterprise_role": "owner"
+        "enterprise_role": "member"
       }
     }
   ],
