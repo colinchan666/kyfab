@@ -1,73 +1,43 @@
-# Desktop OIDC login and control-plane sessions
+# 桌面端 OIDC 登录与控制面会话
 
-Status: A-03 v0.1 implementation (2026-12-21). This page describes the
-authentication path used by the desktop client and the control-plane API.
-Cross-role contract changes still follow the normal review process.
-The machine-readable A slice is
-[`packages/protocol/contracts/openapi/a-control-plane.yaml`](../../packages/protocol/contracts/openapi/a-control-plane.yaml).
+状态：A-03 v0.1 实现（2026-12-21）。本文描述桌面客户端和控制面 API 使用的认证路径。跨角色契约变更仍按正常评审流程处理。A 侧机器可读切片见
+[`packages/protocol/contracts/openapi/a-control-plane.yaml`](../../packages/protocol/contracts/openapi/a-control-plane.yaml)。
 
-## Scope and boundaries
+## 范围与边界
 
-- The desktop client authenticates in the system browser with
-  **OIDC Authorization Code + PKCE (S256)**.
-- The control plane is a confidential OIDC client. The browser only receives
-  the provider authorization code and, after the backend callback, a one-time
-  desktop login ticket. Provider tokens are never sent to the desktop.
-- Users are enterprise-scoped. An OIDC `(issuer, subject)` is bound to a
-  `iam.users` row inside exactly one enterprise per session; the same natural
-  person may have an independent user in another enterprise.
-- A-03 configures one deployment-wide OIDC provider through `KYFAB_OIDC_*`
-  settings. Enterprise-specific IdP setup and SSO administration remain later
-  enterprise-management work (A-04/A-14).
-- No passwords are accepted or stored. The desktop stores its opaque control
-  plane tokens in the OS Keychain/credential manager.
+- 桌面客户端在系统浏览器中通过 **OIDC 授权码 + PKCE（S256）**完成认证。
+- 控制面是机密 OIDC 客户端。浏览器只接收提供商的授权码；后端回调后，浏览器还会收到一次性的桌面登录 ticket。提供商 token 从不发送到桌面端。
+- 用户按企业隔离。OIDC `(issuer, subject)` 在每次会话中绑定到恰好一个企业内的 `iam.users` 行；同一个自然人可以在另一个企业中拥有独立用户。
+- A-03 通过 `KYFAB_OIDC_*` 设置配置一个部署级 OIDC 提供商。按企业配置 IdP 和 SSO 管理仍属于后续企业管理任务（A-04/A-14）。
+- 不接收也不存储密码。桌面端将不透明控制面 token 存储在操作系统 Keychain/凭据管理器中。
 
-## Login flow
+## 登录流程
 
-1. The desktop calls `POST /api/v1/auth/oidc/start` with `enterprise_slug` and
-   a fresh opaque `client_state` (at least 16 characters).
-2. The control plane creates a short-lived, single-use login transaction with
-   a random `state`, `nonce`, and PKCE code verifier. Only the verifier's
-   S256 challenge is sent to the provider; the verifier stays in the control
-   plane.
-3. The desktop opens `authorization_url` in the system browser. The provider
-   authenticates the user and redirects the browser to
-   `KYFAB_OIDC_REDIRECT_URI` (`/api/v1/auth/oidc/callback`).
-4. The callback consumes the state, exchanges the code and verifier at the
-   provider token endpoint, and validates the ID token signature and claims
-   against the provider JWKS.
-5. The identity is resolved to an active user in the selected enterprise.
-   A new user may be auto-provisioned as `member` only when the provider marks
-   the email as verified and the email domain is allowed by enterprise SSO
-   settings. Otherwise the callback fails with `account_not_provisioned`.
-6. The callback redirects the browser to the configured desktop deep link
-   `KYFAB_OIDC_DESKTOP_REDIRECT_URI`, for example
-   `kyfab://auth/callback?ticket=...&client_state=...`. The `ticket` is a
-   one-time, 60-second credential, not an access token.
-7. The desktop checks that `client_state` matches its pending login attempt,
-   then calls `POST /api/v1/auth/session/exchange` with the ticket. The control
-   plane returns an opaque access token and refresh token.
-8. The desktop uses `Authorization: Bearer <access_token>` for API calls and
-   `GET /api/v1/me` for the current user and enterprise summary.
+1. 桌面端调用 `POST /api/v1/auth/oidc/start`，传入 `enterprise_slug` 和每次登录新生成的不透明 `client_state`（至少 16 个字符）。
+2. 控制面创建一个短生命周期、一次性的登录事务，包含随机 `state`、`nonce` 和 PKCE code verifier。只有 verifier 的 S256 challenge 会发送给提供商；verifier 保留在控制面。
+3. 桌面端在系统浏览器中打开 `authorization_url`。提供商认证用户后，将浏览器重定向到 `KYFAB_OIDC_REDIRECT_URI`（`/api/v1/auth/oidc/callback`）。
+4. 回调消费 state，在提供商 token endpoint 用 code 和 verifier 完成交换，并依据提供商 JWKS 校验 ID token 的签名和声明。
+5. 将身份解析为所选企业中的活跃用户。仅当提供商把 email 标为已验证，且该邮箱域名被企业 SSO 设置允许时，新用户才会被自动供给为 `member`；否则回调以 `account_not_provisioned` 失败。
+6. 回调将浏览器重定向到已配置的桌面深链 `KYFAB_OIDC_DESKTOP_REDIRECT_URI`，例如 `kyfab://auth/callback?ticket=...&client_state=...`。`ticket` 是 60 秒有效的一次性凭据，不是 access token。
+7. 桌面端校验 `client_state` 是否与自己的待完成登录尝试匹配，然后携带 ticket 调用 `POST /api/v1/auth/session/exchange`。控制面返回不透明 access token 和 refresh token。
+8. 桌面端调用 API 时使用 `Authorization: Bearer <access_token>`，并通过 `GET /api/v1/me` 获取当前用户和企业摘要。
 
-The start, callback and token endpoints return `Cache-Control: no-store`.
-The server keeps only SHA-256 hashes of access tokens, refresh tokens, login
-tickets and login state.
+start、callback 和 token 端点返回 `Cache-Control: no-store`。服务端只保存 access token、refresh token、登录 ticket 和登录 state 的 SHA-256 哈希。
 
-## Endpoints
+## 接口
 
-All paths below include the `/api/v1` prefix.
+以下路径都包含 `/api/v1` 前缀。
 
-| Method | Path | Purpose |
+| 方法 | 路径 | 用途 |
 |---|---|---|
-| `POST` | `/auth/oidc/start` | Create a login transaction; return provider `authorization_url` and `expires_at` |
-| `GET` | `/auth/oidc/callback` | Provider callback; consume state and redirect to the desktop deep link |
-| `POST` | `/auth/session/exchange` | Exchange the one-time ticket for a token pair |
-| `POST` | `/auth/session/refresh` | Rotate access and refresh tokens |
-| `POST` | `/auth/logout` | Revoke the session authenticated by the Bearer token |
-| `GET` | `/me` | Current user and enterprise summary for the session |
+| `POST` | `/auth/oidc/start` | 创建登录事务；返回提供商的 `authorization_url` 和 `expires_at` |
+| `GET` | `/auth/oidc/callback` | 提供商回调；消费 state 并重定向到桌面深链 |
+| `POST` | `/auth/session/exchange` | 用一次性 ticket 兑换 access/refresh token 对 |
+| `POST` | `/auth/session/refresh` | 轮换 access token 和 refresh token |
+| `POST` | `/auth/logout` | 撤销当前 Bearer token 所认证的会话 |
+| `GET` | `/me` | 当前会话的用户和企业摘要 |
 
-### Start
+### 发起登录
 
 ```http
 POST /api/v1/auth/oidc/start
@@ -83,7 +53,7 @@ Content-Type: application/json
 }
 ```
 
-### Ticket exchange and refresh
+### Ticket 兑换与刷新
 
 ```http
 POST /api/v1/auth/session/exchange
@@ -102,14 +72,11 @@ Content-Type: application/json
 }
 ```
 
-`POST /auth/session/refresh` takes `{"refresh_token": "kfr_..."}` and returns
-the same token response shape. Refresh rotates both tokens; the previous
-access and refresh values are invalid after the successful response.
+`POST /auth/session/refresh` 接收 `{"refresh_token": "kfr_..."}`，并返回相同形状的 token 响应。刷新会轮换两个 token；成功响应后，之前的 access 和 refresh 值失效。
 
-`POST /auth/logout` has no body and requires the current Bearer access token.
-It returns `204` and revokes only that session.
+`POST /auth/logout` 不接受 body，要求当前 Bearer access token。它返回 `204`，且只撤销该会话。
 
-### Current user
+### 当前用户
 
 ```http
 GET /api/v1/me
@@ -129,166 +96,106 @@ Authorization: Bearer kfa_...
 }
 ```
 
-A-03 returns the user and enterprise sections. Team and visible-project
-summaries are added by A-04.
+A-03 返回 user 和 enterprise 两部分。团队和可见项目摘要将由 A-04 补充。
 
-## Provisioning rules
+## 用户供给规则
 
-The selected enterprise is fixed by the login transaction and cannot be
-changed by the callback or token exchange. An identity is first matched by
-`(enterprise_id, oidc_issuer, oidc_subject)`.
+所选企业在登录事务创建时固定，回调或 token 兑换都不能更改。身份首先按
+`(enterprise_id, oidc_issuer, oidc_subject)` 匹配。
 
-For a first login without a bound user, the control plane requires:
+对于尚未绑定用户的首次登录，控制面要求：
 
-1. `email` present and `email_verified` is boolean `true`;
-2. enterprise `settings.sso.auto_provision` is not `false` (default `true`);
-3. the email domain is present in
-   `enterprise.settings.sso.allowed_email_domains`.
+1. 存在 `email`，且 `email_verified` 为布尔值 `true`；
+2. 企业 `settings.sso.auto_provision` 不为 `false`（默认 `true`）；
+3. 邮箱域名出现在
+   `enterprise.settings.sso.allowed_email_domains` 中。
 
-The provisioned role is always `member`. An existing bound user keeps the role
-and enterprise assigned by enterprise administration. The same OIDC subject
-entering another enterprise must satisfy that enterprise's provisioning
-rules; otherwise the callback is rejected.
+自动供给的角色始终是 `member`。已绑定用户保留企业管理员分配的角色和企业。同一 OIDC subject 进入另一企业时，必须满足该企业的供给规则；否则回调被拒绝。
 
-## Settings
+## 配置
 
-| Setting | Default | Purpose |
+| 配置项 | 默认值 | 用途 |
 |---|---|---|
-| `KYFAB_OIDC_ISSUER` | empty | Exact provider `iss`; empty keeps login disabled |
-| `KYFAB_OIDC_CLIENT_ID` | empty | OIDC client identifier |
-| `KYFAB_OIDC_CLIENT_SECRET` | empty | Confidential-client secret; environment only |
-| `KYFAB_OIDC_SCOPES` | `openid email profile` | Requested scopes |
-| `KYFAB_OIDC_REDIRECT_URI` | local control-plane callback | Provider callback URL |
-| `KYFAB_OIDC_DESKTOP_REDIRECT_URI` | `kyfab://auth/callback` | Desktop custom-scheme deep link |
-| `KYFAB_OIDC_DISCOVERY_URL` | issuer + `/.well-known/openid-configuration` | Discovery override |
-| `KYFAB_OIDC_METADATA_CACHE_TTL_SECONDS` | `300` | Discovery cache TTL; `0` disables caching |
-| `KYFAB_OIDC_JWKS_CACHE_TTL_SECONDS` | `300` | JWKS cache TTL; `0` disables caching |
-| `KYFAB_AUTH_LOGIN_START_RATE_LIMIT` | `30` | Login-start attempts per client IP + enterprise slug per window |
-| `KYFAB_AUTH_LOGIN_START_RATE_WINDOW_SECONDS` | `60` | Rate-limit fixed-window length |
-| `KYFAB_AUTH_LOGIN_TRANSACTION_TTL_SECONDS` | `600` | Login transaction lifetime |
-| `KYFAB_AUTH_LOGIN_TICKET_TTL_SECONDS` | `60` | Deep-link ticket lifetime |
-| `KYFAB_AUTH_ACCESS_TOKEN_TTL_SECONDS` | `900` | Access-token lifetime |
-| `KYFAB_AUTH_REFRESH_TOKEN_TTL_SECONDS` | `2592000` | Refresh-token lifetime |
+| `KYFAB_OIDC_ISSUER` | 空 | 提供商的精确 `iss`；为空则禁用登录 |
+| `KYFAB_OIDC_CLIENT_ID` | 空 | OIDC 客户端标识符 |
+| `KYFAB_OIDC_CLIENT_SECRET` | 空 | 机密客户端 secret；仅从环境读取 |
+| `KYFAB_OIDC_SCOPES` | `openid email profile` | 请求的 scope |
+| `KYFAB_OIDC_REDIRECT_URI` | 本地控制面回调地址 | 提供商回调 URL |
+| `KYFAB_OIDC_DESKTOP_REDIRECT_URI` | `kyfab://auth/callback` | 桌面端自定义协议深链 |
+| `KYFAB_OIDC_DISCOVERY_URL` | issuer + `/.well-known/openid-configuration` | Discovery 覆盖地址 |
+| `KYFAB_OIDC_METADATA_CACHE_TTL_SECONDS` | `300` | Discovery 缓存 TTL；`0` 表示禁用缓存 |
+| `KYFAB_OIDC_JWKS_CACHE_TTL_SECONDS` | `300` | JWKS 缓存 TTL；`0` 表示禁用缓存 |
+| `KYFAB_AUTH_LOGIN_START_RATE_LIMIT` | `30` | 每个客户端 IP + 企业 slug 在窗口内的登录发起次数 |
+| `KYFAB_AUTH_LOGIN_START_RATE_WINDOW_SECONDS` | `60` | 限流固定窗口长度 |
+| `KYFAB_AUTH_LOGIN_TRANSACTION_TTL_SECONDS` | `600` | 登录事务有效期 |
+| `KYFAB_AUTH_LOGIN_TICKET_TTL_SECONDS` | `60` | 深链 ticket 有效期 |
+| `KYFAB_AUTH_ACCESS_TOKEN_TTL_SECONDS` | `900` | access token 有效期 |
+| `KYFAB_AUTH_REFRESH_TOKEN_TTL_SECONDS` | `2592000` | refresh token 有效期 |
 
-`KYFAB_OIDC_ISSUER`, `KYFAB_OIDC_CLIENT_ID`, `KYFAB_OIDC_CLIENT_SECRET`, the
-provider callback URI, and the desktop redirect URI must all be configured for
-login to be enabled. The control plane is treated as a confidential client;
-the secret is required.
+要启用登录，必须同时配置 `KYFAB_OIDC_ISSUER`、`KYFAB_OIDC_CLIENT_ID`、
+`KYFAB_OIDC_CLIENT_SECRET`、提供商回调 URI 和桌面重定向 URI。控制面按机密客户端处理，secret 必填。
 
-Login start is rate-limited in Redis per client IP and enterprise slug
-(default 30 attempts per 60 seconds). Exceeding it returns `429 rate_limited`;
-a Redis failure fails closed with `503 dependency_unavailable`. Expired login
-transactions and tickets, revoked sessions, and fully expired sessions are
-purged opportunistically when a new login starts. Discovery and JWKS responses
-are TTL-cached; an unknown key id forces one JWKS refresh. The configured
-issuer must exactly match the provider's discovery issuer, including a trailing
-slash if the provider advertises one.
+登录发起会在 Redis 中按客户端 IP 和企业 slug 限流（默认 60 秒 30 次）。超过限制返回 `429 rate_limited`；Redis 故障时采用失败关闭（fail closed），返回 `503 dependency_unavailable`。新的登录开始时，会顺带清理过期的登录事务和 ticket、已撤销的 session，以及 access 和 refresh 都已过期的 session。Discovery 和 JWKS 响应按 TTL 缓存；遇到未知 key id 时强制刷新一次 JWKS。配置的 issuer 必须与提供商的 discovery issuer 精确一致，如果提供商声明了末尾斜杠，也要保留。
 
-The OIDC discovery document must advertise `code` authorization and PKCE
-`S256`; ID tokens must be asymmetrically signed and carry matching `iss`,
-`aud`, `nonce`, `iat`, `exp` and `sub` claims. The server rejects `none` and
-HMAC ID-token algorithms.
+OIDC discovery 文档必须声明支持 `code` 授权类型和 PKCE S256；ID token 必须使用非对称签名，并携带匹配的 `iss`、`aud`、`nonce`、`iat`、`exp` 和 `sub` 声明。服务端拒绝 `none` 和 HMAC 类 ID token 签名算法。
 
-## Error codes used by these endpoints
+## 这些接口使用的错误码
 
-| HTTP | Code | Meaning |
+| HTTP | 错误码 | 含义 |
 |---|---|---|
-| 400 | `invalid_oidc_callback` | Callback missing `code` or `state` |
-| 400 | `oidc_authorization_denied` | Provider returned an authorization error |
-| 400 | `invalid_login_state` | State is unknown, expired, or already used |
-| 400 | `invalid_login_ticket` | Deep-link ticket is unknown, expired, or already used |
-| 401 | `oidc_token_invalid` | Provider ID-token validation failed |
-| 401 | `unauthenticated` | Missing/invalid bearer token or refresh token |
-| 403 | `account_not_provisioned` | No bound account and auto-provisioning is not allowed |
-| 403 | `account_disabled` | Bound user is not active |
-| 403 | `account_unavailable` | Session's user or enterprise is not active |
-| 403 | `enterprise_disabled` | Enterprise is not active |
-| 404 | `enterprise_not_found` | Unknown enterprise slug |
-| 429 | `rate_limited` | Login-start rate limit exceeded |
-| 500 | `oidc_configuration_invalid` | Desktop redirect URI has no valid scheme |
-| 503 | `dependency_unavailable` | Login rate limiter is unavailable |
-| 503 | `oidc_not_configured` | OIDC settings are not configured |
-| 503 | `oidc_unavailable` | Discovery, JWKS, or token endpoint failed |
+| 400 | `invalid_oidc_callback` | 回调缺少 `code` 或 `state` |
+| 400 | `oidc_authorization_denied` | 提供商返回授权错误 |
+| 400 | `invalid_login_state` | state 未知、已过期或已被使用 |
+| 400 | `invalid_login_ticket` | 深链 ticket 未知、已过期或已被使用 |
+| 401 | `oidc_token_invalid` | 提供商 ID token 校验失败 |
+| 401 | `unauthenticated` | 缺少或无效的 bearer token / refresh token |
+| 403 | `account_not_provisioned` | 没有已绑定账号，且不允许自动供给 |
+| 403 | `account_disabled` | 已绑定用户不处于活跃状态 |
+| 403 | `account_unavailable` | 会话关联的用户或企业不处于活跃状态 |
+| 403 | `enterprise_disabled` | 企业不处于活跃状态 |
+| 404 | `enterprise_not_found` | 未知企业 slug |
+| 429 | `rate_limited` | 登录发起的限流已超出 |
+| 500 | `oidc_configuration_invalid` | 桌面重定向 URI 没有合法 scheme |
+| 503 | `dependency_unavailable` | 登录限流器不可用 |
+| 503 | `oidc_not_configured` | 未配置 OIDC 设置 |
+| 503 | `oidc_unavailable` | discovery、JWKS 或 token 端点失败 |
 
-## Security notes
+## 安全说明
 
-- Every authorization request uses PKCE S256, `state`, and `nonce`.
-- The desktop must generate a fresh high-entropy `client_state` for every login
-  attempt and reject a deep link whose `client_state` does not match a pending
-  login. This prevents an unsolicited deep link from signing the user into an
-  attacker-initiated session (login CSRF). The backend only echoes this value;
-  it cannot verify the desktop's pending state.
-- Only asymmetric ID-token signatures are accepted; the issuer, audience,
-  nonce, `azp`, expiry and issued-at claims are validated. The server never
-  returns the provider access token or ID token to the desktop.
-- Authorization codes, state, login tickets, access tokens, refresh tokens,
-  and client secrets must not appear in logs. The application installs a
-  Uvicorn access-log filter that replaces the OIDC callback query with
-  `?<redacted>`. Reverse-proxy/load-balancer access logs are outside that
-  filter and must also suppress or redact the callback query; A-10 owns that
-  deployment logging configuration.
-- The provider callback path is GET as required by OIDC; it carries a
-  short-lived authorization code and state in the query string. PKCE and
-  one-time state limit replay if the query is observed.
-- Sessions are opaque and revocable. Logout revokes the current session;
-  refresh rotates both tokens. A future A-08/A-03 hardening task may add
-  refresh-token reuse detection and audit events.
+- 每个授权请求都使用 PKCE S256、`state` 和 `nonce`。
+- 桌面端必须为每次登录尝试生成新的高熵 `client_state`，并拒绝 `client_state` 与待处理登录不匹配的深链。这可以防止未经请求的深链把用户登录到攻击者发起的会话中（登录 CSRF）。后端只回显该值，无法验证桌面端自己的 pending state。
+- 仅接受非对称 ID token 签名；会校验 issuer、audience、nonce、`azp`、expiry 和 issued-at 声明。服务端从不向桌面端返回提供商的 access token 或 ID token。
+- 授权码、state、登录 ticket、access token、refresh token 和 client secret 不得出现在日志中。应用安装了一个 Uvicorn 访问日志过滤器，将 OIDC 回调的 query 替换为 `?<redacted>`。反向代理/负载均衡器的访问日志不在该过滤器范围内，也必须抑制或脱敏回调 query；这部分部署日志配置由 A-10 负责。
+- 按 OIDC 要求，提供商回调路径使用 GET；它在 query string 中携带短生命周期授权码和 state。即使 query 被观察到，PKCE 和一次性 state 也能限制重放。
+- 会话不透明且可撤销。Logout 撤销当前会话；refresh 会轮换两个 token。后续 A-08/A-03 加固任务可能会增加 refresh token 重用检测和审计事件。
 
-## Accepted decisions (2026-12-21)
+## 已接受的决定（2026-12-21）
 
-- Refresh lifetime is sliding: every rotation resets `refresh_expires_at` to
-  the configured refresh TTL. There is no absolute session lifetime for now.
-- Refresh-token reuse detection remains in the A-08/A-03 hardening backlog at
-  its existing priority; it is not pulled forward as an immediate gate.
-- A duplicate-account / account-linking policy is required for a verified
-  email that maps to a different OIDC subject. A-03's identity key remains
-  `(enterprise_id, oidc_issuer, oidc_subject)` and does not auto-link by email.
-- OAuth `state` is single-use. The callback commits `consumed_at` before the
-  provider token exchange, so a failed exchange or callback requires a fresh
-  login attempt; this tradeoff is accepted for now.
+- Refresh 有效期为滑动过期：每次轮换都会把 `refresh_expires_at` 重置为配置的 refresh TTL。目前没有绝对会话上限。
+- refresh token 重用检测仍保留在 A-08/A-03 加固待办中，优先级不变；不提前作为即时门禁。
+- 同一已验证邮箱对应不同 OIDC subject 时，需要重复账号/账号关联策略。A-03 的身份键仍是 `(enterprise_id, oidc_issuer, oidc_subject)`，不按 email 自动关联。
+- OAuth `state` 为一次性。回调会在调用提供商 token 交换之前提交 `consumed_at`，因此交换或回调失败后必须重新发起登录；目前接受这一取舍。
 
-## Verification
+## 验证
 
-`tests/test_oidc.py` covers PKCE/state/nonce parameters, discovery checks, and
-real RSA/JWKS ID-token validation. `tests/integration/test_auth_flow.py` covers
-the full flow against real PostgreSQL, including first-login provisioning,
-single-use state/ticket rejection, refresh rotation, logout, and
-cross-enterprise rejection of an unprovisioned identity. These integration
-tests are opt-in locally with `KYFAB_RUN_INTEGRATION=1` (or
-`make control-integration`); CI runs them in an `integration` job with
-PostgreSQL, Redis, and MinIO services.
+`tests/test_oidc.py` 覆盖 PKCE/state/nonce 参数、discovery 检查，以及真实 RSA/JWKS ID token 校验。`tests/integration/test_auth_flow.py` 覆盖针对真实 PostgreSQL 的完整流程，包括首次登录自动供给、state/ticket 单次使用拒绝、refresh 轮换、logout，以及未供给身份的跨企业拒绝。这些 integration 测试在本地需显式设置 `KYFAB_RUN_INTEGRATION=1`（或运行 `make control-integration`）才会启用；CI 在带有 PostgreSQL、Redis 和 MinIO 服务的 `integration` job 中运行它们。
 
-### M1 real-provider verification
+### M1 真实提供商验证
 
-On 2026-12-21, the flow was also verified end to end against a real
-**Keycloak 26.8.3** provider running natively on the Ubuntu development VM
-(OpenJDK 21.0.13.1, PostgreSQL, systemd). The verified path was: Keycloak login
-form → Authorization Code callback → PKCE exchange → ID-token validation → JIT
-enterprise user provisioning → one-time deep-link ticket → session exchange →
-`/me` → refresh rotation → logout.
+2026-12-21，流程还在原生运行于 Ubuntu 开发 VM 的真实 **Keycloak 26.8.3** 提供商上完成端到端验证（OpenJDK 21.0.13.1、PostgreSQL、systemd）。验证路径为：Keycloak 登录表单 → 授权码回调 → PKCE 交换 → ID token 校验 → JIT 企业用户自动供给 → 一次性深链 ticket → 会话兑换 → `/me` → refresh 轮换 → logout。
 
-See the [Keycloak M1 guide](../../deploy/vm/keycloak/README.md) for the provider
-configuration, seeded enterprise, ignored `.env.m1` setup, and the
-`deploy/vm/keycloak/m1_smoke.py` smoke test. This is a development-only
-provider, separate from production customer IdPs.
+提供商配置、已灌入的测试企业、被忽略的 `.env.m1` 设置和 `deploy/vm/keycloak/m1_smoke.py` 冒烟测试见 [Keycloak M1 指南](../../deploy/vm/keycloak/README.md)。这是仅用于开发的提供商，与生产客户 IdP 分离。
 
-### Provider compatibility checklist
+### 提供商兼容性检查清单
 
-Keycloak 26.8.3 is the currently verified provider. A provider should be tested
-against this checklist before onboarding:
+Keycloak 26.8.3 是当前已验证的提供商。接入新提供商前，应按以下清单测试：
 
-- OIDC discovery at `<issuer>/.well-known/openid-configuration` (or an explicit
-  `KYFAB_OIDC_DISCOVERY_URL`);
-- Authorization Code flow with PKCE S256 advertised;
-- asymmetric ID-token signing (RS/PS/ES/EdDSA) and a reachable JWKS URI;
-- token endpoint client authentication compatible with the configured client
-  secret (current Authlib default: `client_secret_basic`);
-- `email` and `email_verified` claims in the ID token for first-login automatic
-  provisioning (otherwise the user must already be bound to the enterprise);
-- the exact registered callback URI
-  (`KYFAB_OIDC_REDIRECT_URI`).
+- 在 `<issuer>/.well-known/openid-configuration` 提供 OIDC discovery（或显式配置 `KYFAB_OIDC_DISCOVERY_URL`）；
+- 声明支持 Authorization Code + PKCE S256；
+- ID token 使用非对称签名（RS/PS/ES/EdDSA），且 JWKS URI 可访问；
+- token endpoint 客户端认证与已配置的 client secret 兼容（当前 Authlib 默认：`client_secret_basic`）；
+- ID token 包含 `email` 和 `email_verified` 声明，以支持首次登录自动供给（否则用户必须已经绑定到企业）；
+- 注册的回调 URI 与实际使用的值完全一致
+  （`KYFAB_OIDC_REDIRECT_URI`）。
 
-The current implementation does not call a UserInfo endpoint, so a provider
-that exposes email only through UserInfo needs an adapter or an explicitly
-provisioned user. Per-enterprise IdP configuration, SCIM, SAML, and LDAP remain
-outside A-03.
+当前实现不调用 UserInfo 端点，因此如果提供商只通过 UserInfo 暴露 email，需要适配器，或由管理员显式供给用户。按企业配置 IdP、SCIM、SAML 和 LDAP 仍不在 A-03 范围内。
