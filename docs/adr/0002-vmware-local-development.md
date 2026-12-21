@@ -26,6 +26,10 @@ VMware Fusion/Workstation:
   `deploy/vm/README.md` documents access and verification.
 - Local development does not require Docker Desktop, Compose, or a container
   runtime.
+- MinIO community convenience downloads are retired (`dl.min.io` returns 410);
+  local provisioning pins community GitHub release binaries with checksum
+  verification. Production should use managed S3 or another supported
+  S3-compatible service.
 
 ## Consequences
 

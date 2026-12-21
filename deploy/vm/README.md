@@ -24,12 +24,17 @@ and use the same localhost URLs.
 The repository includes an idempotent Ubuntu 24.04 bootstrap:
 
 ```bash
-make dev-vm-provision KYFAB_VM_SSH=kyfab@<vm-ip>
+make dev-vm-provision \
+  KYFAB_VM_SSH=root@<vm-ip> \
+  KYFAB_VM_SSH_KEY=/path/to/private-key.pem
 ```
 
 Run this from the repository root.
 
-`KYFAB_VM_SSH` must name a user that can use `sudo` and sign in with an SSH key.
+`KYFAB_VM_SSH` must name a user that can run `sudo` and sign in with SSH.
+`KYFAB_VM_SSH_KEY` is optional when the key is already configured in SSH config
+or an agent. The target uses root directly when logged in as root, otherwise
+it uses `sudo`.
 The script installs and starts:
 
 - PostgreSQL 17 with the `vector` extension and database/role `kyfab`
@@ -37,12 +42,36 @@ The script installs and starts:
 - MinIO as `kyfab-minio.service`
 - the `kyfab-local` bucket in MinIO
 
+The PostgreSQL packages come from the Aliyun PGDG mirror by default to avoid
+slow downloads from `apt.postgresql.org`. Override the mirror inside the VM
+with `PGDG_MIRROR=https://mirror.example/postgresql/repos/apt` when needed.
+
+MinIO's old convenience download endpoints (`dl.min.io`) return HTTP 410.
+The bootstrap pins community release assets from GitHub
+(`MINIO_RELEASE=RELEASE.2025-09-07T16-13-09Z`,
+`MC_RELEASE=RELEASE.2025-08-13T08-35-41Z`) and verifies their SHA-256 files.
+These are local-development binaries only; use managed S3 or another supported
+S3-compatible service for production.
+
+If access to GitHub release assets is slow, pass a GitHub release mirror prefix
+to the bootstrap, including the trailing slash:
+
+```bash
+make dev-vm-provision \
+  KYFAB_VM_SSH=root@<vm-ip> \
+  KYFAB_VM_SSH_KEY=/path/to/private-key.pem \
+  KYFAB_GITHUB_RELEASE_PREFIX=https://gh-proxy.com/
+```
+
+The script always verifies the pinned release SHA-256 after downloading from
+the mirror, so a mirror cannot substitute the binary.
+
 If you prefer to run it manually:
 
 ```bash
 tar -C deploy/vm -cf - ubuntu-24.04 \
-  | ssh kyfab@<vm-ip> 'rm -rf /tmp/kyfab-vm-bootstrap && mkdir -p /tmp/kyfab-vm-bootstrap && tar -C /tmp/kyfab-vm-bootstrap -xf -'
-ssh -t kyfab@<vm-ip> 'sudo bash /tmp/kyfab-vm-bootstrap/ubuntu-24.04/provision-dev-services.sh'
+  | ssh user@<vm-ip> 'rm -rf /tmp/kyfab-vm-bootstrap && mkdir -p /tmp/kyfab-vm-bootstrap && tar -C /tmp/kyfab-vm-bootstrap -xf -'
+ssh -t user@<vm-ip> 'if [ "$(id -u)" -eq 0 ]; then bash /tmp/kyfab-vm-bootstrap/ubuntu-24.04/provision-dev-services.sh; else sudo bash /tmp/kyfab-vm-bootstrap/ubuntu-24.04/provision-dev-services.sh; fi'
 ```
 
 The bootstrap writes development-only credentials to
@@ -54,7 +83,7 @@ for an isolated development VM, not production.
 Start the SSH tunnel in a separate terminal:
 
 ```bash
-make dev-vm-tunnel KYFAB_VM_SSH=kyfab@<vm-ip>
+make dev-vm-tunnel KYFAB_VM_SSH=user@<vm-ip> KYFAB_VM_SSH_KEY=/path/to/key.pem
 ```
 
 Run this from the repository root in a separate terminal.
@@ -62,8 +91,18 @@ Run this from the repository root in a separate terminal.
 This forwards host ports `5432`, `6379`, `9000`, and `9001` to the VM loopback
 services. Keep the tunnel running while the control plane is running.
 
-If these host ports are already in use, choose different local ports in the
-`ssh -L` command and update `apps/control-plane/.env` accordingly.
+If these host ports are already in use, override them and update the URLs in
+`apps/control-plane/.env`:
+
+```bash
+make dev-vm-tunnel \
+  KYFAB_VM_SSH=user@<vm-ip> \
+  KYFAB_VM_SSH_KEY=/path/to/key.pem \
+  KYFAB_TUNNEL_DB_PORT=15432 \
+  KYFAB_TUNNEL_REDIS_PORT=16379 \
+  KYFAB_TUNNEL_S3_PORT=19000 \
+  KYFAB_TUNNEL_S3_CONSOLE_PORT=19001
+```
 
 ## Verify
 

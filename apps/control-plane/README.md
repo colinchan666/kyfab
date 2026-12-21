@@ -19,10 +19,10 @@ From the repository root:
 
 ```bash
 # One-time VM service setup (SSH user must be able to sudo)
-make dev-vm-provision KYFAB_VM_SSH=kyfab@<vm-ip>
+make dev-vm-provision KYFAB_VM_SSH=user@<vm-ip> KYFAB_VM_SSH_KEY=/path/to/key.pem
 
 # Keep this running in a separate terminal
-make dev-vm-tunnel KYFAB_VM_SSH=kyfab@<vm-ip>
+make dev-vm-tunnel KYFAB_VM_SSH=user@<vm-ip> KYFAB_VM_SSH_KEY=/path/to/key.pem
 
 # In the development terminal
 make control-sync

@@ -6,17 +6,17 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-User=kyfab
-Group=kyfab
+User=kyfab-minio
+Group=kyfab-minio
 EnvironmentFile=/etc/kyfab/minio.env
-ExecStart=/usr/local/bin/minio server /var/lib/kyfab/minio --address 127.0.0.1:9000 --console-address 127.0.0.1:9001
+ExecStart=/usr/local/bin/minio server /var/lib/kyfab-minio/data --address 127.0.0.1:9000 --console-address 127.0.0.1:9001
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=full
 ProtectHome=true
-ReadWritePaths=/var/lib/kyfab/minio
+ReadWritePaths=/var/lib/kyfab-minio/data
 
 [Install]
 WantedBy=multi-user.target

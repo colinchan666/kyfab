@@ -44,10 +44,10 @@ Prerequisites: Python 3.12+, `uv`, Node `24.22.3`, `pnpm 11.28.5`, and an existi
 
 ```bash
 # One-time VM service setup; requires SSH and sudo in the VM
-make dev-vm-provision KYFAB_VM_SSH=kyfab@<vm-ip>
+make dev-vm-provision KYFAB_VM_SSH=user@<vm-ip> KYFAB_VM_SSH_KEY=/path/to/key.pem
 
 # Keep the SSH tunnel running in one terminal
-make dev-vm-tunnel KYFAB_VM_SSH=kyfab@<vm-ip>
+make dev-vm-tunnel KYFAB_VM_SSH=user@<vm-ip> KYFAB_VM_SSH_KEY=/path/to/key.pem
 
 # In a second terminal
 make control-sync

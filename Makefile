@@ -1,20 +1,32 @@
 SHELL := /bin/bash
 KYFAB_VM_SSH ?=
+KYFAB_VM_SSH_KEY ?=
+KYFAB_VM_SSH_OPTS ?=
+KYFAB_GITHUB_RELEASE_PREFIX ?=
+KYFAB_TUNNEL_DB_PORT ?= 5432
+KYFAB_TUNNEL_REDIS_PORT ?= 6379
+KYFAB_TUNNEL_S3_PORT ?= 9000
+KYFAB_TUNNEL_S3_CONSOLE_PORT ?= 9001
+SSH_COMMAND = ssh $(KYFAB_VM_SSH_OPTS)
+ifneq ($(KYFAB_VM_SSH_KEY),)
+SSH_COMMAND += -i "$(KYFAB_VM_SSH_KEY)" -o IdentitiesOnly=yes
+endif
+PROVISION_ENV = $(if $(KYFAB_GITHUB_RELEASE_PREFIX),GITHUB_RELEASE_PREFIX='$(KYFAB_GITHUB_RELEASE_PREFIX)')
 
 .PHONY: dev-vm-provision dev-vm-tunnel control-sync control-migrate control-check control-integration
 
 dev-vm-provision:
-	@test -n "$(KYFAB_VM_SSH)" || { echo "Set KYFAB_VM_SSH=user@vm-ip (for example: make dev-vm-provision KYFAB_VM_SSH=kyfab@192.168.64.10)."; exit 1; }
-	tar -C deploy/vm -cf - ubuntu-24.04 | ssh "$(KYFAB_VM_SSH)" 'rm -rf /tmp/kyfab-vm-bootstrap && mkdir -p /tmp/kyfab-vm-bootstrap && tar -C /tmp/kyfab-vm-bootstrap -xf -'
-	ssh -t "$(KYFAB_VM_SSH)" "sudo bash /tmp/kyfab-vm-bootstrap/ubuntu-24.04/provision-dev-services.sh"
+	@test -n "$(KYFAB_VM_SSH)" || { echo "Set KYFAB_VM_SSH=user@vm-ip (for example: make dev-vm-provision KYFAB_VM_SSH=user@192.168.64.10)."; exit 1; }
+	tar -C deploy/vm -cf - ubuntu-24.04 | $(SSH_COMMAND) "$(KYFAB_VM_SSH)" 'rm -rf /tmp/kyfab-vm-bootstrap && mkdir -p /tmp/kyfab-vm-bootstrap && tar -C /tmp/kyfab-vm-bootstrap -xf -'
+	$(SSH_COMMAND) -t "$(KYFAB_VM_SSH)" 'if [ "$$(id -u)" -eq 0 ]; then env $(PROVISION_ENV) bash /tmp/kyfab-vm-bootstrap/ubuntu-24.04/provision-dev-services.sh; else sudo env $(PROVISION_ENV) bash /tmp/kyfab-vm-bootstrap/ubuntu-24.04/provision-dev-services.sh; fi'
 
 dev-vm-tunnel:
-	@test -n "$(KYFAB_VM_SSH)" || { echo "Set KYFAB_VM_SSH=user@vm-ip (for example: make dev-vm-tunnel KYFAB_VM_SSH=kyfab@192.168.64.10)."; exit 1; }
-	ssh -N \
-		-L 5432:127.0.0.1:5432 \
-		-L 6379:127.0.0.1:6379 \
-		-L 9000:127.0.0.1:9000 \
-		-L 9001:127.0.0.1:9001 \
+	@test -n "$(KYFAB_VM_SSH)" || { echo "Set KYFAB_VM_SSH=user@vm-ip (for example: make dev-vm-tunnel KYFAB_VM_SSH=user@192.168.64.10)."; exit 1; }
+	$(SSH_COMMAND) -N \
+		-L $(KYFAB_TUNNEL_DB_PORT):127.0.0.1:5432 \
+		-L $(KYFAB_TUNNEL_REDIS_PORT):127.0.0.1:6379 \
+		-L $(KYFAB_TUNNEL_S3_PORT):127.0.0.1:9000 \
+		-L $(KYFAB_TUNNEL_S3_CONSOLE_PORT):127.0.0.1:9001 \
 		"$(KYFAB_VM_SSH)"
 
 control-sync:
