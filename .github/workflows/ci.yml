@@ -83,20 +83,41 @@ jobs:
           enable-cache: true
       - run: uv python install
       - run: uv sync --frozen --extra dev
-      - name: Start MinIO
+      - name: Start MinIO from the pinned release binary
         run: |
-          docker run -d --name kyfab-minio \
-            -p 9000:9000 \
-            -e MINIO_ROOT_USER=kyfab \
-            -e MINIO_ROOT_PASSWORD=kyfab-local-secret \
-            minio/minio:RELEASE.2025-09-07T16-13-09Z server /data
+          case "$(uname -m)" in
+            x86_64)
+              minio_arch=amd64
+              minio_sha256=7c5bd8512c6e966455b1d198209358b2d191c77a83ab377c4073281065fb855f
+              ;;
+            aarch64)
+              minio_arch=arm64
+              minio_sha256=5c83cd2cf151717ba0243f73e1c7802ff36e272b67144bdd7f1f7d684fd6f03d
+              ;;
+            *)
+              echo "Unsupported architecture: $(uname -m)" >&2
+              exit 1
+              ;;
+          esac
+          minio_release=RELEASE.2025-09-07T16-13-09Z
+          minio_file="${RUNNER_TEMP}/minio"
+          minio_data="${RUNNER_TEMP}/minio-data"
+          mkdir -p "$minio_data"
+          curl -fsSL --retry 3 \
+            "https://github.com/minio/minio/releases/download/${minio_release}/minio.linux-${minio_arch}.${minio_release}" \
+            -o "$minio_file"
+          echo "${minio_sha256}  ${minio_file}" | sha256sum -c -
+          chmod +x "$minio_file"
+          MINIO_ROOT_USER=kyfab MINIO_ROOT_PASSWORD=kyfab-local-secret \
+            nohup "$minio_file" server "$minio_data" --address 127.0.0.1:9000 \
+            > "${RUNNER_TEMP}/minio.log" 2>&1 &
           for attempt in $(seq 1 30); do
             if curl -fsS http://127.0.0.1:9000/minio/health/live >/dev/null; then
               exit 0
             fi
             sleep 2
           done
-          docker logs kyfab-minio
+          cat "${RUNNER_TEMP}/minio.log"
           exit 1
       - name: Create MinIO test bucket
         run: |

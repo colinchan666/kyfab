@@ -178,7 +178,7 @@ OIDC discovery 文档必须声明支持 `code` 授权类型和 PKCE S256；ID to
 
 ## 验证
 
-`tests/test_oidc.py` 覆盖 PKCE/state/nonce 参数、discovery 检查，以及真实 RSA/JWKS ID token 校验。`tests/integration/test_auth_flow.py` 覆盖针对真实 PostgreSQL 的完整流程，包括首次登录自动供给、state/ticket 单次使用拒绝、refresh 轮换、logout，以及未供给身份的跨企业拒绝。这些 integration 测试在本地需显式设置 `KYFAB_RUN_INTEGRATION=1`（或运行 `make control-integration`）才会启用；CI 在带有 PostgreSQL、Redis 和 MinIO 服务的 `integration` job 中运行它们。
+`tests/test_oidc.py` 覆盖 PKCE/state/nonce 参数、discovery 检查，以及真实 RSA/JWKS ID token 校验。`tests/integration/test_auth_flow.py` 覆盖针对真实 PostgreSQL 的完整流程，包括首次登录自动供给、state/ticket 单次使用拒绝、refresh 轮换、logout，以及未供给身份的跨企业拒绝。这些 integration 测试在本地需显式设置 `KYFAB_RUN_INTEGRATION=1`（或运行 `make control-integration`）才会启用；CI 的 `integration` job 会启动 PostgreSQL、Redis 和 MinIO 后运行它们。
 
 ### M1 真实提供商验证
 

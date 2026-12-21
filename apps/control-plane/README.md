@@ -92,8 +92,8 @@ With the local stack running:
 make control-integration
 ```
 
-CI runs the same integration suite in its `integration` job with PostgreSQL,
-Redis, and MinIO service containers.
+CI runs the same integration suite in its `integration` job with PostgreSQL and
+Redis service containers plus the pinned MinIO release binary.
 
 ## Configuration
 
