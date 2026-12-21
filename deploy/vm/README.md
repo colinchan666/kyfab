@@ -8,6 +8,11 @@ Docker.**
 Docker Compose remains a supported Phase 1 deployment option, but its assets
 are A-10 scope; they are not required for the local development workflow.
 
+An optional native **Keycloak 26.8.3** provider is available for the M1 real
+OIDC login verification. It listens on the VM private IP port 8080 and is not
+part of the core dev-service tunnel; its management/health port is 9002 to avoid
+MinIO's 9000. See the [Keycloak M1 OIDC provider guide](keycloak/README.md).
+
 ## Current VM shape
 
 - Ubuntu 24.04 LTS, reachable over SSH

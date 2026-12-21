@@ -13,7 +13,7 @@ SSH_COMMAND += -i "$(KYFAB_VM_SSH_KEY)" -o IdentitiesOnly=yes
 endif
 PROVISION_ENV = $(if $(KYFAB_GITHUB_RELEASE_PREFIX),GITHUB_RELEASE_PREFIX='$(KYFAB_GITHUB_RELEASE_PREFIX)')
 
-.PHONY: dev-vm-provision dev-vm-tunnel control-sync control-migrate control-check control-integration protocol-generate protocol-check protocol-test protocol-mock
+.PHONY: dev-vm-provision dev-vm-tunnel control-sync control-migrate control-check control-integration protocol-generate protocol-check protocol-test protocol-mock keycloak-provision keycloak-seed keycloak-smoke
 
 dev-vm-provision:
 	@test -n "$(KYFAB_VM_SSH)" || { echo "Set KYFAB_VM_SSH=user@vm-ip (for example: make dev-vm-provision KYFAB_VM_SSH=user@192.168.64.10)."; exit 1; }
@@ -59,3 +59,15 @@ protocol-test:
 
 protocol-mock:
 	cd apps/control-plane && uv run python ../../packages/protocol/scripts/mock_server.py
+
+keycloak-provision:
+	@test -n "$(KYFAB_VM_SSH)" || { echo "Set KYFAB_VM_SSH=user@vm-ip (for example: make keycloak-provision KYFAB_VM_SSH=root@192.168.64.10)."; exit 1; }
+	tar -C deploy/vm -cf - keycloak | $(SSH_COMMAND) "$(KYFAB_VM_SSH)" 'rm -rf /tmp/kyfab-keycloak && mkdir -p /tmp/kyfab-keycloak && tar -C /tmp/kyfab-keycloak -xf -'
+	$(SSH_COMMAND) -t "$(KYFAB_VM_SSH)" 'if [ "$$(id -u)" -eq 0 ]; then bash /tmp/kyfab-keycloak/keycloak/install-keycloak.sh; else sudo bash /tmp/kyfab-keycloak/keycloak/install-keycloak.sh; fi'
+	$(SSH_COMMAND) -t "$(KYFAB_VM_SSH)" 'if [ "$$(id -u)" -eq 0 ]; then bash /tmp/kyfab-keycloak/keycloak/configure-m1.sh; else sudo bash /tmp/kyfab-keycloak/keycloak/configure-m1.sh; fi'
+
+keycloak-seed:
+	cd apps/control-plane && set -a && source .env.m1 && set +a && uv run python ../../deploy/vm/keycloak/seed-dev-enterprise.py
+
+keycloak-smoke:
+	cd apps/control-plane && set -a && source .env.m1 && set +a && uv run python ../../deploy/vm/keycloak/m1_smoke.py

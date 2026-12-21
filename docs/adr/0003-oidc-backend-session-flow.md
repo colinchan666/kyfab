@@ -48,3 +48,6 @@ The detailed flow and endpoint contract are in
 - The login flow requires an active enterprise and, for a first login, an
   approved email domain. Enterprise administrators need a separate A-04 flow
   to create users/invitations before auto-provisioning is enabled.
+- The M1 flow was verified end to end against a native Keycloak 26.8.3
+  development provider. See the
+  [Keycloak M1 guide](../../deploy/vm/keycloak/README.md).

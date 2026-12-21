@@ -65,7 +65,8 @@ GET  /api/v1/me
 The full flow, provisioning rules, settings, and error codes are in
 [desktop OIDC login and sessions](../../docs/architecture/authentication.md).
 OIDC is disabled until `KYFAB_OIDC_ISSUER`, `KYFAB_OIDC_CLIENT_ID`, and the
-redirect URIs are configured.
+redirect URIs are configured. For a verified local provider, see the
+[Keycloak M1 OIDC guide](../../deploy/vm/keycloak/README.md).
 
 ## Commands
 
@@ -177,3 +178,4 @@ Cross-module boundaries:
 - [Development standards](../../docs/engineering/development-standards.md)
 - [A workstream](../../docs/planning/workstreams/a-platform.md)
 - [VMware development VM](../../deploy/vm/README.md)
+- [Keycloak M1 OIDC provider](../../deploy/vm/keycloak/README.md)

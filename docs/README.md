@@ -29,6 +29,7 @@ This directory contains the Phase 1 product, architecture, and engineering basel
 - [Development standards](engineering/development-standards.md)
 - [Control-plane platform bootstrap](../apps/control-plane/README.md)
 - [VMware development VM](../deploy/vm/README.md)
+- [Keycloak M1 OIDC provider](../deploy/vm/keycloak/README.md)
 - [Protocol package and X-01 pipeline](../packages/protocol/README.md)
 
 ## Licensing

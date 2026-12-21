@@ -220,3 +220,38 @@ real RSA/JWKS ID-token validation. `tests/integration/test_auth_flow.py` covers
 the full flow against real PostgreSQL, including first-login provisioning,
 single-use state/ticket rejection, refresh rotation, logout, and
 cross-enterprise rejection of an unprovisioned identity.
+
+### M1 real-provider verification
+
+On 2026-12-21, the flow was also verified end to end against a real
+**Keycloak 26.8.3** provider running natively on the Ubuntu development VM
+(OpenJDK 21.0.13.1, PostgreSQL, systemd). The verified path was: Keycloak login
+form → Authorization Code callback → PKCE exchange → ID-token validation → JIT
+enterprise user provisioning → one-time deep-link ticket → session exchange →
+`/me` → refresh rotation → logout.
+
+See the [Keycloak M1 guide](../../deploy/vm/keycloak/README.md) for the provider
+configuration, seeded enterprise, ignored `.env.m1` setup, and the
+`deploy/vm/keycloak/m1_smoke.py` smoke test. This is a development-only
+provider, separate from production customer IdPs.
+
+### Provider compatibility checklist
+
+Keycloak 26.8.3 is the currently verified provider. A provider should be tested
+against this checklist before onboarding:
+
+- OIDC discovery at `<issuer>/.well-known/openid-configuration` (or an explicit
+  `KYFAB_OIDC_DISCOVERY_URL`);
+- Authorization Code flow with PKCE S256 advertised;
+- asymmetric ID-token signing (RS/PS/ES/EdDSA) and a reachable JWKS URI;
+- token endpoint client authentication compatible with the configured client
+  secret (current Authlib default: `client_secret_basic`);
+- `email` and `email_verified` claims in the ID token for first-login automatic
+  provisioning (otherwise the user must already be bound to the enterprise);
+- the exact registered callback URI
+  (`KYFAB_OIDC_REDIRECT_URI`).
+
+The current implementation does not call a UserInfo endpoint, so a provider
+that exposes email only through UserInfo needs an adapter or an explicitly
+provisioned user. Per-enterprise IdP configuration, SCIM, SAML, and LDAP remain
+outside A-03.

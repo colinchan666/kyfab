@@ -79,6 +79,19 @@ make protocol-mock       # stateful A-slice mock at http://127.0.0.1:4010
 See the [protocol package README](packages/protocol/README.md) for ownership,
 output layout, and the B-19/C-16 shared-contract boundary.
 
+Real OIDC provider for M1:
+
+```bash
+make keycloak-provision KYFAB_VM_SSH=root@<vm-ip> KYFAB_VM_SSH_KEY=/path/to/key.pem
+make keycloak-seed       # with apps/control-plane/.env.m1 present
+make keycloak-smoke      # while the control plane is running
+```
+
+The optional development setup runs Keycloak 26.8.3 natively on the Ubuntu VM,
+with HTTP over the VM private IP (development only). See the
+[Keycloak M1 OIDC provider guide](deploy/vm/keycloak/README.md) for the verified
+flow, seeded enterprise and local environment.
+
 ## Repository layout
 
 ```text
@@ -124,6 +137,7 @@ The project uses DSH under its MIT license. DSH code and DSH-derived files keep 
 - [OIDC backend session decision](docs/adr/0003-oidc-backend-session-flow.md)
 - [Protocol pipeline decision](docs/adr/0004-protocol-pipeline.md)
 - [VMware development VM guide](deploy/vm/README.md)
+- [Keycloak M1 OIDC provider](deploy/vm/keycloak/README.md)
 - [Licensing status](LICENSING.md)
 - [Contributing status](CONTRIBUTING.md)
 - [DeepSeek Harness upstream](https://github.com/deepseek-ai/deepseek-harness)
