@@ -88,6 +88,70 @@ class User(Base):
     )
 
 
+class Team(Base):
+    """Enterprise-scoped team; teams are not nested and are not tenants."""
+
+    __tablename__ = "teams"
+    __table_args__ = (
+        UniqueConstraint("enterprise_id", "slug", name="uq_iam_teams_enterprise_slug"),
+        {"schema": "iam"},
+    )
+
+    id: Mapped[str] = mapped_column(Uuid(as_uuid=False), primary_key=True, default=new_id)
+    enterprise_id: Mapped[str] = mapped_column(
+        Uuid(as_uuid=False),
+        ForeignKey("iam.enterprises.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    slug: Mapped[str] = mapped_column(String(80), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="active")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=_utcnow,
+        server_default=func.now(),
+    )
+
+
+class TeamMembership(Base):
+    """A user's role in one team."""
+
+    __tablename__ = "team_memberships"
+    __table_args__ = (
+        UniqueConstraint("team_id", "user_id", name="uq_iam_team_memberships_team_user"),
+        {"schema": "iam"},
+    )
+
+    id: Mapped[str] = mapped_column(Uuid(as_uuid=False), primary_key=True, default=new_id)
+    enterprise_id: Mapped[str] = mapped_column(
+        Uuid(as_uuid=False),
+        ForeignKey("iam.enterprises.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    team_id: Mapped[str] = mapped_column(
+        Uuid(as_uuid=False),
+        ForeignKey("iam.teams.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    user_id: Mapped[str] = mapped_column(
+        Uuid(as_uuid=False),
+        ForeignKey("iam.users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    role: Mapped[str] = mapped_column(String(20), nullable=False, default="member")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=_utcnow,
+        server_default=func.now(),
+    )
+
+
 class AuthTransaction(Base):
     """Short-lived, single-use OIDC authorization-code transaction."""
 

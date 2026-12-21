@@ -1,0 +1,395 @@
+import asyncio
+import json
+import os
+import uuid
+from pathlib import Path
+from typing import Any
+
+import jsonschema
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import delete
+
+from kyfab.api.app import create_app
+from kyfab.api.dependencies import get_current_principal
+from kyfab.core.config import Settings
+from kyfab.core.database import create_database
+from kyfab.core.ids import new_id
+from kyfab.modules.iam.models import Enterprise, User
+from kyfab.modules.iam.service import AuthPrincipal
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.skipif(
+        os.getenv("KYFAB_RUN_INTEGRATION") != "1",
+        reason="requires local PostgreSQL, Redis, and object storage",
+    ),
+]
+
+REPO_ROOT = Path(__file__).resolve().parents[4]
+SCHEMAS = REPO_ROOT / "packages" / "protocol" / "generated" / "json-schema"
+
+
+def _assert_schema(name: str, value: Any) -> None:
+    schema = json.loads((SCHEMAS / f"{name}.schema.json").read_text(encoding="utf-8"))
+    jsonschema.validate(value, schema)
+
+
+def _seed(settings: Settings) -> dict[str, Any]:
+    async def run() -> dict[str, Any]:
+        database = create_database(settings)
+        suffix = uuid.uuid4().hex[:10]
+        try:
+            async with database.session_factory() as session:
+                enterprise = Enterprise(
+                    id=new_id(),
+                    name=f"Acme {suffix}",
+                    slug=f"acme-{suffix}",
+                    status="active",
+                    settings={"sso": {"allowed_email_domains": [f"{suffix}.example"]}},
+                )
+                other_enterprise = Enterprise(
+                    id=new_id(),
+                    name=f"Other {suffix}",
+                    slug=f"other-{suffix}",
+                    status="active",
+                    settings={},
+                )
+                session.add_all([enterprise, other_enterprise])
+                await session.flush()
+
+                def user(role: str, name: str, org: Enterprise) -> User:
+                    return User(
+                        id=new_id(),
+                        enterprise_id=org.id,
+                        oidc_issuer="https://idp.example.test",
+                        oidc_subject=f"{name}-{suffix}",
+                        email=f"{name}-{suffix}@acme.example",
+                        display_name=name.title(),
+                        enterprise_role=role,
+                        status="active",
+                    )
+
+                owner = user("owner", "owner", enterprise)
+                member = user("member", "member", enterprise)
+                outsider = user("member", "outsider", other_enterprise)
+                session.add_all([owner, member, outsider])
+                await session.commit()
+                return {
+                    "suffix": suffix,
+                    "enterprise_id": enterprise.id,
+                    "other_enterprise_id": other_enterprise.id,
+                    "enterprise_slug": enterprise.slug,
+                    "other_enterprise_slug": other_enterprise.slug,
+                    "owner_id": owner.id,
+                    "member_id": member.id,
+                    "outsider_id": outsider.id,
+                    "owner_email": owner.email,
+                    "member_email": member.email,
+                    "outsider_email": outsider.email,
+                }
+        finally:
+            await database.dispose()
+
+    return asyncio.run(run())
+
+
+def _cleanup(settings: Settings, data: dict[str, Any]) -> None:
+    async def run() -> None:
+        database = create_database(settings)
+        try:
+            async with database.session_factory() as session:
+                await session.execute(
+                    delete(Enterprise).where(
+                        Enterprise.slug.in_(
+                            [data["enterprise_slug"], data["other_enterprise_slug"]]
+                        )
+                    )
+                )
+                await session.commit()
+        finally:
+            await database.dispose()
+
+    asyncio.run(run())
+
+
+def _principal(
+    data: dict[str, Any],
+    *,
+    user_id: str,
+    email: str,
+    role: str,
+    enterprise_id: str | None = None,
+    enterprise_slug: str | None = None,
+) -> AuthPrincipal:
+    return AuthPrincipal(
+        session_id=f"test-session-{user_id}",
+        user_id=user_id,
+        enterprise_id=enterprise_id or data["enterprise_id"],
+        enterprise_role=role,
+        email=email,
+        display_name=email.split("@", 1)[0].title(),
+        enterprise_name="Test Enterprise",
+        enterprise_slug=enterprise_slug or data["enterprise_slug"],
+    )
+
+
+def test_iam_enterprise_team_membership_and_audit() -> None:
+    settings = Settings(environment="test", _env_file=None)
+    data = _seed(settings)
+    app = create_app(settings)
+    holder: dict[str, AuthPrincipal] = {}
+    principals = {
+        "owner": _principal(
+            data, user_id=data["owner_id"], email=data["owner_email"], role="owner"
+        ),
+        "member": _principal(
+            data, user_id=data["member_id"], email=data["member_email"], role="member"
+        ),
+        "outsider": _principal(
+            data,
+            user_id=data["outsider_id"],
+            email=data["outsider_email"],
+            role="member",
+            enterprise_id=data["other_enterprise_id"],
+            enterprise_slug=data["other_enterprise_slug"],
+        ),
+    }
+    holder["principal"] = principals["owner"]
+    app.dependency_overrides[get_current_principal] = lambda: holder["principal"]
+
+    def act(role: str) -> None:
+        holder["principal"] = principals[role]
+
+    enterprise_id = data["enterprise_id"]
+    suffix = data["suffix"]
+    try:
+        with TestClient(app) as client:
+            act("owner")
+            response = client.get(f"/api/v1/enterprises/{enterprise_id}")
+            assert response.status_code == 200, response.text
+            _assert_schema("Enterprise", response.json())
+
+            act("member")
+            denied = client.patch(
+                f"/api/v1/enterprises/{enterprise_id}",
+                headers={"Idempotency-Key": f"enterprise-denied-{suffix}"},
+                json={"name": "Should not change"},
+            )
+            assert denied.status_code == 403
+            assert denied.json()["error"]["code"] == "forbidden"
+
+            act("outsider")
+            hidden = client.get(f"/api/v1/enterprises/{enterprise_id}")
+            assert hidden.status_code == 404
+            assert hidden.json()["error"]["code"] == "not_found"
+
+            act("owner")
+            enterprise_headers = {"Idempotency-Key": f"enterprise-update-{suffix}"}
+            updated = client.patch(
+                f"/api/v1/enterprises/{enterprise_id}",
+                headers=enterprise_headers,
+                json={"name": "Renamed Enterprise"},
+            )
+            assert updated.status_code == 200, updated.text
+            assert updated.json()["name"] == "Renamed Enterprise"
+            _assert_schema("Enterprise", updated.json())
+            replayed = client.patch(
+                f"/api/v1/enterprises/{enterprise_id}",
+                headers=enterprise_headers,
+                json={"name": "Renamed Enterprise"},
+            )
+            assert replayed.status_code == 200
+            assert replayed.json() == updated.json()
+            conflict = client.patch(
+                f"/api/v1/enterprises/{enterprise_id}",
+                headers=enterprise_headers,
+                json={"name": "Different Name"},
+            )
+            assert conflict.status_code == 409
+            assert conflict.json()["error"]["code"] == "idempotency_conflict"
+
+            team_slug = f"platform-{suffix}"
+            team_headers = {"Idempotency-Key": f"team-create-{suffix}"}
+            team_payload = {"name": "Platform", "slug": team_slug}
+            created = client.post(
+                f"/api/v1/enterprises/{enterprise_id}/teams",
+                headers=team_headers,
+                json=team_payload,
+            )
+            assert created.status_code == 201, created.text
+            _assert_schema("Team", created.json())
+            team_id = created.json()["id"]
+            replayed = client.post(
+                f"/api/v1/enterprises/{enterprise_id}/teams",
+                headers=team_headers,
+                json=team_payload,
+            )
+            assert replayed.status_code == 201
+            assert replayed.json() == created.json()
+
+            duplicate = client.post(
+                f"/api/v1/enterprises/{enterprise_id}/teams",
+                headers={"Idempotency-Key": f"team-create-duplicate-{suffix}"},
+                json=team_payload,
+            )
+            assert duplicate.status_code == 409
+            assert duplicate.json()["error"]["code"] == "conflict"
+
+            members = client.get(f"/api/v1/teams/{team_id}/members")
+            assert members.status_code == 200, members.text
+            _assert_schema("TeamMemberListResponse", members.json())
+            assert [member["user_id"] for member in members.json()["items"]] == [data["owner_id"]]
+            assert members.json()["items"][0]["role"] == "owner"
+
+            act("member")
+            denied = client.get(f"/api/v1/teams/{team_id}/members")
+            assert denied.status_code == 403
+            denied_add = client.post(
+                f"/api/v1/teams/{team_id}/members",
+                headers={"Idempotency-Key": f"team-add-denied-{suffix}"},
+                json={"user_id": data["member_id"], "role": "member"},
+            )
+            assert denied_add.status_code == 403
+
+            act("outsider")
+            hidden = client.get(f"/api/v1/teams/{team_id}/members")
+            assert hidden.status_code == 404
+
+            act("owner")
+            add_headers = {"Idempotency-Key": f"team-add-{suffix}"}
+            add_payload = {"user_id": data["member_id"], "role": "admin"}
+            added = client.post(
+                f"/api/v1/teams/{team_id}/members",
+                headers=add_headers,
+                json=add_payload,
+            )
+            assert added.status_code == 201, added.text
+            _assert_schema("TeamMember", added.json())
+            assert added.json()["role"] == "admin"
+            replayed_add = client.post(
+                f"/api/v1/teams/{team_id}/members",
+                headers=add_headers,
+                json=add_payload,
+            )
+            assert replayed_add.status_code == 201
+            assert replayed_add.json() == added.json()
+
+            duplicate_add = client.post(
+                f"/api/v1/teams/{team_id}/members",
+                headers={"Idempotency-Key": f"team-add-duplicate-{suffix}"},
+                json=add_payload,
+            )
+            assert duplicate_add.status_code == 409
+            foreign_user = client.post(
+                f"/api/v1/teams/{team_id}/members",
+                headers={"Idempotency-Key": f"team-add-foreign-{suffix}"},
+                json={"user_id": data["outsider_id"], "role": "member"},
+            )
+            assert foreign_user.status_code == 404
+
+            act("member")
+            as_team_member = client.get(f"/api/v1/teams/{team_id}/members")
+            assert as_team_member.status_code == 200
+            assert {item["user_id"] for item in as_team_member.json()["items"]} == {
+                data["owner_id"],
+                data["member_id"],
+            }
+
+            act("owner")
+            changed = client.patch(
+                f"/api/v1/teams/{team_id}/members/{data['member_id']}",
+                headers={"Idempotency-Key": f"team-role-{suffix}"},
+                json={"role": "member"},
+            )
+            assert changed.status_code == 200, changed.text
+            assert changed.json()["role"] == "member"
+
+            act("member")
+            denied_change = client.patch(
+                f"/api/v1/teams/{team_id}/members/{data['owner_id']}",
+                headers={"Idempotency-Key": f"team-role-denied-{suffix}"},
+                json={"role": "member"},
+            )
+            assert denied_change.status_code == 403
+
+            act("owner")
+            limited = client.get(f"/api/v1/teams/{team_id}/members", params={"limit": 1})
+            assert limited.status_code == 200
+            assert len(limited.json()["items"]) == 1
+            assert limited.json()["next_cursor"] is not None
+            next_page = client.get(
+                f"/api/v1/teams/{team_id}/members",
+                params={"limit": 1, "cursor": limited.json()["next_cursor"]},
+            )
+            assert next_page.status_code == 200
+            assert len(next_page.json()["items"]) == 1
+            assert next_page.json()["next_cursor"] is None
+            assert (
+                client.get(
+                    f"/api/v1/teams/{team_id}/members", params={"cursor": "not-a-number"}
+                ).status_code
+                == 400
+            )
+
+            remove_headers = {"Idempotency-Key": f"team-remove-{suffix}"}
+            removed = client.delete(
+                f"/api/v1/teams/{team_id}/members/{data['member_id']}",
+                headers=remove_headers,
+            )
+            assert removed.status_code == 204
+            replayed_remove = client.delete(
+                f"/api/v1/teams/{team_id}/members/{data['member_id']}",
+                headers=remove_headers,
+            )
+            assert replayed_remove.status_code == 204
+            removed_again = client.delete(
+                f"/api/v1/teams/{team_id}/members/{data['member_id']}",
+                headers={"Idempotency-Key": f"team-remove-again-{suffix}"},
+            )
+            assert removed_again.status_code == 404
+
+            act("member")
+            assert client.get(f"/api/v1/teams/{team_id}/members").status_code == 403
+
+            act("owner")
+            second_team = client.post(
+                f"/api/v1/enterprises/{enterprise_id}/teams",
+                headers={"Idempotency-Key": f"team-create-two-{suffix}"},
+                json={"name": "Second Team", "slug": f"second-{suffix}"},
+            )
+            assert second_team.status_code == 201
+            page = client.get(f"/api/v1/enterprises/{enterprise_id}/teams", params={"limit": 1})
+            assert page.status_code == 200
+            assert len(page.json()["items"]) == 1
+            assert page.json()["next_cursor"] is not None
+            second_page = client.get(
+                f"/api/v1/enterprises/{enterprise_id}/teams",
+                params={"limit": 1, "cursor": page.json()["next_cursor"]},
+            )
+            assert second_page.status_code == 200
+            assert len(second_page.json()["items"]) == 1
+            assert second_page.json()["next_cursor"] is None
+
+            audit = client.get(f"/api/v1/enterprises/{enterprise_id}/audit-events")
+            assert audit.status_code == 200, audit.text
+            _assert_schema("AuditEventListResponse", audit.json())
+            actions = {event["action"] for event in audit.json()["items"]}
+            assert {
+                "enterprise.updated",
+                "team.created",
+                "team.member_added",
+                "team.member_role_changed",
+                "team.member_removed",
+            } <= actions
+
+            act("member")
+            assert (
+                client.get(f"/api/v1/enterprises/{enterprise_id}/audit-events").status_code == 403
+            )
+            act("outsider")
+            assert (
+                client.get(f"/api/v1/enterprises/{enterprise_id}/audit-events").status_code == 404
+            )
+    finally:
+        _cleanup(settings, data)

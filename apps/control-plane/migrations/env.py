@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 from kyfab.core.config import get_settings
 from kyfab.core.database import Base
 from kyfab.modules.iam import models as iam_models  # noqa: F401
+from kyfab.modules.platform import models as platform_models  # noqa: F401
 
 config = context.config
 

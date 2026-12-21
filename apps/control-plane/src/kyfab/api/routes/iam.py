@@ -1,0 +1,680 @@
+"""A-04 enterprise, team, membership, and audit governance APIs."""
+
+from datetime import UTC, datetime
+from typing import Annotated, Any, Literal, cast
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Header, Query, Response, status
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from kyfab.api.dependencies import get_current_principal, get_db_session
+from kyfab.api.errors import AppError
+from kyfab.api.routes.me import UserProfile
+from kyfab.core.ids import new_id
+from kyfab.modules.iam.models import Enterprise, Team, TeamMembership, User
+from kyfab.modules.iam.service import AuthPrincipal
+from kyfab.modules.platform.audit import append_audit_event
+from kyfab.modules.platform.idempotency import (
+    IdempotencyClaim,
+    claim_idempotency,
+    request_fingerprint,
+    store_idempotency_result,
+)
+from kyfab.modules.platform.models import AuditEvent
+
+router = APIRouter(tags=["iam"])
+
+TeamRole = Literal["owner", "admin", "member"]
+IdempotencyHeader = Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=255)]
+EnterpriseManagerRole = frozenset({"owner", "admin"})
+TeamManagerRole = frozenset({"owner", "admin"})
+
+
+class EnterpriseResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    name: str
+    slug: str
+    status: str
+    settings: dict[str, Any]
+    created_at: datetime
+    updated_at: datetime
+
+
+class EnterpriseUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    settings: dict[str, Any] | None = None
+
+
+class TeamCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=200)
+    slug: str = Field(min_length=1, max_length=80, pattern=r"^[a-z0-9][a-z0-9-]*$")
+
+
+class TeamResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    enterprise_id: str
+    name: str
+    slug: str
+    status: str
+    created_at: datetime
+
+
+class TeamListResponse(BaseModel):
+    items: list[TeamResponse]
+    next_cursor: str | None
+
+
+class TeamMemberCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    user_id: UUID
+    role: TeamRole = "member"
+
+
+class TeamMemberUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    role: TeamRole
+
+
+class TeamMemberResponse(BaseModel):
+    id: str
+    enterprise_id: str
+    team_id: str
+    user_id: str
+    role: TeamRole
+    created_at: datetime
+    user: UserProfile
+
+
+class TeamMemberListResponse(BaseModel):
+    items: list[TeamMemberResponse]
+    next_cursor: str | None
+
+
+class AuditEventResponse(BaseModel):
+    id: str
+    enterprise_id: str
+    team_id: str | None
+    project_id: str | None
+    actor_type: str
+    actor_id: str
+    action: str
+    resource_type: str
+    resource_id: str
+    result: str
+    metadata: dict[str, Any]
+    occurred_at: datetime
+
+
+class AuditEventListResponse(BaseModel):
+    items: list[AuditEventResponse]
+    next_cursor: str | None
+
+
+def _not_found() -> AppError:
+    return AppError("not_found", "Resource not found", status_code=404)
+
+
+def _forbidden() -> AppError:
+    return AppError("forbidden", "Insufficient permissions", status_code=403)
+
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+def _cursor_offset(cursor: str | None) -> int:
+    if cursor is None:
+        return 0
+    try:
+        offset = int(cursor)
+    except ValueError as exc:
+        raise AppError("validation_failed", "Invalid cursor", status_code=400) from exc
+    if offset < 0:
+        raise AppError("validation_failed", "Invalid cursor", status_code=400)
+    return offset
+
+
+def _next_cursor(offset: int, limit: int, row_count: int) -> str | None:
+    return str(offset + limit) if row_count > limit else None
+
+
+async def _get_enterprise(
+    session: AsyncSession,
+    principal: AuthPrincipal,
+    enterprise_id: UUID,
+) -> Enterprise:
+    enterprise_id_str = str(enterprise_id)
+    if enterprise_id_str != principal.enterprise_id:
+        raise _not_found()
+    enterprise = await session.get(Enterprise, enterprise_id_str)
+    if enterprise is None:
+        raise _not_found()
+    return enterprise
+
+
+def _require_enterprise_manager(principal: AuthPrincipal) -> None:
+    if principal.enterprise_role not in EnterpriseManagerRole:
+        raise _forbidden()
+
+
+async def _get_team(
+    session: AsyncSession,
+    principal: AuthPrincipal,
+    team_id: UUID,
+) -> Team:
+    team = await session.scalar(
+        select(Team).where(Team.id == str(team_id), Team.enterprise_id == principal.enterprise_id)
+    )
+    if team is None:
+        raise _not_found()
+    return team
+
+
+async def _get_membership(
+    session: AsyncSession,
+    team_id: str,
+    user_id: str,
+) -> TeamMembership | None:
+    return await session.scalar(
+        select(TeamMembership).where(
+            TeamMembership.team_id == team_id,
+            TeamMembership.user_id == user_id,
+        )
+    )
+
+
+async def _require_team_member(
+    session: AsyncSession,
+    principal: AuthPrincipal,
+    team: Team,
+) -> TeamMembership:
+    membership = await _get_membership(session, team.id, principal.user_id)
+    if membership is None:
+        raise _forbidden()
+    return membership
+
+
+async def _require_team_manager(
+    session: AsyncSession,
+    principal: AuthPrincipal,
+    team: Team,
+) -> TeamMembership:
+    membership = await _require_team_member(session, principal, team)
+    if membership.role not in TeamManagerRole:
+        raise _forbidden()
+    return membership
+
+
+def _user_profile(user: User) -> UserProfile:
+    return UserProfile(
+        id=user.id,
+        enterprise_id=user.enterprise_id,
+        email=user.email,
+        display_name=user.display_name,
+        enterprise_role=user.enterprise_role,
+    )
+
+
+def _team_member_response(
+    membership: TeamMembership,
+    user: User,
+) -> TeamMemberResponse:
+    return TeamMemberResponse(
+        id=membership.id,
+        enterprise_id=membership.enterprise_id,
+        team_id=membership.team_id,
+        user_id=membership.user_id,
+        role=cast(TeamRole, membership.role),
+        created_at=membership.created_at,
+        user=_user_profile(user),
+    )
+
+
+def _audit_event_response(event: AuditEvent) -> AuditEventResponse:
+    return AuditEventResponse(
+        id=event.id,
+        enterprise_id=event.enterprise_id,
+        team_id=event.team_id,
+        project_id=event.project_id,
+        actor_type=event.actor_type,
+        actor_id=event.actor_id,
+        action=event.action,
+        resource_type=event.resource_type,
+        resource_id=event.resource_id,
+        result=event.result,
+        metadata=event.metadata_,
+        occurred_at=event.occurred_at,
+    )
+
+
+def _replay_idempotent(claim: IdempotencyClaim) -> Response:
+    if claim.record.response_status is None:
+        raise AppError(
+            "idempotency_conflict",
+            "Idempotency request is still in progress",
+            status_code=409,
+        )
+    if claim.record.response_status == status.HTTP_204_NO_CONTENT:
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+    if claim.record.response_body is None:
+        raise AppError(
+            "idempotency_conflict",
+            "Idempotency response is unavailable",
+            status_code=409,
+        )
+    return JSONResponse(
+        status_code=claim.record.response_status,
+        content=claim.record.response_body,
+    )
+
+
+@router.get("/enterprises/{enterprise_id}", response_model=EnterpriseResponse)
+async def get_enterprise(
+    enterprise_id: UUID,
+    principal: Annotated[AuthPrincipal, Depends(get_current_principal)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> EnterpriseResponse:
+    """Read an enterprise to any active member of that enterprise."""
+
+    enterprise = await _get_enterprise(session, principal, enterprise_id)
+    return EnterpriseResponse.model_validate(enterprise)
+
+
+@router.patch("/enterprises/{enterprise_id}", response_model=EnterpriseResponse)
+async def update_enterprise(
+    enterprise_id: UUID,
+    payload: EnterpriseUpdateRequest,
+    idempotency_key: IdempotencyHeader,
+    principal: Annotated[AuthPrincipal, Depends(get_current_principal)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> Response:
+    """Update the enterprise name or settings (owner/admin only)."""
+
+    enterprise = await _get_enterprise(session, principal, enterprise_id)
+    _require_enterprise_manager(principal)
+    claim = await claim_idempotency(
+        session,
+        enterprise_id=principal.enterprise_id,
+        actor_id=principal.user_id,
+        scope=f"enterprise.patch:{enterprise.id}",
+        key=idempotency_key,
+        request_hash=request_fingerprint(payload),
+    )
+    if not claim.is_new:
+        return _replay_idempotent(claim)
+
+    changed: list[str] = []
+    if payload.name is not None:
+        enterprise.name = payload.name
+        changed.append("name")
+    if payload.settings is not None:
+        enterprise.settings = payload.settings
+        changed.append("settings")
+    enterprise.updated_at = _utcnow()
+    append_audit_event(
+        session,
+        enterprise_id=principal.enterprise_id,
+        actor_id=principal.user_id,
+        action="enterprise.updated",
+        resource_type="enterprise",
+        resource_id=enterprise.id,
+        metadata={"fields": changed},
+    )
+    await session.flush()
+    body = EnterpriseResponse.model_validate(enterprise).model_dump(mode="json")
+    await store_idempotency_result(session, claim, status_code=200, body=body)
+    await session.commit()
+    return JSONResponse(status_code=200, content=body)
+
+
+@router.get(
+    "/enterprises/{enterprise_id}/teams",
+    response_model=TeamListResponse,
+)
+async def list_teams(
+    enterprise_id: UUID,
+    principal: Annotated[AuthPrincipal, Depends(get_current_principal)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    limit: int = Query(default=50, ge=1, le=200),
+    cursor: str | None = None,
+) -> TeamListResponse:
+    """List teams in the caller's enterprise with offset cursor pagination."""
+
+    enterprise = await _get_enterprise(session, principal, enterprise_id)
+    offset = _cursor_offset(cursor)
+    rows = list(
+        await session.scalars(
+            select(Team)
+            .where(Team.enterprise_id == enterprise.id)
+            .order_by(Team.created_at, Team.id)
+            .limit(limit + 1)
+            .offset(offset)
+        )
+    )
+    items = [TeamResponse.model_validate(team) for team in rows[:limit]]
+    return TeamListResponse(
+        items=items,
+        next_cursor=_next_cursor(offset, limit, len(rows)),
+    )
+
+
+@router.post(
+    "/enterprises/{enterprise_id}/teams",
+    status_code=status.HTTP_201_CREATED,
+    response_model=TeamResponse,
+)
+async def create_team(
+    enterprise_id: UUID,
+    payload: TeamCreateRequest,
+    idempotency_key: IdempotencyHeader,
+    principal: Annotated[AuthPrincipal, Depends(get_current_principal)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> Response:
+    """Create a team and make its creator the first team owner."""
+
+    enterprise = await _get_enterprise(session, principal, enterprise_id)
+    _require_enterprise_manager(principal)
+    claim = await claim_idempotency(
+        session,
+        enterprise_id=principal.enterprise_id,
+        actor_id=principal.user_id,
+        scope=f"enterprise.teams.create:{enterprise.id}",
+        key=idempotency_key,
+        request_hash=request_fingerprint(payload),
+    )
+    if not claim.is_new:
+        return _replay_idempotent(claim)
+
+    existing = await session.scalar(
+        select(Team).where(
+            Team.enterprise_id == enterprise.id,
+            Team.slug == payload.slug,
+        )
+    )
+    if existing is not None:
+        raise AppError("conflict", "Team slug already exists", status_code=409)
+
+    team = Team(
+        id=new_id(),
+        enterprise_id=enterprise.id,
+        name=payload.name,
+        slug=payload.slug,
+        status="active",
+    )
+    session.add(team)
+    try:
+        await session.flush()
+    except IntegrityError as exc:
+        raise AppError("conflict", "Team slug already exists", status_code=409) from exc
+    session.add(
+        TeamMembership(
+            id=new_id(),
+            enterprise_id=enterprise.id,
+            team_id=team.id,
+            user_id=principal.user_id,
+            role="owner",
+        )
+    )
+    await session.flush()
+    append_audit_event(
+        session,
+        enterprise_id=enterprise.id,
+        team_id=team.id,
+        actor_id=principal.user_id,
+        action="team.created",
+        resource_type="team",
+        resource_id=team.id,
+        metadata={"slug": team.slug},
+    )
+    body = TeamResponse.model_validate(team).model_dump(mode="json")
+    await store_idempotency_result(session, claim, status_code=201, body=body)
+    await session.commit()
+    return JSONResponse(status_code=201, content=body)
+
+
+@router.get(
+    "/teams/{team_id}/members",
+    response_model=TeamMemberListResponse,
+)
+async def list_team_members(
+    team_id: UUID,
+    principal: Annotated[AuthPrincipal, Depends(get_current_principal)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    limit: int = Query(default=50, ge=1, le=200),
+    cursor: str | None = None,
+) -> TeamMemberListResponse:
+    """List team memberships for members of the team."""
+
+    team = await _get_team(session, principal, team_id)
+    await _require_team_member(session, principal, team)
+    offset = _cursor_offset(cursor)
+    rows = list(
+        await session.execute(
+            select(TeamMembership, User)
+            .join(User, User.id == TeamMembership.user_id)
+            .where(TeamMembership.team_id == team.id)
+            .order_by(TeamMembership.created_at, TeamMembership.id)
+            .limit(limit + 1)
+            .offset(offset)
+        )
+    )
+    items = [_team_member_response(membership, user) for membership, user in rows[:limit]]
+    return TeamMemberListResponse(
+        items=items,
+        next_cursor=_next_cursor(offset, limit, len(rows)),
+    )
+
+
+@router.post(
+    "/teams/{team_id}/members",
+    status_code=status.HTTP_201_CREATED,
+    response_model=TeamMemberResponse,
+)
+async def add_team_member(
+    team_id: UUID,
+    payload: TeamMemberCreateRequest,
+    idempotency_key: IdempotencyHeader,
+    principal: Annotated[AuthPrincipal, Depends(get_current_principal)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> Response:
+    """Add an active user from the same enterprise to a team."""
+
+    team = await _get_team(session, principal, team_id)
+    await _require_team_manager(session, principal, team)
+    claim = await claim_idempotency(
+        session,
+        enterprise_id=principal.enterprise_id,
+        actor_id=principal.user_id,
+        scope=f"team.members.create:{team.id}",
+        key=idempotency_key,
+        request_hash=request_fingerprint(payload),
+    )
+    if not claim.is_new:
+        return _replay_idempotent(claim)
+
+    user = await session.scalar(
+        select(User).where(
+            User.id == str(payload.user_id),
+            User.enterprise_id == principal.enterprise_id,
+            User.status == "active",
+        )
+    )
+    if user is None:
+        raise _not_found()
+    existing = await _get_membership(session, team.id, user.id)
+    if existing is not None:
+        raise AppError("conflict", "User is already a team member", status_code=409)
+
+    membership = TeamMembership(
+        id=new_id(),
+        enterprise_id=team.enterprise_id,
+        team_id=team.id,
+        user_id=user.id,
+        role=payload.role,
+    )
+    session.add(membership)
+    try:
+        await session.flush()
+    except IntegrityError as exc:
+        raise AppError("conflict", "User is already a team member", status_code=409) from exc
+    append_audit_event(
+        session,
+        enterprise_id=principal.enterprise_id,
+        team_id=team.id,
+        actor_id=principal.user_id,
+        action="team.member_added",
+        resource_type="team_membership",
+        resource_id=membership.id,
+        metadata={"user_id": user.id, "role": membership.role},
+    )
+    body = _team_member_response(membership, user).model_dump(mode="json")
+    await store_idempotency_result(session, claim, status_code=201, body=body)
+    await session.commit()
+    return JSONResponse(status_code=201, content=body)
+
+
+@router.patch(
+    "/teams/{team_id}/members/{user_id}",
+    response_model=TeamMemberResponse,
+)
+async def update_team_member(
+    team_id: UUID,
+    user_id: UUID,
+    payload: TeamMemberUpdateRequest,
+    idempotency_key: IdempotencyHeader,
+    principal: Annotated[AuthPrincipal, Depends(get_current_principal)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> Response:
+    """Change a team member's role (team owner/admin only)."""
+
+    team = await _get_team(session, principal, team_id)
+    await _require_team_manager(session, principal, team)
+    claim = await claim_idempotency(
+        session,
+        enterprise_id=principal.enterprise_id,
+        actor_id=principal.user_id,
+        scope=f"team.members.update:{team.id}:{user_id}",
+        key=idempotency_key,
+        request_hash=request_fingerprint(payload),
+    )
+    if not claim.is_new:
+        return _replay_idempotent(claim)
+
+    membership = await _get_membership(session, team.id, str(user_id))
+    if membership is None:
+        raise _not_found()
+    user = await session.get(User, membership.user_id)
+    if user is None:
+        raise _not_found()
+    previous_role = membership.role
+    membership.role = payload.role
+    await session.flush()
+    append_audit_event(
+        session,
+        enterprise_id=principal.enterprise_id,
+        team_id=team.id,
+        actor_id=principal.user_id,
+        action="team.member_role_changed",
+        resource_type="team_membership",
+        resource_id=membership.id,
+        metadata={
+            "user_id": membership.user_id,
+            "from": previous_role,
+            "to": membership.role,
+        },
+    )
+    body = _team_member_response(membership, user).model_dump(mode="json")
+    await store_idempotency_result(session, claim, status_code=200, body=body)
+    await session.commit()
+    return JSONResponse(status_code=200, content=body)
+
+
+@router.delete(
+    "/teams/{team_id}/members/{user_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def remove_team_member(
+    team_id: UUID,
+    user_id: UUID,
+    idempotency_key: IdempotencyHeader,
+    principal: Annotated[AuthPrincipal, Depends(get_current_principal)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> Response:
+    """Remove one user from a team (team owner/admin only)."""
+
+    team = await _get_team(session, principal, team_id)
+    await _require_team_manager(session, principal, team)
+    claim = await claim_idempotency(
+        session,
+        enterprise_id=principal.enterprise_id,
+        actor_id=principal.user_id,
+        scope=f"team.members.delete:{team.id}:{user_id}",
+        key=idempotency_key,
+        request_hash=request_fingerprint(None),
+    )
+    if not claim.is_new:
+        return _replay_idempotent(claim)
+
+    membership = await _get_membership(session, team.id, str(user_id))
+    if membership is None:
+        raise _not_found()
+    await session.delete(membership)
+    append_audit_event(
+        session,
+        enterprise_id=principal.enterprise_id,
+        team_id=team.id,
+        actor_id=principal.user_id,
+        action="team.member_removed",
+        resource_type="team_membership",
+        resource_id=membership.id,
+        metadata={"user_id": membership.user_id},
+    )
+    await store_idempotency_result(session, claim, status_code=204, body=None)
+    await session.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get(
+    "/enterprises/{enterprise_id}/audit-events",
+    response_model=AuditEventListResponse,
+)
+async def list_audit_events(
+    enterprise_id: UUID,
+    principal: Annotated[AuthPrincipal, Depends(get_current_principal)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    limit: int = Query(default=50, ge=1, le=200),
+    cursor: str | None = None,
+) -> AuditEventListResponse:
+    """List enterprise audit events for enterprise owners/admins."""
+
+    enterprise = await _get_enterprise(session, principal, enterprise_id)
+    _require_enterprise_manager(principal)
+    offset = _cursor_offset(cursor)
+    rows = list(
+        await session.scalars(
+            select(AuditEvent)
+            .where(AuditEvent.enterprise_id == enterprise.id)
+            .order_by(AuditEvent.occurred_at, AuditEvent.id)
+            .limit(limit + 1)
+            .offset(offset)
+        )
+    )
+    items = [_audit_event_response(event) for event in rows[:limit]]
+    return AuditEventListResponse(
+        items=items,
+        next_cursor=_next_cursor(offset, limit, len(rows)),
+    )

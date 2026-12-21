@@ -142,6 +142,7 @@ The project uses DSH under its MIT license. DSH code and DSH-derived files keep 
 - [A-06 service credentials](docs/architecture/service-credentials.md)
 - [A-07 quota policies](docs/architecture/quota-policies.md)
 - [A-09 notifications and inbox](docs/architecture/notifications.md)
+- [IAM governance design (A-04)](docs/architecture/iam-management.md)
 - [OIDC backend session decision](docs/adr/0003-oidc-backend-session-flow.md)
 - [Protocol pipeline decision](docs/adr/0004-protocol-pipeline.md)
 - [VMware development VM guide](deploy/vm/README.md)

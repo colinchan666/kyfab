@@ -1,8 +1,10 @@
 """FastAPI dependencies backed by the application lifespan."""
 
+from collections.abc import AsyncIterator
 from typing import Annotated, cast
 
 from fastapi import Depends, Header, Request
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from kyfab.api.errors import AppError
 from kyfab.core.config import Settings
@@ -28,6 +30,14 @@ def get_oidc_client(request: Request) -> OIDCClient:
     """Return the app's configured OIDC client (network calls are lazy)."""
 
     return cast(OIDCClient, request.app.state.oidc_client)
+
+
+async def get_db_session(request: Request) -> AsyncIterator[AsyncSession]:
+    """Yield one request-scoped database session for domain routes."""
+
+    infrastructure = cast(Infrastructure, request.app.state.infrastructure)
+    async with infrastructure.database.session_factory() as session:
+        yield session
 
 
 def get_auth_service(request: Request) -> AuthService:
