@@ -15,6 +15,7 @@ from kyfab.api.dependencies import get_current_principal, get_db_session
 from kyfab.api.errors import AppError
 from kyfab.api.routes.me import UserProfile
 from kyfab.core.ids import new_id
+from kyfab.modules.iam.authorization import AuthorizationService
 from kyfab.modules.iam.models import Enterprise, Team, TeamMembership, User
 from kyfab.modules.iam.service import AuthPrincipal
 from kyfab.modules.platform.audit import append_audit_event
@@ -32,8 +33,6 @@ TeamRole = Literal["owner", "admin", "member"]
 EnterpriseRole = Literal["owner", "admin", "member"]
 UserStatus = Literal["active", "disabled"]
 IdempotencyHeader = Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=255)]
-EnterpriseManagerRole = frozenset({"owner", "admin"})
-TeamManagerRole = frozenset({"owner", "admin"})
 
 
 class EnterpriseResponse(BaseModel):
@@ -174,10 +173,6 @@ def _not_found() -> AppError:
     return AppError("not_found", "Resource not found", status_code=404)
 
 
-def _forbidden() -> AppError:
-    return AppError("forbidden", "Insufficient permissions", status_code=403)
-
-
 def _utcnow() -> datetime:
     return datetime.now(UTC)
 
@@ -212,11 +207,6 @@ async def _get_enterprise(
     return enterprise
 
 
-def _require_enterprise_manager(principal: AuthPrincipal) -> None:
-    if principal.enterprise_role not in EnterpriseManagerRole:
-        raise _forbidden()
-
-
 async def _get_team(
     session: AsyncSession,
     principal: AuthPrincipal,
@@ -241,28 +231,6 @@ async def _get_membership(
             TeamMembership.user_id == user_id,
         )
     )
-
-
-async def _require_team_member(
-    session: AsyncSession,
-    principal: AuthPrincipal,
-    team: Team,
-) -> TeamMembership:
-    membership = await _get_membership(session, team.id, principal.user_id)
-    if membership is None:
-        raise _forbidden()
-    return membership
-
-
-async def _require_team_manager(
-    session: AsyncSession,
-    principal: AuthPrincipal,
-    team: Team,
-) -> TeamMembership:
-    membership = await _require_team_member(session, principal, team)
-    if membership.role not in TeamManagerRole:
-        raise _forbidden()
-    return membership
 
 
 def _user_profile(user: User) -> UserProfile:
@@ -381,6 +349,7 @@ async def get_enterprise(
     """Read an enterprise to any active member of that enterprise."""
 
     enterprise = await _get_enterprise(session, principal, enterprise_id)
+    AuthorizationService(session).require_enterprise(principal, enterprise, "enterprise.read")
     return EnterpriseResponse.model_validate(enterprise)
 
 
@@ -395,7 +364,7 @@ async def update_enterprise(
     """Update the enterprise name or settings (owner/admin only)."""
 
     enterprise = await _get_enterprise(session, principal, enterprise_id)
-    _require_enterprise_manager(principal)
+    AuthorizationService(session).require_enterprise(principal, enterprise, "enterprise.manage")
     claim = await claim_idempotency(
         session,
         enterprise_id=principal.enterprise_id,
@@ -445,6 +414,7 @@ async def list_enterprise_users(
     """List enterprise users for any active member of the enterprise."""
 
     enterprise = await _get_enterprise(session, principal, enterprise_id)
+    AuthorizationService(session).require_enterprise(principal, enterprise, "enterprise.read")
     offset = _cursor_offset(cursor)
     rows = list(
         await session.scalars(
@@ -477,7 +447,9 @@ async def update_enterprise_user(
     """Update an enterprise user's role or status (enterprise owner/admin only)."""
 
     enterprise = await _get_enterprise(session, principal, enterprise_id)
-    _require_enterprise_manager(principal)
+    AuthorizationService(session).require_enterprise(
+        principal, enterprise, "enterprise.user.manage"
+    )
     claim = await claim_idempotency(
         session,
         enterprise_id=principal.enterprise_id,
@@ -550,6 +522,7 @@ async def list_teams(
     """List teams in the caller's enterprise with offset cursor pagination."""
 
     enterprise = await _get_enterprise(session, principal, enterprise_id)
+    AuthorizationService(session).require_enterprise(principal, enterprise, "enterprise.read")
     offset = _cursor_offset(cursor)
     rows = list(
         await session.scalars(
@@ -582,7 +555,7 @@ async def create_team(
     """Create a team and make its creator the first team owner."""
 
     enterprise = await _get_enterprise(session, principal, enterprise_id)
-    _require_enterprise_manager(principal)
+    AuthorizationService(session).require_enterprise(principal, enterprise, "team.create")
     claim = await claim_idempotency(
         session,
         enterprise_id=principal.enterprise_id,
@@ -652,7 +625,9 @@ async def update_team(
     """Update a team's name or status (team owner/admin only)."""
 
     team = await _get_team(session, principal, team_id)
-    await _require_team_manager(session, principal, team)
+    await AuthorizationService(session).require(
+        principal, action="team.manage", resource_type="team", resource_id=team.id
+    )
     claim = await claim_idempotency(
         session,
         enterprise_id=principal.enterprise_id,
@@ -702,7 +677,9 @@ async def list_team_members(
     """List team memberships for members of the team."""
 
     team = await _get_team(session, principal, team_id)
-    await _require_team_member(session, principal, team)
+    await AuthorizationService(session).require(
+        principal, action="team.member.read", resource_type="team", resource_id=team.id
+    )
     offset = _cursor_offset(cursor)
     rows = list(
         await session.execute(
@@ -736,7 +713,9 @@ async def add_team_member(
     """Add an active user from the same enterprise to a team."""
 
     team = await _get_team(session, principal, team_id)
-    await _require_team_manager(session, principal, team)
+    await AuthorizationService(session).require(
+        principal, action="team.member.manage", resource_type="team", resource_id=team.id
+    )
     claim = await claim_idempotency(
         session,
         enterprise_id=principal.enterprise_id,
@@ -804,7 +783,9 @@ async def update_team_member(
     """Change a team member's role (team owner/admin only)."""
 
     team = await _get_team(session, principal, team_id)
-    await _require_team_manager(session, principal, team)
+    await AuthorizationService(session).require(
+        principal, action="team.member.manage", resource_type="team", resource_id=team.id
+    )
     claim = await claim_idempotency(
         session,
         enterprise_id=principal.enterprise_id,
@@ -859,7 +840,9 @@ async def remove_team_member(
     """Remove one user from a team (team owner/admin only)."""
 
     team = await _get_team(session, principal, team_id)
-    await _require_team_manager(session, principal, team)
+    await AuthorizationService(session).require(
+        principal, action="team.member.manage", resource_type="team", resource_id=team.id
+    )
     claim = await claim_idempotency(
         session,
         enterprise_id=principal.enterprise_id,
@@ -904,7 +887,7 @@ async def list_audit_events(
     """List enterprise audit events for enterprise owners/admins."""
 
     enterprise = await _get_enterprise(session, principal, enterprise_id)
-    _require_enterprise_manager(principal)
+    AuthorizationService(session).require_enterprise(principal, enterprise, "enterprise.audit.read")
     offset = _cursor_offset(cursor)
     rows = list(
         await session.scalars(

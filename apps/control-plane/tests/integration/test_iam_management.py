@@ -600,3 +600,161 @@ def test_iam_enterprise_users_and_team_update() -> None:
             assert {"enterprise.user_updated", "team.updated"} <= actions
     finally:
         _cleanup(settings, data)
+
+
+def test_permission_query_enterprise_and_team_roles() -> None:
+    settings = Settings(environment="test", _env_file=None)
+    data = _seed(settings)
+    app = create_app(settings)
+    holder: dict[str, AuthPrincipal] = {}
+    principals = {
+        "owner": _principal(
+            data, user_id=data["owner_id"], email=data["owner_email"], role="owner"
+        ),
+        "member": _principal(
+            data, user_id=data["member_id"], email=data["member_email"], role="member"
+        ),
+        "outsider": _principal(
+            data,
+            user_id=data["outsider_id"],
+            email=data["outsider_email"],
+            role="member",
+            enterprise_id=data["other_enterprise_id"],
+            enterprise_slug=data["other_enterprise_slug"],
+        ),
+    }
+    holder["principal"] = principals["owner"]
+    app.dependency_overrides[get_current_principal] = lambda: holder["principal"]
+
+    def act(role: str) -> None:
+        holder["principal"] = principals[role]
+
+    def query(client: TestClient, action: str, resource_type: str, resource_id: str):
+        return client.post(
+            "/api/v1/authz/query",
+            json={
+                "action": action,
+                "resource": {"type": resource_type, "id": resource_id},
+            },
+        )
+
+    enterprise_id = data["enterprise_id"]
+    suffix = data["suffix"]
+    try:
+        with TestClient(app) as client:
+            act("owner")
+            result = query(client, "enterprise.read", "enterprise", enterprise_id)
+            assert result.status_code == 200, result.text
+            _assert_schema("PermissionDecision", result.json())
+            assert result.json()["allowed"] is True
+            assert result.json()["reason"] == "enterprise_role"
+            assert result.json()["role"] == "owner"
+
+            assert (
+                query(client, "enterprise.manage", "enterprise", enterprise_id).json()["allowed"]
+                is True
+            )
+            assert (
+                query(client, "team.create", "enterprise", enterprise_id).json()["allowed"] is True
+            )
+            unknown = query(client, "enterprise.unknown", "enterprise", enterprise_id)
+            assert unknown.status_code == 200
+            assert unknown.json()["allowed"] is False
+            assert unknown.json()["reason"] == "deny_by_default"
+            assert unknown.json()["role"] is None
+
+            invalid = client.post(
+                "/api/v1/authz/query",
+                json={
+                    "action": "Not An Action",
+                    "resource": {"type": "enterprise", "id": enterprise_id},
+                },
+            )
+            assert invalid.status_code == 400
+            assert invalid.json()["error"]["code"] == "validation_failed"
+
+            missing = query(
+                client,
+                "team.member.read",
+                "team",
+                "00000000-0000-4000-8000-000000000000",
+            )
+            assert missing.status_code == 404
+
+            act("member")
+            member_read = query(client, "enterprise.read", "enterprise", enterprise_id)
+            assert member_read.status_code == 200
+            assert member_read.json()["allowed"] is True
+            assert member_read.json()["role"] == "member"
+            assert (
+                query(client, "enterprise.manage", "enterprise", enterprise_id).json()["allowed"]
+                is False
+            )
+
+            act("outsider")
+            hidden = query(client, "enterprise.read", "enterprise", enterprise_id)
+            assert hidden.status_code == 404
+
+            act("owner")
+            created = client.post(
+                f"/api/v1/enterprises/{enterprise_id}/teams",
+                headers={"Idempotency-Key": f"authz-team-{suffix}"},
+                json={"name": "Authz Team", "slug": f"authz-{suffix}"},
+            )
+            assert created.status_code == 201, created.text
+            team_id = created.json()["id"]
+
+            owner_team = query(client, "team.member.manage", "team", team_id)
+            assert owner_team.status_code == 200
+            assert owner_team.json()["allowed"] is True
+            assert owner_team.json()["reason"] == "team_role"
+            assert owner_team.json()["role"] == "owner"
+
+            act("member")
+            assert query(client, "team.member.read", "team", team_id).json()["allowed"] is False
+            assert query(client, "team.manage", "team", team_id).json()["allowed"] is False
+
+            act("owner")
+            added = client.post(
+                f"/api/v1/teams/{team_id}/members",
+                headers={"Idempotency-Key": f"authz-member-{suffix}"},
+                json={"user_id": data["member_id"], "role": "member"},
+            )
+            assert added.status_code == 201, added.text
+
+            act("member")
+            member_team_read = query(client, "team.member.read", "team", team_id)
+            assert member_team_read.status_code == 200
+            assert member_team_read.json()["allowed"] is True
+            assert member_team_read.json()["role"] == "member"
+            assert query(client, "team.member.manage", "team", team_id).json()["allowed"] is False
+
+            act("owner")
+            promoted = client.patch(
+                f"/api/v1/teams/{team_id}/members/{data['member_id']}",
+                headers={"Idempotency-Key": f"authz-promote-{suffix}"},
+                json={"role": "admin"},
+            )
+            assert promoted.status_code == 200, promoted.text
+
+            act("member")
+            promoted_team = query(client, "team.manage", "team", team_id)
+            assert promoted_team.status_code == 200
+            assert promoted_team.json()["allowed"] is True
+            assert promoted_team.json()["reason"] == "team_role"
+            assert promoted_team.json()["role"] == "admin"
+
+            act("owner")
+            removed = client.delete(
+                f"/api/v1/teams/{team_id}/members/{data['member_id']}",
+                headers={"Idempotency-Key": f"authz-remove-{suffix}"},
+            )
+            assert removed.status_code == 204
+
+            act("member")
+            assert query(client, "team.member.read", "team", team_id).json()["allowed"] is False
+
+            act("outsider")
+            assert query(client, "team.member.read", "team", team_id).status_code == 404
+    finally:
+        _cleanup(settings, data)

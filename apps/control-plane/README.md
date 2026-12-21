@@ -4,8 +4,9 @@ Python 3.12+ modular monolith for Kyfab. This directory is the shared platform
 base owned by A; B and C add their domain modules under `src/kyfab/modules/`.
 
 > Status: platform bootstrap (A-01/A-02), the A-03 OIDC login and session path,
-> and the A-04 enterprise/team/user/member governance slice. Other domain APIs are
-> not yet in place. The final project license is still pending.
+> the A-04 enterprise/team/user/member governance slice, and the A-05 permission
+> query/guard service. Other domain APIs are not yet in place. The final project
+> license is still pending.
 
 ## Quick start
 

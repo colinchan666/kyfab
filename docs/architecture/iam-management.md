@@ -2,7 +2,8 @@
 
 状态：A-04 W2 契约切片已实现（2026-12-21）。机器可读契约见
 [`a-control-plane.yaml`](../../packages/protocol/contracts/openapi/a-control-plane.yaml)。
-统一授权接口仍由 A-05 提供；当前路由使用 IAM 模块内的临时角色守卫，后续可迁移到 A-05 的 Query/Guard。
+统一授权由 A-05 的 `AuthorizationService` 提供；A-04 路由已通过同一服务的 Query/Guard 语义执行权限，
+不再维护独立的角色判定。
 
 ## 已实现范围
 
