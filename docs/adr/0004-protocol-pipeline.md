@@ -19,12 +19,13 @@ The W2 cut cannot be complete until the B-19 and C-16 slices are merged.
   Schemas with local `$defs`/`$ref` bundles. Node tooling validates AsyncAPI
   and generates TypeScript types from OpenAPI and the event schemas.
 - A stateful mock server in `packages/protocol/scripts/mock_server.py` implements
-  the A auth/session, IAM, and audit slice. It is the fake OIDC/IAM surface for
-  B/C/D development until their real integration tasks.
-- The first A slice covers shared error envelopes, auth/session and `/me`,
-  enterprise/team/member APIs, audit-event reads, and the common domain-event
-  envelope. A-05 permission decisions, A-06 Run/Runtime credentials, A-07
-  quotas, and A-09 notifications remain pending A-owned W2 inputs.
+  the A auth/session, IAM, permission, credential, quota, notification, and
+  audit slice. It is the fake A surface for B/C/D development until their real
+  integration tasks.
+- The A-owned W2 contract covers shared error envelopes, auth/session and `/me`,
+  enterprise/team/user/member APIs, audit-event reads, A-05 permission
+  decisions, A-06 service credentials and Run Token claims, A-07 quota
+  policies, A-09 inbox notifications, and the common domain-event envelope.
 - B-19/C-16 are peer domain slices. They may use A schema references published
   by X-01, but do not depend on A implementation tasks. The complete W2 cut is
   gated on all three slices.

@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/a/0.1.0-w2-draft/QuotaPolicyKey.schema.json",
+  "title": "QuotaPolicyKey",
+  "$defs": {
+    "QuotaPolicyKey": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 120,
+      "pattern": "^[a-z][a-z0-9_-]*(\\.[a-z][a-z0-9_-]*)+$",
+      "description": "Dot-separated quota key. The initial catalog is documented in docs/architecture/quota-policies.md."
+    }
+  },
+  "$ref": "#/$defs/QuotaPolicyKey"
+}

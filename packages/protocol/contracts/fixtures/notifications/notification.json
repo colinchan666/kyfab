@@ -1,0 +1,13 @@
+{
+  "id": "a328e8ad-71f7-44fa-a020-80d4294a8c46",
+  "type": "task.execution_authorization_requested",
+  "payload": {
+    "title": "Execution authorization requested",
+    "summary": "A worker run is waiting for your approval.",
+    "project_id": "ff7e3243-9c78-4409-a4ed-e9d198142e3e",
+    "resource_type": "execution_authorization",
+    "resource_id": "c1b7286f-641a-46bb-b0fd-269da9e3250f"
+  },
+  "created_at": "2026-12-21T09:20:00Z",
+  "read_at": null
+}

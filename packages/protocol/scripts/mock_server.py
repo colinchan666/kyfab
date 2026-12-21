@@ -7,9 +7,10 @@ Run with the control-plane development environment:
     uv run python ../../packages/protocol/scripts/mock_server.py
 
 The mock implements the happy path and representative failure responses for
-OIDC login, enterprise/team/user/member APIs, audit-event reads, and the
-A-05 permission-query decision contract. B/C slices will be added alongside
-this file as their contracts arrive.
+OIDC login, enterprise/team/user/member APIs, audit-event reads, the A-05
+permission-query decision contract, A-06 runtime registration credentials,
+A-07 quota policies, and A-09 inbox notifications. B/C slices will be added
+alongside this file as their contracts arrive.
 """
 
 from __future__ import annotations
@@ -159,6 +160,21 @@ class PermissionQuery(BaseModel):
     resource: PermissionResource
 
 
+class RuntimeRegistrationTokenCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    owner_type: Literal["user", "team"]
+    owner_id: str
+
+
+class QuotaPolicyUpsert(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    scope_type: Literal["enterprise", "team", "user"]
+    scope_id: str
+    value: int = Field(ge=0)
+
+
 @dataclass(slots=True)
 class MockSession:
     access_token: str
@@ -174,6 +190,13 @@ class MockState:
     enterprise_users: list[dict] = field(
         default_factory=lambda: copy.deepcopy(_fixture("iam/enterprise-users.json")["items"])
     )
+    quota_policies: list[dict] = field(
+        default_factory=lambda: copy.deepcopy(_fixture("quotas/quota-policy-list.json")["items"])
+    )
+    notifications: list[dict] = field(
+        default_factory=lambda: copy.deepcopy(_fixture("notifications/inbox.json")["items"])
+    )
+    runtime_registration_tokens: dict[str, dict] = field(default_factory=dict)
     teams: list[dict] = field(
         default_factory=lambda: copy.deepcopy(_fixture("iam/teams.json")["items"])
     )
@@ -280,6 +303,15 @@ def create_mock_app() -> FastAPI:
             if user["id"] == user_id and user["enterprise_id"] == mock_state.enterprise["id"]:
                 return user
         raise MockError(404, "not_found", "Enterprise user not found")
+
+    def _require_quota_scope(enterprise_id: str, payload: QuotaPolicyUpsert) -> None:
+        if payload.scope_type == "enterprise":
+            if payload.scope_id != enterprise_id:
+                raise MockError(404, "not_found", "Quota scope not found")
+        elif payload.scope_type == "team":
+            _require_team(payload.scope_id)
+        else:
+            _require_enterprise_user(payload.scope_id)
 
     def _team_role(team_id: str, user_id: str) -> str | None:
         for membership in mock_state.members:
@@ -539,7 +571,19 @@ def create_mock_app() -> FastAPI:
 
     @app.get("/api/v1/me")
     async def get_me(request: Request) -> dict:
-        _require_session(request)
+        session = _require_session(request)
+        teams = []
+        for team in mock_state.teams:
+            role = _team_role(team["id"], session.user_id)
+            if role is not None:
+                teams.append(
+                    {
+                        "id": team["id"],
+                        "name": team["name"],
+                        "slug": team["slug"],
+                        "role": role,
+                    }
+                )
         return {
             "user": copy.deepcopy(mock_state.me["user"]),
             "enterprise": {
@@ -547,6 +591,8 @@ def create_mock_app() -> FastAPI:
                 "name": mock_state.enterprise["name"],
                 "slug": mock_state.enterprise["slug"],
             },
+            "teams": teams,
+            "projects": [],
         }
 
     @app.get("/api/v1/enterprises/{enterprise_id}")
@@ -659,6 +705,59 @@ def create_mock_app() -> FastAPI:
         body = copy.deepcopy(user)
         _remember_idempotency(session, scope, idempotency_key, fingerprint, 200, body)
         return JSONResponse(status_code=200, content=body)
+
+    @app.post("/api/v1/enterprises/{enterprise_id}/runtime-registration-tokens", status_code=201)
+    async def create_runtime_registration_token(
+        enterprise_id: str,
+        payload: RuntimeRegistrationTokenCreate,
+        request: Request,
+        idempotency_key: IdempotencyKey,
+    ) -> Response:
+        session = _require_session(request)
+        fingerprint = _fingerprint(payload)
+        scope = f"enterprise.runtime-registration-tokens.create:{enterprise_id}"
+        replay = _idempotency_replay(session, scope, idempotency_key, fingerprint)
+        if replay is not None:
+            return _idempotent_result(replay)
+        _require_enterprise(enterprise_id)
+        if payload.owner_type == "user":
+            if payload.owner_id != session.user_id:
+                raise MockError(
+                    403, "forbidden", "A user may register only their own local runtime"
+                )
+        else:
+            team = _require_team(payload.owner_id)
+            caller = next(
+                (user for user in mock_state.enterprise_users if user["id"] == session.user_id),
+                None,
+            )
+            team_role = _team_role(team["id"], session.user_id)
+            enterprise_admin = caller is not None and caller["enterprise_role"] in {
+                "owner",
+                "admin",
+            }
+            if team_role not in {"owner", "admin"} and not enterprise_admin:
+                raise MockError(403, "forbidden", "Team or enterprise admin role required")
+        now = _utcnow()
+        token = f"kfrreg_mock_{secrets.token_urlsafe(24)}"
+        token_id = new_id()
+        mock_state.runtime_registration_tokens[token] = {
+            "id": token_id,
+            "owner_type": payload.owner_type,
+            "owner_id": payload.owner_id,
+            "expires_at": now + timedelta(minutes=10),
+        }
+        body = {
+            "id": token_id,
+            "token": token,
+            "token_type": "Bearer",
+            "owner_type": payload.owner_type,
+            "owner_id": payload.owner_id,
+            "created_at": _iso(now),
+            "expires_at": _iso(now + timedelta(minutes=10)),
+        }
+        _remember_idempotency(session, scope, idempotency_key, fingerprint, 201, body)
+        return JSONResponse(status_code=201, content=body)
 
     @app.get("/api/v1/enterprises/{enterprise_id}/teams")
     async def list_teams(
@@ -876,6 +975,76 @@ def create_mock_app() -> FastAPI:
         _remember_idempotency(session, scope, idempotency_key, fingerprint, 204, None)
         return Response(status_code=204)
 
+    @app.get("/api/v1/enterprises/{enterprise_id}/quota-policies")
+    async def list_quota_policies(
+        enterprise_id: str,
+        request: Request,
+        limit: int = Query(default=50, ge=1, le=200),
+        cursor: str | None = None,
+        scope_type: str | None = None,
+        scope_id: str | None = None,
+        key: str | None = None,
+    ) -> dict:
+        _require_session(request)
+        _require_enterprise(enterprise_id)
+        items = [
+            policy
+            for policy in mock_state.quota_policies
+            if policy["enterprise_id"] == enterprise_id
+            and (scope_type is None or policy["scope_type"] == scope_type)
+            and (scope_id is None or policy["scope_id"] == scope_id)
+            and (key is None or policy["key"] == key)
+        ]
+        page, next_cursor = _paginate(items, cursor, limit)
+        return {"items": copy.deepcopy(page), "next_cursor": next_cursor}
+
+    @app.put("/api/v1/enterprises/{enterprise_id}/quota-policies/{key}")
+    async def set_quota_policy(
+        enterprise_id: str,
+        key: str,
+        payload: QuotaPolicyUpsert,
+        request: Request,
+        idempotency_key: IdempotencyKey,
+    ) -> Response:
+        session = _require_session(request)
+        fingerprint = _fingerprint(payload)
+        scope = f"enterprise.quota-policies.put:{enterprise_id}:{key}"
+        replay = _idempotency_replay(session, scope, idempotency_key, fingerprint)
+        if replay is not None:
+            return _idempotent_result(replay)
+        _require_enterprise(enterprise_id)
+        _require_quota_scope(enterprise_id, payload)
+        policy = next(
+            (
+                item
+                for item in mock_state.quota_policies
+                if item["enterprise_id"] == enterprise_id
+                and item["scope_type"] == payload.scope_type
+                and item["scope_id"] == payload.scope_id
+                and item["key"] == key
+            ),
+            None,
+        )
+        if policy is None:
+            policy = {
+                "id": new_id(),
+                "enterprise_id": enterprise_id,
+                "scope_type": payload.scope_type,
+                "scope_id": payload.scope_id,
+                "key": key,
+                "value": payload.value,
+                "updated_by_user_id": session.user_id,
+                "updated_at": _iso(_utcnow()),
+            }
+            mock_state.quota_policies.append(policy)
+        else:
+            policy["value"] = payload.value
+            policy["updated_by_user_id"] = session.user_id
+            policy["updated_at"] = _iso(_utcnow())
+        body = copy.deepcopy(policy)
+        _remember_idempotency(session, scope, idempotency_key, fingerprint, 200, body)
+        return JSONResponse(status_code=200, content=body)
+
     @app.get("/api/v1/enterprises/{enterprise_id}/audit-events")
     async def list_audit_events(
         enterprise_id: str,
@@ -890,6 +1059,49 @@ def create_mock_app() -> FastAPI:
         ]
         page, next_cursor = _paginate(events, cursor, limit)
         return {"items": copy.deepcopy(page), "next_cursor": next_cursor}
+
+    @app.get("/api/v1/me/inbox")
+    async def get_inbox(
+        request: Request,
+        limit: int = Query(default=50, ge=1, le=200),
+        cursor: str | None = None,
+        unread_only: bool = False,
+    ) -> dict:
+        _require_session(request)
+        unread_count = sum(1 for item in mock_state.notifications if item["read_at"] is None)
+        items = [
+            item for item in mock_state.notifications if not unread_only or item["read_at"] is None
+        ]
+        page, next_cursor = _paginate(items, cursor, limit)
+        return {
+            "items": copy.deepcopy(page),
+            "next_cursor": next_cursor,
+            "unread_count": unread_count,
+        }
+
+    @app.post("/api/v1/me/inbox/{notification_id}/read")
+    async def mark_notification_read(
+        notification_id: str,
+        request: Request,
+        idempotency_key: IdempotencyKey,
+    ) -> Response:
+        session = _require_session(request)
+        scope = f"me.inbox.read:{notification_id}"
+        fingerprint = _fingerprint(None)
+        replay = _idempotency_replay(session, scope, idempotency_key, fingerprint)
+        if replay is not None:
+            return _idempotent_result(replay)
+        notification = next(
+            (item for item in mock_state.notifications if item["id"] == notification_id),
+            None,
+        )
+        if notification is None:
+            raise MockError(404, "not_found", "Notification not found")
+        if notification["read_at"] is None:
+            notification["read_at"] = _iso(_utcnow())
+        body = copy.deepcopy(notification)
+        _remember_idempotency(session, scope, idempotency_key, fingerprint, 200, body)
+        return JSONResponse(status_code=200, content=body)
 
     @app.post("/api/v1/authz/query")
     async def query_permission(payload: PermissionQuery, request: Request) -> dict:

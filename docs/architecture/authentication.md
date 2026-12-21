@@ -92,11 +92,18 @@ Authorization: Bearer kfa_...
     "display_name": "Ada Lovelace",
     "enterprise_role": "member"
   },
-  "enterprise": {"id": "...", "name": "Acme", "slug": "acme"}
+  "enterprise": {"id": "...", "name": "Acme", "slug": "acme"},
+  "teams": [
+    {"id": "...", "name": "Core Platform", "slug": "core-platform", "role": "owner"}
+  ],
+  "projects": [
+    {"id": "...", "name": "Workbench", "team_id": "...", "role": "member"}
+  ]
 }
 ```
 
-A-03 返回 user 和 enterprise 两部分。团队和可见项目摘要将由 A-04 补充。
+A-03 先返回 user 和 enterprise。W2 A 契约已定义 A-04 的 `teams` 与 `projects` 成员摘要：
+用户所属团队（`id`、`name`、`slug`、`role`）和可见项目（`id`、`name`、`team_id`、`role`）。
 
 ## 用户供给规则
 

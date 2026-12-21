@@ -1,0 +1,10 @@
+{
+  "id": "b393ff07-056e-4f27-a23f-0373cbd305be",
+  "enterprise_id": "0193f60f-0600-73ba-8dba-25e5d557e71d",
+  "scope_type": "team",
+  "scope_id": "0193f60f-0600-7a57-a6d6-b93353d0694c",
+  "key": "project.worker_agents",
+  "value": 10,
+  "updated_by_user_id": "0193f60f-0600-782e-a20d-ac88d8caede3",
+  "updated_at": "2026-12-21T09:05:00Z"
+}

@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/a/0.1.0-w2-draft/RunTokenClaims.schema.json",
+  "title": "RunTokenClaims",
+  "$defs": {
+    "RunTokenClaims": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "iss",
+        "aud",
+        "jti",
+        "iat",
+        "exp",
+        "token_use",
+        "enterprise_id",
+        "project_id",
+        "runtime_id",
+        "run_id",
+        "agent_id",
+        "project_agent_binding_id",
+        "role",
+        "scope"
+      ],
+      "properties": {
+        "iss": {
+          "type": "string",
+          "format": "uri"
+        },
+        "aud": {
+          "type": "string"
+        },
+        "jti": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "iat": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "exp": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "token_use": {
+          "type": "string",
+          "enum": [
+            "run"
+          ]
+        },
+        "enterprise_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "project_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "runtime_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "run_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "agent_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "project_agent_binding_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "manager",
+            "worker"
+          ]
+        },
+        "scope": {
+          "$ref": "#/$defs/RunTokenScope"
+        }
+      }
+    },
+    "RunTokenScope": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "The human-approved execution scope snapshot copied without widening. Repository, branch, knowledge-collection, allowed-tool, wall-time, and cost limits are populated from the owning C authorization contract when present. A Run Token must not add any permission not present there."
+    }
+  },
+  "$ref": "#/$defs/RunTokenClaims"
+}

@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/a/0.1.0-w2-draft/RuntimeOwnerType.schema.json",
+  "title": "RuntimeOwnerType",
+  "$defs": {
+    "RuntimeOwnerType": {
+      "type": "string",
+      "enum": [
+        "user",
+        "team"
+      ]
+    }
+  },
+  "$ref": "#/$defs/RuntimeOwnerType"
+}

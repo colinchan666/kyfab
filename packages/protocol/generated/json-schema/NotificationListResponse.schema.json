@@ -1,0 +1,125 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/a/0.1.0-w2-draft/NotificationListResponse.schema.json",
+  "title": "NotificationListResponse",
+  "$defs": {
+    "Notification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "type",
+        "payload",
+        "created_at",
+        "read_at"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "type": {
+          "$ref": "#/$defs/NotificationType"
+        },
+        "payload": {
+          "$ref": "#/$defs/NotificationPayload"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "read_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        }
+      }
+    },
+    "NotificationListResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "items",
+        "next_cursor",
+        "unread_count"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Notification"
+          }
+        },
+        "next_cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "unread_count": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "NotificationPayload": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "title"
+      ],
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "summary": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 500
+        },
+        "project_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "resource_type": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 80
+        },
+        "resource_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 200
+        }
+      },
+      "description": "Short, non-sensitive display data and navigation references. It must not contain tokens, credentials, full prompts, model output, tool arguments, or unrestricted task/knowledge bodies."
+    },
+    "NotificationType": {
+      "type": "string",
+      "enum": [
+        "task.execution_authorization_requested",
+        "task.review_requested",
+        "task.human_offer",
+        "run.failed",
+        "agent.error",
+        "quota.warning",
+        "schedule.timeout",
+        "system.notice"
+      ]
+    }
+  },
+  "$ref": "#/$defs/NotificationListResponse"
+}

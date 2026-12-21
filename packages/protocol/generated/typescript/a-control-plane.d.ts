@@ -343,6 +343,128 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/enterprises/{enterprise_id}/runtime-registration-tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                enterprise_id: components["parameters"]["EnterpriseId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create a one-time runtime registration token
+         * @description Issues a short-lived, single-use registration token for an Agent Node.
+         *     A user may request owner_type=user only for their own user id. For
+         *     owner_type=team, the caller must be that team's owner/admin or an
+         *     enterprise owner/admin. The token secret is returned only in this
+         *     response and must never be logged.
+         */
+        post: operations["createRuntimeRegistrationToken"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/enterprises/{enterprise_id}/quota-policies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                enterprise_id: components["parameters"]["EnterpriseId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * List quota policy overrides for an enterprise
+         * @description Requires enterprise owner/admin. Returns explicit policy overrides for
+         *     the enterprise, its teams, and its users. Omitted quotas use the
+         *     documented default or deployment configuration.
+         */
+        get: operations["listQuotaPolicies"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/enterprises/{enterprise_id}/quota-policies/{key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                enterprise_id: components["parameters"]["EnterpriseId"];
+                key: components["parameters"]["QuotaPolicyKey"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set one quota policy override
+         * @description Requires enterprise owner/admin. Creates or replaces the explicit
+         *     policy for the requested scope and quota key. Idempotency-Key is
+         *     required.
+         */
+        put: operations["setQuotaPolicy"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/me/inbox": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the current user's inbox
+         * @description Returns notifications addressed to the current user. The payload is a
+         *     short, non-sensitive summary with navigation references; full task,
+         *     run, or knowledge content must be fetched through the owning resource
+         *     API. unread_count is the total unread count for the current user.
+         */
+        get: operations["listInbox"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/me/inbox/{notification_id}/read": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                notification_id: components["parameters"]["NotificationId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Mark one notification in the current user's inbox as read
+         * @description Marks a notification owned by the current user as read. Repeating the
+         *     call is safe and returns the same notification. Another user's
+         *     notification is indistinguishable from a missing one (404).
+         */
+        post: operations["markInboxNotificationRead"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -407,6 +529,25 @@ export interface components {
         MeResponse: {
             user: components["schemas"]["UserProfile"];
             enterprise: components["schemas"]["EnterpriseProfile"];
+            /** @description Active team memberships of the current user. */
+            teams: components["schemas"]["MeTeamSummary"][];
+            /** @description Visible project memberships of the current user. */
+            projects: components["schemas"]["MeProjectSummary"][];
+        };
+        MeTeamSummary: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            slug: string;
+            role: components["schemas"]["TeamRole"];
+        };
+        MeProjectSummary: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            /** Format: uuid */
+            team_id: string;
+            role: components["schemas"]["ProjectRole"];
         };
         /** @enum {string} */
         EnterpriseRole: "owner" | "admin" | "member";
@@ -562,6 +703,145 @@ export interface components {
              */
             role: "owner" | "admin" | "member" | "viewer" | null;
         };
+        /** @enum {string} */
+        RuntimeOwnerType: "user" | "team";
+        RuntimeRegistrationTokenCreate: {
+            owner_type: components["schemas"]["RuntimeOwnerType"];
+            /** Format: uuid */
+            owner_id: string;
+        };
+        RuntimeRegistrationToken: {
+            /** Format: uuid */
+            id: string;
+            /** @description The one-time token secret; returned once and never logged. */
+            token: string;
+            /** @enum {string} */
+            token_type: "Bearer";
+            owner_type: components["schemas"]["RuntimeOwnerType"];
+            /** Format: uuid */
+            owner_id: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            expires_at: string;
+        };
+        /** @description The human-approved execution scope snapshot copied without widening. Repository, branch, knowledge-collection, allowed-tool, wall-time, and cost limits are populated from the owning C authorization contract when present. A Run Token must not add any permission not present there. */
+        RunTokenScope: {
+            [key: string]: unknown;
+        };
+        RunTokenClaims: {
+            /** Format: uri */
+            iss: string;
+            aud: string;
+            /** Format: uuid */
+            jti: string;
+            /** Format: date-time */
+            iat: string;
+            /** Format: date-time */
+            exp: string;
+            /** @enum {string} */
+            token_use: "run";
+            /** Format: uuid */
+            enterprise_id: string;
+            /** Format: uuid */
+            project_id: string;
+            /** Format: uuid */
+            runtime_id: string;
+            /** Format: uuid */
+            run_id: string;
+            /** Format: uuid */
+            agent_id: string;
+            /** Format: uuid */
+            project_agent_binding_id: string;
+            /** @enum {string} */
+            role: "manager" | "worker";
+            scope: components["schemas"]["RunTokenScope"];
+        };
+        NodeCredentialClaims: {
+            /** Format: uri */
+            iss: string;
+            aud: string;
+            /** Format: uuid */
+            jti: string;
+            /** Format: date-time */
+            iat: string;
+            /** Format: date-time */
+            exp: string;
+            /** @enum {string} */
+            token_use: "node";
+            /** Format: uuid */
+            enterprise_id: string;
+            /** Format: uuid */
+            runtime_id: string;
+            owner_type: components["schemas"]["RuntimeOwnerType"];
+            /** Format: uuid */
+            owner_id: string;
+        };
+        /** @enum {string} */
+        QuotaScopeType: "enterprise" | "team" | "user";
+        /** @description Dot-separated quota key. The initial catalog is documented in docs/architecture/quota-policies.md. */
+        QuotaPolicyKey: string;
+        QuotaPolicy: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            enterprise_id: string;
+            scope_type: components["schemas"]["QuotaScopeType"];
+            /** Format: uuid */
+            scope_id: string;
+            key: components["schemas"]["QuotaPolicyKey"];
+            value: number;
+            /** Format: uuid */
+            updated_by_user_id: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        QuotaPolicyUpsert: {
+            scope_type: components["schemas"]["QuotaScopeType"];
+            /** Format: uuid */
+            scope_id: string;
+            value: number;
+        };
+        QuotaPolicyListResponse: {
+            items: components["schemas"]["QuotaPolicy"][];
+            next_cursor: string | null;
+        };
+        QuotaExceededDetails: {
+            key: components["schemas"]["QuotaPolicyKey"];
+            limit: number;
+            current: number;
+            scope_type?: components["schemas"]["QuotaScopeType"];
+            /** Format: uuid */
+            scope_id?: string;
+        };
+        /** @enum {string} */
+        NotificationType: "task.execution_authorization_requested" | "task.review_requested" | "task.human_offer" | "run.failed" | "agent.error" | "quota.warning" | "schedule.timeout" | "system.notice";
+        /** @description Short, non-sensitive display data and navigation references. It must not contain tokens, credentials, full prompts, model output, tool arguments, or unrestricted task/knowledge bodies. */
+        NotificationPayload: {
+            title: string;
+            summary?: string | null;
+            /** Format: uuid */
+            project_id?: string | null;
+            resource_type?: string | null;
+            resource_id?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        Notification: {
+            /** Format: uuid */
+            id: string;
+            type: components["schemas"]["NotificationType"];
+            payload: components["schemas"]["NotificationPayload"];
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            read_at: string | null;
+        };
+        NotificationListResponse: {
+            items: components["schemas"]["Notification"][];
+            next_cursor: string | null;
+            unread_count: number;
+        };
     };
     responses: {
         /** @description Request validation failed */
@@ -635,6 +915,8 @@ export interface components {
         Limit: number;
         Cursor: string;
         IdempotencyKey: string;
+        QuotaPolicyKey: components["schemas"]["QuotaPolicyKey"];
+        NotificationId: string;
     };
     requestBodies: never;
     headers: never;
@@ -1184,6 +1466,159 @@ export interface operations {
             400: components["responses"]["ValidationError"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+        };
+    };
+    createRuntimeRegistrationToken: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                enterprise_id: components["parameters"]["EnterpriseId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RuntimeRegistrationTokenCreate"];
+            };
+        };
+        responses: {
+            /** @description One-time registration token created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RuntimeRegistrationToken"];
+                };
+            };
+            400: components["responses"]["ValidationError"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    listQuotaPolicies: {
+        parameters: {
+            query?: {
+                limit?: components["parameters"]["Limit"];
+                cursor?: components["parameters"]["Cursor"];
+                scope_type?: components["schemas"]["QuotaScopeType"];
+                scope_id?: string;
+                key?: components["schemas"]["QuotaPolicyKey"];
+            };
+            header?: never;
+            path: {
+                enterprise_id: components["parameters"]["EnterpriseId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Quota policy page */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QuotaPolicyListResponse"];
+                };
+            };
+            400: components["responses"]["ValidationError"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    setQuotaPolicy: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                enterprise_id: components["parameters"]["EnterpriseId"];
+                key: components["parameters"]["QuotaPolicyKey"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["QuotaPolicyUpsert"];
+            };
+        };
+        responses: {
+            /** @description Quota policy saved */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QuotaPolicy"];
+                };
+            };
+            400: components["responses"]["ValidationError"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    listInbox: {
+        parameters: {
+            query?: {
+                limit?: components["parameters"]["Limit"];
+                cursor?: components["parameters"]["Cursor"];
+                unread_only?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current user's notification page */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationListResponse"];
+                };
+            };
+            400: components["responses"]["ValidationError"];
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    markInboxNotificationRead: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                notification_id: components["parameters"]["NotificationId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Read notification */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Notification"];
+                };
+            };
+            400: components["responses"]["ValidationError"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
         };
     };
 }

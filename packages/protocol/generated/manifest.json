@@ -9,7 +9,7 @@
     "fixtures": "contracts/fixtures/index.json"
   },
   "source_sha256": {
-    "contracts/openapi/a-control-plane.yaml": "54a1839b84d17bed4dceabae5a84a96f0470bb91688a8acb281405afef38183f",
+    "contracts/openapi/a-control-plane.yaml": "4261222898dce8f67fe18ca1b746e4b1312ec4cbbc862593e78584a043777efc",
     "contracts/asyncapi/platform-events.yaml": "384b63ad6ace1effe640a3db77141fd1a6cd83da747662bd3b6f870c5a25064d"
   },
   "artifacts": [
@@ -31,7 +31,14 @@
     "generated/json-schema/ErrorEnvelope.schema.json",
     "generated/json-schema/EventActor.schema.json",
     "generated/json-schema/EventSubject.schema.json",
+    "generated/json-schema/MeProjectSummary.schema.json",
     "generated/json-schema/MeResponse.schema.json",
+    "generated/json-schema/MeTeamSummary.schema.json",
+    "generated/json-schema/NodeCredentialClaims.schema.json",
+    "generated/json-schema/Notification.schema.json",
+    "generated/json-schema/NotificationListResponse.schema.json",
+    "generated/json-schema/NotificationPayload.schema.json",
+    "generated/json-schema/NotificationType.schema.json",
     "generated/json-schema/OIDCLoginStartRequest.schema.json",
     "generated/json-schema/OIDCLoginStartResponse.schema.json",
     "generated/json-schema/OutboxEvent.schema.json",
@@ -39,6 +46,17 @@
     "generated/json-schema/PermissionQuery.schema.json",
     "generated/json-schema/PermissionResource.schema.json",
     "generated/json-schema/ProjectRole.schema.json",
+    "generated/json-schema/QuotaExceededDetails.schema.json",
+    "generated/json-schema/QuotaPolicy.schema.json",
+    "generated/json-schema/QuotaPolicyKey.schema.json",
+    "generated/json-schema/QuotaPolicyListResponse.schema.json",
+    "generated/json-schema/QuotaPolicyUpsert.schema.json",
+    "generated/json-schema/QuotaScopeType.schema.json",
+    "generated/json-schema/RunTokenClaims.schema.json",
+    "generated/json-schema/RunTokenScope.schema.json",
+    "generated/json-schema/RuntimeOwnerType.schema.json",
+    "generated/json-schema/RuntimeRegistrationToken.schema.json",
+    "generated/json-schema/RuntimeRegistrationTokenCreate.schema.json",
     "generated/json-schema/SessionExchangeRequest.schema.json",
     "generated/json-schema/SessionRefreshRequest.schema.json",
     "generated/json-schema/Team.schema.json",
@@ -72,7 +90,14 @@
     "ErrorEnvelope",
     "EventActor",
     "EventSubject",
+    "MeProjectSummary",
     "MeResponse",
+    "MeTeamSummary",
+    "NodeCredentialClaims",
+    "Notification",
+    "NotificationListResponse",
+    "NotificationPayload",
+    "NotificationType",
     "OIDCLoginStartRequest",
     "OIDCLoginStartResponse",
     "OutboxEvent",
@@ -80,6 +105,17 @@
     "PermissionQuery",
     "PermissionResource",
     "ProjectRole",
+    "QuotaExceededDetails",
+    "QuotaPolicy",
+    "QuotaPolicyKey",
+    "QuotaPolicyListResponse",
+    "QuotaPolicyUpsert",
+    "QuotaScopeType",
+    "RunTokenClaims",
+    "RunTokenScope",
+    "RuntimeOwnerType",
+    "RuntimeRegistrationToken",
+    "RuntimeRegistrationTokenCreate",
     "SessionExchangeRequest",
     "SessionRefreshRequest",
     "Team",
@@ -181,6 +217,56 @@
       "name": "team-update",
       "schema": "TeamUpdate",
       "file": "iam/team-update.json"
+    },
+    {
+      "name": "runtime-registration-token-create",
+      "schema": "RuntimeRegistrationTokenCreate",
+      "file": "credentials/runtime-registration-token-create.json"
+    },
+    {
+      "name": "runtime-registration-token",
+      "schema": "RuntimeRegistrationToken",
+      "file": "credentials/runtime-registration-token.json"
+    },
+    {
+      "name": "run-token-claims",
+      "schema": "RunTokenClaims",
+      "file": "credentials/run-token-claims.json"
+    },
+    {
+      "name": "node-credential-claims",
+      "schema": "NodeCredentialClaims",
+      "file": "credentials/node-credential-claims.json"
+    },
+    {
+      "name": "quota-policy-upsert",
+      "schema": "QuotaPolicyUpsert",
+      "file": "quotas/quota-policy-upsert.json"
+    },
+    {
+      "name": "quota-policy",
+      "schema": "QuotaPolicy",
+      "file": "quotas/quota-policy.json"
+    },
+    {
+      "name": "quota-policy-list",
+      "schema": "QuotaPolicyListResponse",
+      "file": "quotas/quota-policy-list.json"
+    },
+    {
+      "name": "quota-exceeded-details",
+      "schema": "QuotaExceededDetails",
+      "file": "quotas/quota-exceeded-details.json"
+    },
+    {
+      "name": "notification",
+      "schema": "Notification",
+      "file": "notifications/notification.json"
+    },
+    {
+      "name": "inbox",
+      "schema": "NotificationListResponse",
+      "file": "notifications/inbox.json"
     }
   ],
   "notes": [

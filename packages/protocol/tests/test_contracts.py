@@ -122,3 +122,47 @@ def test_a04_admin_and_a05_permission_contract_shape() -> None:
     query_operation = openapi["paths"]["/api/v1/authz/query"]["post"]
     assert "IdempotencyKey" not in json.dumps(query_operation)
     assert "403" not in query_operation["responses"]
+
+
+def test_a06_a07_a09_contract_shapes_and_paths() -> None:
+    openapi = json.loads(
+        (PROTOCOL_ROOT / "generated" / "openapi" / "a-control-plane.openapi.json").read_text()
+    )
+    schemas = openapi["components"]["schemas"]
+    paths = openapi["paths"]
+
+    for path in (
+        "/api/v1/enterprises/{enterprise_id}/runtime-registration-tokens",
+        "/api/v1/enterprises/{enterprise_id}/quota-policies",
+        "/api/v1/enterprises/{enterprise_id}/quota-policies/{key}",
+        "/api/v1/me/inbox",
+        "/api/v1/me/inbox/{notification_id}/read",
+    ):
+        assert path in paths
+
+    assert {"token", "token_type", "owner_type", "owner_id", "expires_at"} <= set(
+        schemas["RuntimeRegistrationToken"]["required"]
+    )
+    assert {"enterprise_id", "project_id", "runtime_id", "run_id", "role", "scope", "exp"} <= set(
+        schemas["RunTokenClaims"]["required"]
+    )
+    assert schemas["NodeCredentialClaims"]["properties"]["token_use"]["enum"] == ["node"]
+    assert schemas["QuotaPolicy"]["properties"]["scope_type"]["$ref"].endswith("/QuotaScopeType")
+    assert schemas["QuotaPolicyUpsert"]["properties"]["value"]["minimum"] == 0
+    assert set(schemas["QuotaExceededDetails"]["required"]) == {"key", "limit", "current"}
+    assert "unread_count" in schemas["NotificationListResponse"]["required"]
+    assert "additionalProperties" in schemas["NotificationPayload"]
+    assert set(schemas["MeResponse"]["required"]) == {"user", "enterprise", "teams", "projects"}
+    assert set(schemas["MeTeamSummary"]["required"]) == {"id", "name", "slug", "role"}
+    assert set(schemas["MeProjectSummary"]["required"]) == {"id", "name", "team_id", "role"}
+
+    for path, method in (
+        ("/api/v1/enterprises/{enterprise_id}/runtime-registration-tokens", "post"),
+        ("/api/v1/enterprises/{enterprise_id}/quota-policies/{key}", "put"),
+        ("/api/v1/me/inbox/{notification_id}/read", "post"),
+    ):
+        refs = [
+            parameter.get("$ref")
+            for parameter in openapi["paths"][path][method].get("parameters", [])
+        ]
+        assert "#/components/parameters/IdempotencyKey" in refs

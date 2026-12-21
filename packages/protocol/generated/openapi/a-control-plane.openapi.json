@@ -3,7 +3,7 @@
   "info": {
     "title": "Kyfab control plane — A-owned contract slice",
     "version": "0.1.0-w2-draft",
-    "description": "A-owned public control-plane slices for the W2 contract cut: shared\nenvelopes, desktop OIDC/session endpoints, the current A-03 `/me`\nsummary, enterprise/team/user administration, enterprise audit-event\nreads, and the A-05 permission-query decision endpoint.\n\nThe semantic source is docs/architecture/interface-contracts.md. Permission\nsemantics are in docs/architecture/authorization.md and authentication\ndetails are in docs/architecture/authentication.md. B-19 and C-16 add\ntheir own slices separately; X-01 composes them into the complete contract\ncut.\n",
+    "description": "A-owned public control-plane slices for the W2 contract cut: shared\nenvelopes, desktop OIDC/session endpoints, the current A-03 `/me`\nsummary, enterprise/team/user administration, enterprise audit-event\nreads, the A-05 permission-query decision endpoint, A-06 runtime\nregistration and Run Token claim contracts, A-07 quota policies, and A-09\ninbox notifications.\n\nThe semantic source is docs/architecture/interface-contracts.md. Supporting\ncontracts are in docs/architecture/authentication.md,\ndocs/architecture/authorization.md, docs/architecture/service-credentials.md,\ndocs/architecture/quota-policies.md, and docs/architecture/notifications.md.\nB-19 and C-16 add their own slices separately; X-01 composes them into the\ncomplete contract cut.\n",
     "x-contract-owner": "A",
     "x-contract-status": "w2-draft",
     "x-contract-change-control": "docs/architecture/interface-contracts.md"
@@ -47,6 +47,18 @@
     {
       "name": "authorization",
       "description": "Permission decisions for the authenticated actor"
+    },
+    {
+      "name": "credentials",
+      "description": "Agent Node registration and service-token claim contracts"
+    },
+    {
+      "name": "quotas",
+      "description": "Enterprise quota policy administration"
+    },
+    {
+      "name": "notifications",
+      "description": "Current-user inbox and read state"
     }
   ],
   "paths": {
@@ -914,6 +926,284 @@
           }
         }
       }
+    },
+    "/api/v1/enterprises/{enterprise_id}/runtime-registration-tokens": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/EnterpriseId"
+        }
+      ],
+      "post": {
+        "tags": [
+          "credentials"
+        ],
+        "operationId": "createRuntimeRegistrationToken",
+        "summary": "Create a one-time runtime registration token",
+        "description": "Issues a short-lived, single-use registration token for an Agent Node.\nA user may request owner_type=user only for their own user id. For\nowner_type=team, the caller must be that team's owner/admin or an\nenterprise owner/admin. The token secret is returned only in this\nresponse and must never be logged.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RuntimeRegistrationTokenCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "One-time registration token created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeRegistrationToken"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/v1/enterprises/{enterprise_id}/quota-policies": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/EnterpriseId"
+        }
+      ],
+      "get": {
+        "tags": [
+          "quotas"
+        ],
+        "operationId": "listQuotaPolicies",
+        "summary": "List quota policy overrides for an enterprise",
+        "description": "Requires enterprise owner/admin. Returns explicit policy overrides for\nthe enterprise, its teams, and its users. Omitted quotas use the\ndocumented default or deployment configuration.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          },
+          {
+            "name": "scope_type",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/QuotaScopeType"
+            }
+          },
+          {
+            "name": "scope_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "key",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/QuotaPolicyKey"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Quota policy page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuotaPolicyListResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/v1/enterprises/{enterprise_id}/quota-policies/{key}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/EnterpriseId"
+        },
+        {
+          "$ref": "#/components/parameters/QuotaPolicyKey"
+        }
+      ],
+      "put": {
+        "tags": [
+          "quotas"
+        ],
+        "operationId": "setQuotaPolicy",
+        "summary": "Set one quota policy override",
+        "description": "Requires enterprise owner/admin. Creates or replaces the explicit\npolicy for the requested scope and quota key. Idempotency-Key is\nrequired.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QuotaPolicyUpsert"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Quota policy saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuotaPolicy"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/v1/me/inbox": {
+      "get": {
+        "tags": [
+          "notifications"
+        ],
+        "operationId": "listInbox",
+        "summary": "List the current user's inbox",
+        "description": "Returns notifications addressed to the current user. The payload is a\nshort, non-sensitive summary with navigation references; full task,\nrun, or knowledge content must be fetched through the owning resource\nAPI. unread_count is the total unread count for the current user.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          },
+          {
+            "name": "unread_only",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current user's notification page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationListResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/api/v1/me/inbox/{notification_id}/read": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/NotificationId"
+        }
+      ],
+      "post": {
+        "tags": [
+          "notifications"
+        ],
+        "operationId": "markInboxNotificationRead",
+        "summary": "Mark one notification in the current user's inbox as read",
+        "description": "Marks a notification owned by the current user as read. Repeating the\ncall is safe and returns the same notification. Another user's\nnotification is indistinguishable from a missing one (404).",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Read notification",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Notification"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -923,6 +1213,18 @@
         "scheme": "bearer",
         "bearerFormat": "opaque",
         "description": "Opaque control-plane access token from A-03 session exchange/refresh."
+      },
+      "nodeCredential": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "node-credential",
+        "description": "Agent Node gateway credential; never accepted as a user token."
+      },
+      "runToken": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "run-token",
+        "description": "Short-lived scoped Run Token for MCP tool and knowledge calls; never accepted as a user token."
       }
     },
     "parameters": {
@@ -980,6 +1282,23 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 255
+        }
+      },
+      "QuotaPolicyKey": {
+        "name": "key",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "$ref": "#/components/schemas/QuotaPolicyKey"
+        }
+      },
+      "NotificationId": {
+        "name": "notification_id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "format": "uuid"
         }
       }
     },
@@ -1272,7 +1591,9 @@
         "additionalProperties": false,
         "required": [
           "user",
-          "enterprise"
+          "enterprise",
+          "teams",
+          "projects"
         ],
         "properties": {
           "user": {
@@ -1280,6 +1601,71 @@
           },
           "enterprise": {
             "$ref": "#/components/schemas/EnterpriseProfile"
+          },
+          "teams": {
+            "type": "array",
+            "description": "Active team memberships of the current user.",
+            "items": {
+              "$ref": "#/components/schemas/MeTeamSummary"
+            }
+          },
+          "projects": {
+            "type": "array",
+            "description": "Visible project memberships of the current user.",
+            "items": {
+              "$ref": "#/components/schemas/MeProjectSummary"
+            }
+          }
+        }
+      },
+      "MeTeamSummary": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "name",
+          "slug",
+          "role"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/TeamRole"
+          }
+        }
+      },
+      "MeProjectSummary": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "name",
+          "team_id",
+          "role"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "team_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "role": {
+            "$ref": "#/components/schemas/ProjectRole"
           }
         }
       },
@@ -1828,6 +2214,469 @@
               null
             ],
             "description": "Matched role when the decision is role-based; null when ownership, scope, explicit grant, task responsibility, or deny-by-default determines the result."
+          }
+        }
+      },
+      "RuntimeOwnerType": {
+        "type": "string",
+        "enum": [
+          "user",
+          "team"
+        ]
+      },
+      "RuntimeRegistrationTokenCreate": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "owner_type",
+          "owner_id"
+        ],
+        "properties": {
+          "owner_type": {
+            "$ref": "#/components/schemas/RuntimeOwnerType"
+          },
+          "owner_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "RuntimeRegistrationToken": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "token",
+          "token_type",
+          "owner_type",
+          "owner_id",
+          "created_at",
+          "expires_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "token": {
+            "type": "string",
+            "description": "The one-time token secret; returned once and never logged."
+          },
+          "token_type": {
+            "type": "string",
+            "enum": [
+              "Bearer"
+            ]
+          },
+          "owner_type": {
+            "$ref": "#/components/schemas/RuntimeOwnerType"
+          },
+          "owner_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "RunTokenScope": {
+        "type": "object",
+        "additionalProperties": true,
+        "description": "The human-approved execution scope snapshot copied without widening. Repository, branch, knowledge-collection, allowed-tool, wall-time, and cost limits are populated from the owning C authorization contract when present. A Run Token must not add any permission not present there."
+      },
+      "RunTokenClaims": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "iss",
+          "aud",
+          "jti",
+          "iat",
+          "exp",
+          "token_use",
+          "enterprise_id",
+          "project_id",
+          "runtime_id",
+          "run_id",
+          "agent_id",
+          "project_agent_binding_id",
+          "role",
+          "scope"
+        ],
+        "properties": {
+          "iss": {
+            "type": "string",
+            "format": "uri"
+          },
+          "aud": {
+            "type": "string"
+          },
+          "jti": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "iat": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "exp": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "token_use": {
+            "type": "string",
+            "enum": [
+              "run"
+            ]
+          },
+          "enterprise_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "runtime_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "agent_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "project_agent_binding_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "manager",
+              "worker"
+            ]
+          },
+          "scope": {
+            "$ref": "#/components/schemas/RunTokenScope"
+          }
+        }
+      },
+      "NodeCredentialClaims": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "iss",
+          "aud",
+          "jti",
+          "iat",
+          "exp",
+          "token_use",
+          "enterprise_id",
+          "runtime_id",
+          "owner_type",
+          "owner_id"
+        ],
+        "properties": {
+          "iss": {
+            "type": "string",
+            "format": "uri"
+          },
+          "aud": {
+            "type": "string"
+          },
+          "jti": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "iat": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "exp": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "token_use": {
+            "type": "string",
+            "enum": [
+              "node"
+            ]
+          },
+          "enterprise_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "runtime_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "owner_type": {
+            "$ref": "#/components/schemas/RuntimeOwnerType"
+          },
+          "owner_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "QuotaScopeType": {
+        "type": "string",
+        "enum": [
+          "enterprise",
+          "team",
+          "user"
+        ]
+      },
+      "QuotaPolicyKey": {
+        "type": "string",
+        "minLength": 3,
+        "maxLength": 120,
+        "pattern": "^[a-z][a-z0-9_-]*(\\.[a-z][a-z0-9_-]*)+$",
+        "description": "Dot-separated quota key. The initial catalog is documented in docs/architecture/quota-policies.md."
+      },
+      "QuotaPolicy": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "enterprise_id",
+          "scope_type",
+          "scope_id",
+          "key",
+          "value",
+          "updated_by_user_id",
+          "updated_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "enterprise_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "scope_type": {
+            "$ref": "#/components/schemas/QuotaScopeType"
+          },
+          "scope_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "key": {
+            "$ref": "#/components/schemas/QuotaPolicyKey"
+          },
+          "value": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "updated_by_user_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "QuotaPolicyUpsert": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "scope_type",
+          "scope_id",
+          "value"
+        ],
+        "properties": {
+          "scope_type": {
+            "$ref": "#/components/schemas/QuotaScopeType"
+          },
+          "scope_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "value": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "QuotaPolicyListResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/QuotaPolicy"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "QuotaExceededDetails": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "key",
+          "limit",
+          "current"
+        ],
+        "properties": {
+          "key": {
+            "$ref": "#/components/schemas/QuotaPolicyKey"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "current": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "scope_type": {
+            "$ref": "#/components/schemas/QuotaScopeType"
+          },
+          "scope_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "NotificationType": {
+        "type": "string",
+        "enum": [
+          "task.execution_authorization_requested",
+          "task.review_requested",
+          "task.human_offer",
+          "run.failed",
+          "agent.error",
+          "quota.warning",
+          "schedule.timeout",
+          "system.notice"
+        ]
+      },
+      "NotificationPayload": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "title"
+        ],
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "summary": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 500
+          },
+          "project_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "resource_type": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 80
+          },
+          "resource_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 200
+          }
+        },
+        "description": "Short, non-sensitive display data and navigation references. It must not contain tokens, credentials, full prompts, model output, tool arguments, or unrestricted task/knowledge bodies."
+      },
+      "Notification": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "type",
+          "payload",
+          "created_at",
+          "read_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "type": {
+            "$ref": "#/components/schemas/NotificationType"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/NotificationPayload"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "read_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "NotificationListResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "items",
+          "next_cursor",
+          "unread_count"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Notification"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "unread_count": {
+            "type": "integer",
+            "minimum": 0
           }
         }
       }

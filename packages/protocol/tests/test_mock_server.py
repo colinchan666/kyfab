@@ -66,6 +66,15 @@ def test_mock_login_returns_contract_valid_session() -> None:
     assert response.status_code == 200
     _assert_matches("MeResponse", response.json())
     assert response.json()["enterprise"]["slug"] == "acme"
+    assert response.json()["teams"] == [
+        {
+            "id": "0193f60f-0600-7a57-a6d6-b93353d0694c",
+            "name": "Core Platform",
+            "slug": "core-platform",
+            "role": "owner",
+        }
+    ]
+    assert response.json()["projects"] == []
 
 
 def test_mock_api_requires_bearer_authentication() -> None:
@@ -376,3 +385,106 @@ def test_mock_enterprise_users_team_update_and_permission_query() -> None:
         )
         actions = {event["action"] for event in audit.json()["items"]}
         assert {"enterprise.user_updated", "team.updated"} <= actions
+
+
+def test_mock_credentials_quota_policies_and_inbox() -> None:
+    ada_id = "0193f60f-0600-782e-a20d-ac88d8caede3"
+    team_id = "0193f60f-0600-7a57-a6d6-b93353d0694c"
+    with TestClient(create_mock_app()) as client:
+        tokens = _login(client)
+        auth = {"Authorization": f"Bearer {tokens['access_token']}"}
+
+        token_headers = {**auth, "Idempotency-Key": "mock-runtime-registration-token"}
+        registration = client.post(
+            f"/api/v1/enterprises/{ENTERPRISE_ID}/runtime-registration-tokens",
+            headers=token_headers,
+            json={"owner_type": "user", "owner_id": ada_id},
+        )
+        assert registration.status_code == 201, registration.text
+        _assert_matches("RuntimeRegistrationToken", registration.json())
+        assert registration.json()["owner_id"] == ada_id
+        replay = client.post(
+            f"/api/v1/enterprises/{ENTERPRISE_ID}/runtime-registration-tokens",
+            headers=token_headers,
+            json={"owner_type": "user", "owner_id": ada_id},
+        )
+        assert replay.status_code == 201
+        assert replay.json() == registration.json()
+        team_token = client.post(
+            f"/api/v1/enterprises/{ENTERPRISE_ID}/runtime-registration-tokens",
+            headers={**auth, "Idempotency-Key": "mock-team-runtime-registration-token"},
+            json={"owner_type": "team", "owner_id": team_id},
+        )
+        assert team_token.status_code == 201, team_token.text
+        _assert_matches("RuntimeRegistrationToken", team_token.json())
+
+        policies = client.get(f"/api/v1/enterprises/{ENTERPRISE_ID}/quota-policies", headers=auth)
+        assert policies.status_code == 200, policies.text
+        _assert_matches("QuotaPolicyListResponse", policies.json())
+        assert any(
+            policy["scope_type"] == "team" and policy["key"] == "project.worker_agents"
+            for policy in policies.json()["items"]
+        )
+        filtered = client.get(
+            f"/api/v1/enterprises/{ENTERPRISE_ID}/quota-policies",
+            headers=auth,
+            params={"scope_type": "team", "scope_id": team_id, "key": "project.worker_agents"},
+        )
+        assert filtered.status_code == 200
+        assert len(filtered.json()["items"]) == 1
+
+        policy_headers = {**auth, "Idempotency-Key": "mock-quota-policy-update"}
+        policy_payload = {"scope_type": "team", "scope_id": team_id, "value": 12}
+        quota = client.put(
+            f"/api/v1/enterprises/{ENTERPRISE_ID}/quota-policies/project.worker_agents",
+            headers=policy_headers,
+            json=policy_payload,
+        )
+        assert quota.status_code == 200, quota.text
+        _assert_matches("QuotaPolicy", quota.json())
+        assert quota.json()["value"] == 12
+        quota_replay = client.put(
+            f"/api/v1/enterprises/{ENTERPRISE_ID}/quota-policies/project.worker_agents",
+            headers=policy_headers,
+            json=policy_payload,
+        )
+        assert quota_replay.status_code == 200
+        assert quota_replay.json() == quota.json()
+        quota_conflict = client.put(
+            f"/api/v1/enterprises/{ENTERPRISE_ID}/quota-policies/project.worker_agents",
+            headers=policy_headers,
+            json={**policy_payload, "value": 13},
+        )
+        assert quota_conflict.status_code == 409
+        assert quota_conflict.json()["error"]["code"] == "idempotency_conflict"
+
+        inbox = client.get("/api/v1/me/inbox", headers=auth)
+        assert inbox.status_code == 200, inbox.text
+        _assert_matches("NotificationListResponse", inbox.json())
+        assert inbox.json()["unread_count"] == 1
+        notification = inbox.json()["items"][0]
+        assert notification["read_at"] is None
+
+        read_headers = {**auth, "Idempotency-Key": "mock-read-notification"}
+        read = client.post(f"/api/v1/me/inbox/{notification['id']}/read", headers=read_headers)
+        assert read.status_code == 200, read.text
+        assert read.json()["read_at"] is not None
+        _assert_matches("Notification", read.json())
+        read_replay = client.post(
+            f"/api/v1/me/inbox/{notification['id']}/read", headers=read_headers
+        )
+        assert read_replay.status_code == 200
+        assert read_replay.json() == read.json()
+
+        after_read = client.get("/api/v1/me/inbox", headers=auth)
+        assert after_read.status_code == 200
+        assert after_read.json()["unread_count"] == 0
+        unread_only = client.get("/api/v1/me/inbox", headers=auth, params={"unread_only": "true"})
+        assert unread_only.status_code == 200
+        assert unread_only.json()["items"] == []
+        _assert_matches("NotificationListResponse", unread_only.json())
+        missing = client.post(
+            "/api/v1/me/inbox/00000000-0000-4000-8000-000000000000/read",
+            headers={**auth, "Idempotency-Key": "mock-read-missing-notification"},
+        )
+        assert missing.status_code == 404

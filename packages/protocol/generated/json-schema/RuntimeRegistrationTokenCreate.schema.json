@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/a/0.1.0-w2-draft/RuntimeRegistrationTokenCreate.schema.json",
+  "title": "RuntimeRegistrationTokenCreate",
+  "$defs": {
+    "RuntimeOwnerType": {
+      "type": "string",
+      "enum": [
+        "user",
+        "team"
+      ]
+    },
+    "RuntimeRegistrationTokenCreate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "owner_type",
+        "owner_id"
+      ],
+      "properties": {
+        "owner_type": {
+          "$ref": "#/$defs/RuntimeOwnerType"
+        },
+        "owner_id": {
+          "type": "string",
+          "format": "uuid"
+        }
+      }
+    }
+  },
+  "$ref": "#/$defs/RuntimeRegistrationTokenCreate"
+}
