@@ -50,12 +50,14 @@ if ! "$KCADM" get "realms/${REALM}" >/dev/null 2>&1; then
     -s enabled=true \
     -s sslRequired=NONE \
     -s verifyEmail=false \
-    -s registrationAllowed=false >/dev/null
+    -s registrationAllowed=false \
+    -s loginWithEmailAllowed=true >/dev/null
 else
   "$KCADM" update "realms/${REALM}" \
     -s sslRequired=NONE \
     -s verifyEmail=false \
-    -s registrationAllowed=false >/dev/null
+    -s registrationAllowed=false \
+    -s loginWithEmailAllowed=true >/dev/null
 fi
 
 redirect_uris="[\"${CONTROL_PLANE_BASE_URL}/api/v1/auth/oidc/callback\",\"http://127.0.0.1:8000/api/v1/auth/oidc/callback\"]"

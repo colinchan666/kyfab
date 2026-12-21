@@ -106,6 +106,28 @@ The smoke test simulates the browser login form, then exercises ticket
 exchange, `/me`, refresh rotation, and logout. It prints only a summary and
 does not print tokens or passwords.
 
+## Login entry points (read this first)
+
+The Keycloak admin console URL `/admin/` authenticates in the **master** realm.
+`ada@example.com` is a normal user in the **kyfab** realm, not a master
+administrator, so trying `ada` or `ada@example.com` there reports
+"Invalid username or password". That is expected and is not a bad test-user
+password.
+
+- **Normal test-user login**: use the app-initiated OIDC flow (or run
+  `make keycloak-smoke`). Both use the `kyfab` realm. Login with the email
+  `ada@example.com` has been verified as well as login with `ada`.
+- **User account console**: `http://<vm-ip>:8080/realms/kyfab/account/`.
+- **Keycloak administration**: `http://<vm-ip>:8080/admin/`, username `admin`.
+  Read the generated bootstrap password on the VM:
+
+  ```bash
+  ssh root@<vm-ip> 'grep -E "^KC_BOOTSTRAP_ADMIN_(USERNAME|PASSWORD)=" /etc/kyfab/keycloak.env'
+  ```
+
+  The admin console always authenticates against the master realm; a
+  `kyfab` realm user is not an admin account.
+
 ## Inspecting the provider
 
 ```bash
@@ -120,8 +142,10 @@ Discovery (from the host):
 curl -fsS http://10.10.0.1:8080/realms/kyfab/.well-known/openid-configuration
 ```
 
-The Keycloak admin console is at `http://<vm-ip>:8080/admin/`. Admin and test
-user credentials are only in `/etc/kyfab/keycloak.env` on the VM.
+The Keycloak admin console is at `http://<vm-ip>:8080/admin/`; use the master
+realm bootstrap admin described above. Admin and test-user credentials are in
+`/etc/kyfab/keycloak.env` on the VM; the OIDC client secret is in
+`/etc/kyfab/keycloak-app.env`.
 
 ## Files
 
