@@ -4,7 +4,7 @@
 
 Kyfab is a **source-available** enterprise project collaboration workbench built on [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH).
 
-**Status:** Repository bootstrap, Phase 1 planning, architecture baseline, the initial control-plane platform bootstrap, and the A-03 OIDC login/session backend. Other product domain features are not implemented yet.
+**Status:** Repository bootstrap, Phase 1 planning, architecture baseline, the initial control-plane platform bootstrap, the A-03 OIDC login/session backend, and the A-04 enterprise/team/user governance slice. Other product domain features are not implemented yet.
 
 **DSH baseline:** Phase 1 targets **DSH `v0.3.0-rc.4`**. See [ADR 0001](docs/adr/0001-dsh-baseline-v0.3.0-rc.4.md).
 
@@ -142,6 +142,7 @@ The project uses DSH under its MIT license. DSH code and DSH-derived files keep 
 - [A-06 service credentials](docs/architecture/service-credentials.md)
 - [A-07 quota policies](docs/architecture/quota-policies.md)
 - [A-09 notifications and inbox](docs/architecture/notifications.md)
+- [IAM governance design (A-04)](docs/architecture/iam-management.md)
 - [OIDC backend session decision](docs/adr/0003-oidc-backend-session-flow.md)
 - [Protocol pipeline decision](docs/adr/0004-protocol-pipeline.md)
 - [VMware development VM guide](deploy/vm/README.md)

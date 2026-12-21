@@ -9,6 +9,7 @@ from kyfab.api.errors import register_exception_handlers
 from kyfab.api.middleware import request_id_middleware
 from kyfab.api.routes.auth import router as auth_router
 from kyfab.api.routes.health import router as health_router
+from kyfab.api.routes.iam import router as iam_router
 from kyfab.api.routes.me import router as me_router
 from kyfab.core.config import Settings, get_settings
 from kyfab.core.health import build_health_service
@@ -54,6 +55,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(health_router)
     application.include_router(auth_router, prefix=f"{prefix}/auth")
     application.include_router(me_router, prefix=prefix)
+    application.include_router(iam_router, prefix=prefix)
     application.state.oidc_client = OIDCClient(resolved_settings)
     return application
 

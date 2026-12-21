@@ -3,9 +3,9 @@
 Python 3.12+ modular monolith for Kyfab. This directory is the shared platform
 base owned by A; B and C add their domain modules under `src/kyfab/modules/`.
 
-> Status: platform bootstrap (A-01/A-02) plus the A-03 OIDC login and session
-> path. Other domain APIs are not yet in place. The final project license is
-> still pending.
+> Status: platform bootstrap (A-01/A-02), the A-03 OIDC login and session path,
+> and the A-04 enterprise/team/user/member governance slice. Other domain APIs are
+> not yet in place. The final project license is still pending.
 
 ## Quick start
 
@@ -68,6 +68,14 @@ OIDC is disabled until `KYFAB_OIDC_ISSUER`, `KYFAB_OIDC_CLIENT_ID`,
 `KYFAB_OIDC_CLIENT_SECRET`, the provider callback URI, and the desktop redirect
 URI are configured. For a verified local provider, see the
 [Keycloak M1 OIDC guide](../../deploy/vm/keycloak/README.md).
+
+## IAM governance (A-04)
+
+The A-04 slice adds tenant-scoped enterprise reads/updates, the enterprise user
+directory with role/status management, team and team-member management, cursor
+pagination, idempotent writes, and enterprise audit-event reads. See the
+[IAM management design](../../docs/architecture/iam-management.md) for the
+authorization matrix, idempotency semantics, and audit actions.
 
 ## Commands
 
@@ -183,6 +191,7 @@ Cross-module boundaries:
 - [Data model](../../docs/architecture/data-model.md)
 - [Interface contracts](../../docs/architecture/interface-contracts.md)
 - [Desktop OIDC login and sessions](../../docs/architecture/authentication.md)
+- [IAM management design](../../docs/architecture/iam-management.md)
 - [Development standards](../../docs/engineering/development-standards.md)
 - [A workstream](../../docs/planning/workstreams/a-platform.md)
 - [VMware development VM](../../deploy/vm/README.md)

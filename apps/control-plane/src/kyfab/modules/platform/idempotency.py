@@ -1,0 +1,125 @@
+"""Database-backed idempotency for A-owned write endpoints."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Any, cast
+
+from pydantic import BaseModel
+from sqlalchemy import select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from kyfab.api.errors import AppError
+from kyfab.core.ids import new_id
+from kyfab.modules.platform.models import IdempotencyKey
+
+DEFAULT_IDEMPOTENCY_TTL_SECONDS = 24 * 60 * 60
+_ACTOR_TYPE = "user"
+
+
+@dataclass(frozen=True, slots=True)
+class IdempotencyClaim:
+    """An idempotency row claimed by this request, or an existing replay."""
+
+    record: IdempotencyKey
+    is_new: bool
+
+
+def request_fingerprint(payload: BaseModel | None = None) -> str:
+    """Hash the canonical JSON representation of a request payload."""
+
+    value: Any = payload.model_dump(mode="json") if payload is not None else None
+    encoded = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+async def claim_idempotency(
+    session: AsyncSession,
+    *,
+    enterprise_id: str,
+    actor_id: str,
+    scope: str,
+    key: str,
+    request_hash: str,
+    ttl_seconds: int = DEFAULT_IDEMPOTENCY_TTL_SECONDS,
+) -> IdempotencyClaim:
+    """Claim a key inside the current transaction, or return its stored result."""
+
+    now = _utcnow()
+    inserted = await session.scalar(
+        pg_insert(IdempotencyKey)
+        .values(
+            id=new_id(),
+            enterprise_id=enterprise_id,
+            actor_type=_ACTOR_TYPE,
+            actor_id=actor_id,
+            scope=scope,
+            key=key,
+            request_hash=request_hash,
+            response_status=None,
+            response_body=None,
+            created_at=now,
+            expires_at=now + timedelta(seconds=ttl_seconds),
+        )
+        .on_conflict_do_nothing(
+            index_elements=["enterprise_id", "actor_type", "actor_id", "scope", "key"]
+        )
+        .returning(IdempotencyKey)
+    )
+    if inserted is not None:
+        return IdempotencyClaim(record=cast(IdempotencyKey, inserted), is_new=True)
+
+    existing = await session.scalar(
+        select(IdempotencyKey).where(
+            IdempotencyKey.enterprise_id == enterprise_id,
+            IdempotencyKey.actor_type == _ACTOR_TYPE,
+            IdempotencyKey.actor_id == actor_id,
+            IdempotencyKey.scope == scope,
+            IdempotencyKey.key == key,
+        )
+    )
+    if existing is None:
+        raise AppError(
+            "idempotency_conflict",
+            "Idempotency-Key is already in use",
+            status_code=409,
+        )
+    if existing.request_hash != request_hash:
+        raise AppError(
+            "idempotency_conflict",
+            "Idempotency-Key was reused with a different request",
+            status_code=409,
+        )
+    if existing.response_status is None:
+        raise AppError(
+            "idempotency_conflict",
+            "Idempotency request is still in progress",
+            status_code=409,
+        )
+    return IdempotencyClaim(record=existing, is_new=False)
+
+
+async def store_idempotency_result(
+    session: AsyncSession,
+    claim: IdempotencyClaim,
+    *,
+    status_code: int,
+    body: dict[str, Any] | None,
+) -> None:
+    """Attach the response to a newly claimed idempotency record."""
+
+    if not claim.is_new:
+        return
+    await session.execute(
+        update(IdempotencyKey)
+        .where(IdempotencyKey.id == claim.record.id)
+        .values(response_status=status_code, response_body=body)
+    )

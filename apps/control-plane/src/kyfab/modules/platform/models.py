@@ -1,0 +1,95 @@
+"""A-owned platform records used by IAM governance endpoints."""
+
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy import JSON, DateTime, ForeignKey, Index, Integer, String, UniqueConstraint, func
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.types import Uuid
+
+from kyfab.core.database import Base
+from kyfab.core.ids import new_id
+
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+class AuditEvent(Base):
+    """Append-only enterprise governance audit row."""
+
+    __tablename__ = "audit_events"
+    __table_args__ = (
+        Index("ix_platform_audit_events_enterprise_occurred", "enterprise_id", "occurred_at"),
+        {"schema": "platform"},
+    )
+
+    id: Mapped[str] = mapped_column(Uuid(as_uuid=False), primary_key=True, default=new_id)
+    enterprise_id: Mapped[str] = mapped_column(
+        Uuid(as_uuid=False),
+        ForeignKey("iam.enterprises.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    team_id: Mapped[str | None] = mapped_column(Uuid(as_uuid=False), nullable=True)
+    project_id: Mapped[str | None] = mapped_column(Uuid(as_uuid=False), nullable=True)
+    actor_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    actor_id: Mapped[str] = mapped_column(String(200), nullable=False)
+    action: Mapped[str] = mapped_column(String(100), nullable=False)
+    resource_type: Mapped[str] = mapped_column(String(60), nullable=False)
+    resource_id: Mapped[str] = mapped_column(String(200), nullable=False)
+    result: Mapped[str] = mapped_column(String(20), nullable=False)
+    metadata_: Mapped[dict[str, Any]] = mapped_column(
+        "metadata",
+        JSON().with_variant(JSONB, "postgresql"),
+        nullable=False,
+        default=dict,
+    )
+    occurred_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=_utcnow,
+        server_default=func.now(),
+    )
+
+
+class IdempotencyKey(Base):
+    """Stored result for one scoped ``Idempotency-Key``."""
+
+    __tablename__ = "idempotency_keys"
+    __table_args__ = (
+        UniqueConstraint(
+            "enterprise_id",
+            "actor_type",
+            "actor_id",
+            "scope",
+            "key",
+            name="uq_platform_idempotency_actor_scope_key",
+        ),
+        Index("ix_platform_idempotency_expires_at", "expires_at"),
+        {"schema": "platform"},
+    )
+
+    id: Mapped[str] = mapped_column(Uuid(as_uuid=False), primary_key=True, default=new_id)
+    enterprise_id: Mapped[str] = mapped_column(
+        Uuid(as_uuid=False),
+        ForeignKey("iam.enterprises.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    actor_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    actor_id: Mapped[str] = mapped_column(String(200), nullable=False)
+    scope: Mapped[str] = mapped_column(String(255), nullable=False)
+    key: Mapped[str] = mapped_column(String(255), nullable=False)
+    request_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    response_status: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    response_body: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"),
+        nullable=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=_utcnow,
+        server_default=func.now(),
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
