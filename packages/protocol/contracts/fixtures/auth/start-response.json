@@ -1,0 +1,4 @@
+{
+  "authorization_url": "https://idp.example.test/authorize?response_type=code&client_id=kyfab-desktop&redirect_uri=http%3A%2F%2Flocalhost%3A8000%2Fapi%2Fv1%2Fauth%2Foidc%2Fcallback&scope=openid%20email%20profile&state=fixture-state&nonce=fixture-nonce&code_challenge=fixture-challenge&code_challenge_method=S256",
+  "expires_at": "2026-12-21T08:10:00Z"
+}

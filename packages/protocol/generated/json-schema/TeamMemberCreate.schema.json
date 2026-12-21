@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/a/0.1.0-w2-draft/TeamMemberCreate.schema.json",
+  "title": "TeamMemberCreate",
+  "$defs": {
+    "TeamMemberCreate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "user_id"
+      ],
+      "properties": {
+        "user_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "role": {
+          "$ref": "#/$defs/TeamRole",
+          "default": "member"
+        }
+      }
+    },
+    "TeamRole": {
+      "type": "string",
+      "enum": [
+        "owner",
+        "admin",
+        "member"
+      ]
+    }
+  },
+  "$ref": "#/$defs/TeamMemberCreate"
+}

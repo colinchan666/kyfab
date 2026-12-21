@@ -1,0 +1,54 @@
+{
+  "fixtures": [
+    {
+      "name": "error-envelope",
+      "schema": "ErrorEnvelope",
+      "file": "common/error-envelope.json"
+    },
+    {
+      "name": "oidc-login-start",
+      "schema": "OIDCLoginStartResponse",
+      "file": "auth/start-response.json"
+    },
+    {
+      "name": "token-response",
+      "schema": "TokenResponse",
+      "file": "auth/token-response.json"
+    },
+    {
+      "name": "me",
+      "schema": "MeResponse",
+      "file": "auth/me.json"
+    },
+    {
+      "name": "enterprise",
+      "schema": "Enterprise",
+      "file": "iam/enterprise.json"
+    },
+    {
+      "name": "team-list",
+      "schema": "TeamListResponse",
+      "file": "iam/teams.json"
+    },
+    {
+      "name": "team-member-list",
+      "schema": "TeamMemberListResponse",
+      "file": "iam/team-members.json"
+    },
+    {
+      "name": "audit-event-list",
+      "schema": "AuditEventListResponse",
+      "file": "audit/audit-events.json"
+    },
+    {
+      "name": "domain-event",
+      "schema": "DomainEventEnvelope",
+      "file": "events/domain-event.json"
+    },
+    {
+      "name": "outbox-event",
+      "schema": "OutboxEvent",
+      "file": "events/outbox-event.json"
+    }
+  ]
+}

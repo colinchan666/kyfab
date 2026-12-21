@@ -1,0 +1,16 @@
+{
+  "error": {
+    "code": "validation_failed",
+    "message": "Request validation failed",
+    "details": {
+      "errors": [
+        {
+          "loc": ["body", "client_state"],
+          "type": "string_too_short",
+          "msg": "String should have at least 16 characters"
+        }
+      ]
+    },
+    "request_id": "0193f60f-0600-7000-8a00-000000000001"
+  }
+}

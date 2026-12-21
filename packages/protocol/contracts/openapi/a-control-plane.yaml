@@ -1,0 +1,856 @@
+openapi: 3.1.0
+info:
+  title: Kyfab control plane — A-owned contract slice
+  version: 0.1.0-w2-draft
+  description: |
+    A-owned public control-plane slices for the W2 contract cut: shared
+    envelopes, desktop OIDC/session endpoints, the current A-03 `/me`
+    summary, enterprise/team membership APIs, and audit-event reads.
+
+    The semantic source is docs/architecture/interface-contracts.md and
+    docs/architecture/authentication.md. B-19 and C-16 add their own slices
+    separately; X-01 composes them into the complete contract cut.
+  x-contract-owner: A
+  x-contract-status: w2-draft
+  x-contract-change-control: docs/architecture/interface-contracts.md
+servers:
+  - url: http://127.0.0.1:4010
+    description: X-01 mock server
+  - url: http://127.0.0.1:8000
+    description: Local control-plane
+security:
+  - bearerAuth: []
+tags:
+  - name: auth
+    description: Desktop OIDC login and opaque control-plane sessions
+  - name: identity
+    description: Current user and enterprise context
+  - name: enterprises
+    description: Enterprise and team administration
+  - name: teams
+    description: Team membership administration
+  - name: audit
+    description: Enterprise governance audit
+paths:
+  /api/v1/auth/oidc/start:
+    post:
+      tags: [auth]
+      operationId: startOidcLogin
+      summary: Start desktop OIDC Authorization Code + PKCE login
+      description: |
+        Creates a short-lived, single-use login transaction. The desktop must
+        generate a fresh high-entropy client_state and verify it when the deep
+        link returns. This endpoint has no bearer authentication.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OIDCLoginStartRequest"
+      responses:
+        "200":
+          description: OIDC authorization URL created
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OIDCLoginStartResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+  /api/v1/auth/oidc/callback:
+    get:
+      tags: [auth]
+      operationId: finishOidcLogin
+      summary: Consume the OIDC callback and redirect to the desktop deep link
+      description: |
+        The browser reaches this endpoint through the OIDC provider. On
+        success the response is a 302 to the configured custom-scheme deep
+        link. Only a one-time ticket and client_state are included; provider
+        tokens and control-plane tokens are never placed in the URL.
+      security: []
+      parameters:
+        - name: code
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: state
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: error
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "302":
+          description: Redirect to the desktop deep link
+          headers:
+            Location:
+              description: Deep link containing ticket and client_state
+              schema:
+                type: string
+                format: uri
+            Cache-Control:
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+  /api/v1/auth/session/exchange:
+    post:
+      tags: [auth]
+      operationId: exchangeLoginTicket
+      summary: Exchange a deep-link ticket for opaque session tokens
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SessionExchangeRequest"
+      responses:
+        "200":
+          description: Opaque access and refresh token pair
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/auth/session/refresh:
+    post:
+      tags: [auth]
+      operationId: refreshSession
+      summary: Rotate access and refresh tokens
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SessionRefreshRequest"
+      responses:
+        "200":
+          description: Rotated opaque token pair
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/auth/logout:
+    post:
+      tags: [auth]
+      operationId: logout
+      summary: Revoke the current session
+      responses:
+        "204":
+          description: Session revoked
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /api/v1/me:
+    get:
+      tags: [identity]
+      operationId: getMe
+      summary: Current user and enterprise summary
+      description: |
+        A-03 returns user and enterprise. Team and visible-project summaries
+        are added by A-04 on the same path.
+      responses:
+        "200":
+          description: Current user and enterprise
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /api/v1/enterprises/{enterprise_id}:
+    parameters:
+      - $ref: "#/components/parameters/EnterpriseId"
+    get:
+      tags: [enterprises]
+      operationId: getEnterprise
+      summary: Read enterprise settings
+      description: Any active member of the enterprise may read. The server derives tenant scope from the bearer session.
+      responses:
+        "200":
+          description: Enterprise
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Enterprise"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      tags: [enterprises]
+      operationId: updateEnterprise
+      summary: Update enterprise name or settings
+      description: Requires enterprise owner/admin.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EnterpriseUpdate"
+      responses:
+        "200":
+          description: Updated enterprise
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Enterprise"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /api/v1/enterprises/{enterprise_id}/teams:
+    parameters:
+      - $ref: "#/components/parameters/EnterpriseId"
+    get:
+      tags: [enterprises]
+      operationId: listTeams
+      summary: List teams in an enterprise
+      description: Enterprise members may list teams. The response is cursor paginated.
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: Team page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TeamListResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    post:
+      tags: [enterprises]
+      operationId: createTeam
+      summary: Create a team
+      description: Requires enterprise owner/admin. Idempotency-Key is required.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TeamCreate"
+      responses:
+        "201":
+          description: Team created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Team"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /api/v1/teams/{team_id}/members:
+    parameters:
+      - $ref: "#/components/parameters/TeamId"
+    get:
+      tags: [teams]
+      operationId: listTeamMembers
+      summary: List team members
+      description: Team members may list members of their team.
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: Team member page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TeamMemberListResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    post:
+      tags: [teams]
+      operationId: addTeamMember
+      summary: Add an enterprise user to a team
+      description: Requires team owner/admin.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TeamMemberCreate"
+      responses:
+        "201":
+          description: Team member created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TeamMember"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /api/v1/teams/{team_id}/members/{user_id}:
+    parameters:
+      - $ref: "#/components/parameters/TeamId"
+      - $ref: "#/components/parameters/UserId"
+    patch:
+      tags: [teams]
+      operationId: updateTeamMember
+      summary: Change a team member role
+      description: Requires team owner/admin.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TeamMemberUpdate"
+      responses:
+        "200":
+          description: Updated team member
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TeamMember"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+    delete:
+      tags: [teams]
+      operationId: removeTeamMember
+      summary: Remove a member from a team
+      description: Requires team owner/admin.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "204":
+          description: Team member removed
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/enterprises/{enterprise_id}/audit-events:
+    parameters:
+      - $ref: "#/components/parameters/EnterpriseId"
+    get:
+      tags: [audit]
+      operationId: listEnterpriseAuditEvents
+      summary: List enterprise governance audit events
+      description: Requires enterprise owner/admin. Audit rows are append-only and cursor paginated.
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: Audit event page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditEventListResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: opaque
+      description: Opaque control-plane access token from A-03 session exchange/refresh.
+  parameters:
+    EnterpriseId:
+      name: enterprise_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    TeamId:
+      name: team_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    UserId:
+      name: user_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    Limit:
+      name: limit
+      in: query
+      required: false
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 200
+        default: 50
+    Cursor:
+      name: cursor
+      in: query
+      required: false
+      schema:
+        type: string
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 255
+  responses:
+    ValidationError:
+      description: Request validation failed
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    Unauthorized:
+      description: Missing or invalid bearer/refresh credential
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    Forbidden:
+      description: The authenticated actor lacks the required permission
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    NotFound:
+      description: Resource not found in the caller's tenant scope
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    Conflict:
+      description: Resource state, version, or idempotency conflict
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    ServiceUnavailable:
+      description: A required platform dependency or OIDC provider is unavailable
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+  schemas:
+    ErrorDetail:
+      type: object
+      additionalProperties: false
+      required: [code, message, details, request_id]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        details:
+          type: object
+          additionalProperties: true
+        request_id:
+          type: string
+    ErrorEnvelope:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          $ref: "#/components/schemas/ErrorDetail"
+    Actor:
+      type: object
+      additionalProperties: false
+      required: [type, id]
+      properties:
+        type:
+          type: string
+          enum: [user, agent, system]
+        id:
+          type: string
+    OIDCLoginStartRequest:
+      type: object
+      additionalProperties: false
+      required: [enterprise_slug, client_state]
+      properties:
+        enterprise_slug:
+          type: string
+          minLength: 1
+          maxLength: 80
+          pattern: "^[a-z0-9][a-z0-9-]*$"
+        client_state:
+          type: string
+          minLength: 16
+          maxLength: 500
+          description: Fresh desktop-generated value that must match the pending deep link.
+    OIDCLoginStartResponse:
+      type: object
+      additionalProperties: false
+      required: [authorization_url, expires_at]
+      properties:
+        authorization_url:
+          type: string
+          format: uri
+        expires_at:
+          type: string
+          format: date-time
+    SessionExchangeRequest:
+      type: object
+      additionalProperties: false
+      required: [ticket]
+      properties:
+        ticket:
+          type: string
+          minLength: 1
+          maxLength: 200
+    SessionRefreshRequest:
+      type: object
+      additionalProperties: false
+      required: [refresh_token]
+      properties:
+        refresh_token:
+          type: string
+          minLength: 1
+          maxLength: 200
+    TokenResponse:
+      type: object
+      additionalProperties: false
+      required: [access_token, refresh_token, token_type, expires_in, refresh_expires_in]
+      properties:
+        access_token:
+          type: string
+        refresh_token:
+          type: string
+        token_type:
+          type: string
+          enum: [Bearer]
+        expires_in:
+          type: integer
+          minimum: 1
+        refresh_expires_in:
+          type: integer
+          minimum: 1
+    UserProfile:
+      type: object
+      additionalProperties: false
+      required: [id, enterprise_id, email, display_name, enterprise_role]
+      properties:
+        id:
+          type: string
+          format: uuid
+        enterprise_id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        display_name:
+          type: string
+        enterprise_role:
+          $ref: "#/components/schemas/EnterpriseRole"
+    EnterpriseProfile:
+      type: object
+      additionalProperties: false
+      required: [id, name, slug]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        slug:
+          type: string
+    MeResponse:
+      type: object
+      additionalProperties: false
+      required: [user, enterprise]
+      properties:
+        user:
+          $ref: "#/components/schemas/UserProfile"
+        enterprise:
+          $ref: "#/components/schemas/EnterpriseProfile"
+    EnterpriseRole:
+      type: string
+      enum: [owner, admin, member]
+    TeamRole:
+      type: string
+      enum: [owner, admin, member]
+    EnterpriseStatus:
+      type: string
+      enum: [active, disabled]
+    TeamStatus:
+      type: string
+      enum: [active, archived]
+    UserStatus:
+      type: string
+      enum: [active, disabled]
+    Enterprise:
+      type: object
+      additionalProperties: false
+      required: [id, name, slug, status, settings, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        slug:
+          type: string
+        status:
+          $ref: "#/components/schemas/EnterpriseStatus"
+        settings:
+          type: object
+          additionalProperties: true
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    EnterpriseUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        settings:
+          type: object
+          additionalProperties: true
+    Team:
+      type: object
+      additionalProperties: false
+      required: [id, enterprise_id, name, slug, status, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        enterprise_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        slug:
+          type: string
+        status:
+          $ref: "#/components/schemas/TeamStatus"
+        created_at:
+          type: string
+          format: date-time
+    TeamCreate:
+      type: object
+      additionalProperties: false
+      required: [name, slug]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        slug:
+          type: string
+          minLength: 1
+          maxLength: 80
+          pattern: "^[a-z0-9][a-z0-9-]*$"
+    TeamMember:
+      type: object
+      additionalProperties: false
+      required: [id, enterprise_id, team_id, user_id, role, created_at, user]
+      properties:
+        id:
+          type: string
+          format: uuid
+        enterprise_id:
+          type: string
+          format: uuid
+        team_id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+          format: uuid
+        role:
+          $ref: "#/components/schemas/TeamRole"
+        created_at:
+          type: string
+          format: date-time
+        user:
+          $ref: "#/components/schemas/UserProfile"
+    TeamMemberCreate:
+      type: object
+      additionalProperties: false
+      required: [user_id]
+      properties:
+        user_id:
+          type: string
+          format: uuid
+        role:
+          $ref: "#/components/schemas/TeamRole"
+          default: member
+    TeamMemberUpdate:
+      type: object
+      additionalProperties: false
+      required: [role]
+      properties:
+        role:
+          $ref: "#/components/schemas/TeamRole"
+    TeamListResponse:
+      type: object
+      additionalProperties: false
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Team"
+        next_cursor:
+          type: [string, "null"]
+    TeamMemberListResponse:
+      type: object
+      additionalProperties: false
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/TeamMember"
+        next_cursor:
+          type: [string, "null"]
+    AuditEvent:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - enterprise_id
+        - actor_type
+        - actor_id
+        - action
+        - resource_type
+        - resource_id
+        - result
+        - metadata
+        - occurred_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        enterprise_id:
+          type: string
+          format: uuid
+        team_id:
+          type: [string, "null"]
+          format: uuid
+        project_id:
+          type: [string, "null"]
+          format: uuid
+        actor_type:
+          type: string
+          enum: [user, agent, system]
+        actor_id:
+          type: string
+        action:
+          type: string
+        resource_type:
+          type: string
+        resource_id:
+          type: string
+        result:
+          type: string
+        metadata:
+          type: object
+          additionalProperties: true
+        occurred_at:
+          type: string
+          format: date-time
+    AuditEventListResponse:
+      type: object
+      additionalProperties: false
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/AuditEvent"
+        next_cursor:
+          type: [string, "null"]

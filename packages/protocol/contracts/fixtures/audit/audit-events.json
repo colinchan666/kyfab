@@ -1,0 +1,21 @@
+{
+  "items": [
+    {
+      "id": "0193f60f-0600-71fa-84b0-093911f52d91",
+      "enterprise_id": "0193f60f-0600-73ba-8dba-25e5d557e71d",
+      "team_id": null,
+      "project_id": null,
+      "actor_type": "user",
+      "actor_id": "0193f60f-0600-782e-a20d-ac88d8caede3",
+      "action": "team.created",
+      "resource_type": "team",
+      "resource_id": "0193f60f-0600-7a57-a6d6-b93353d0694c",
+      "result": "success",
+      "metadata": {
+        "slug": "core-platform"
+      },
+      "occurred_at": "2026-12-18T08:05:00Z"
+    }
+  ],
+  "next_cursor": null
+}

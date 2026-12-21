@@ -1,0 +1,141 @@
+asyncapi: 3.1.0
+info:
+  title: Kyfab platform domain-event envelope
+  version: 0.1.0-w2-draft
+  description: |
+    A-owned common envelope for Kyfab domain events. B-19 and C-16 add the
+    concrete event channels and payload schemas for Agent, Run, Task,
+    Knowledge, and messaging. The envelope is the cross-role dependency;
+    consumers deduplicate by event_id and re-read current state by subject.
+  x-contract-owner: A
+  x-contract-status: w2-draft
+channels:
+  domainEvents:
+    address: kyfab.domain.events
+    description: Common domain-event stream consumed by projections and workers.
+    messages:
+      DomainEvent:
+        $ref: "#/components/messages/DomainEvent"
+operations:
+  receiveDomainEvents:
+    action: receive
+    channel:
+      $ref: "#/channels/domainEvents"
+    messages:
+      - $ref: "#/channels/domainEvents/messages/DomainEvent"
+    summary: Receive domain events
+components:
+  messages:
+    DomainEvent:
+      name: DomainEvent
+      title: Kyfab domain event
+      summary: Common envelope used by domain events
+      payload:
+        $ref: "#/components/schemas/DomainEventEnvelope"
+  schemas:
+    EventActor:
+      type: object
+      additionalProperties: false
+      required: [type, id]
+      properties:
+        type:
+          type: string
+          enum: [user, agent, system]
+        id:
+          type: string
+    EventSubject:
+      type: object
+      additionalProperties: false
+      required: [type, id]
+      properties:
+        type:
+          type: string
+        id:
+          type: string
+    DomainEventEnvelope:
+      type: object
+      additionalProperties: false
+      required:
+        - event_id
+        - type
+        - version
+        - occurred_at
+        - enterprise_id
+        - actor
+        - subject
+        - data
+      properties:
+        event_id:
+          type: string
+          format: uuid
+          description: Globally unique event identifier; consumers deduplicate by this value.
+        type:
+          type: string
+          minLength: 1
+          description: Domain event type, for example task.execution_authorized or run.completed.
+        version:
+          type: integer
+          minimum: 1
+        occurred_at:
+          type: string
+          format: date-time
+        enterprise_id:
+          type: string
+          format: uuid
+        project_id:
+          type: [string, "null"]
+          format: uuid
+        actor:
+          $ref: "#/components/schemas/EventActor"
+        subject:
+          $ref: "#/components/schemas/EventSubject"
+        correlation_id:
+          type: [string, "null"]
+        causation_id:
+          type: [string, "null"]
+        data:
+          type: object
+          additionalProperties: true
+          description: Event-specific payload as defined by the owning domain slice.
+    OutboxEvent:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - enterprise_id
+        - aggregate_type
+        - aggregate_id
+        - type
+        - version
+        - payload
+        - occurred_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        enterprise_id:
+          type: string
+          format: uuid
+        aggregate_type:
+          type: string
+        aggregate_id:
+          type: string
+        type:
+          type: string
+        version:
+          type: integer
+          minimum: 1
+        payload:
+          type: object
+          additionalProperties: true
+        occurred_at:
+          type: string
+          format: date-time
+        published_at:
+          type: [string, "null"]
+          format: date-time
+        attempts:
+          type: integer
+          minimum: 0
+        last_error:
+          type: [string, "null"]

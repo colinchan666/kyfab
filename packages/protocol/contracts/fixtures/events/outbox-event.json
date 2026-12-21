@@ -1,0 +1,16 @@
+{
+  "id": "0193f60f-0600-744b-b609-89bcaa9e0d31",
+  "enterprise_id": "0193f60f-0600-73ba-8dba-25e5d557e71d",
+  "aggregate_type": "task",
+  "aggregate_id": "0193f60f-0600-7000-8000-000000000011",
+  "type": "task.execution_authorized",
+  "version": 1,
+  "payload": {
+    "task_id": "0193f60f-0600-7000-8000-000000000011",
+    "authorization_id": "0193f60f-0600-7000-8000-000000000014"
+  },
+  "occurred_at": "2026-12-18T08:04:00Z",
+  "published_at": null,
+  "attempts": 0,
+  "last_error": null
+}

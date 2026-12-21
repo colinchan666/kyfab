@@ -6,6 +6,8 @@
 
 ## 1. 通用约定
 
+> **A 公共契约边界：** B-19/C-16 是 B/C 各自拥有的契约切片，不依赖 A 的实现任务；但它们使用 X-01 发布的 A 公共契约（错误信封、actor、认证约定、分页/幂等、领域事件信封等），不得另写一份近似定义。完整 W2 contract cut 以 B-19、C-16 和 A 切片合并评审通过为准。A 第一切片见 [`packages/protocol`](../../packages/protocol/README.md)。
+
 - Base path：`/api/v1`。JSON 使用 UTF-8；字段名 `snake_case`；未知字段默认拒绝。
 - ID：UUIDv7 字符串。时间：RFC3339 UTC（如 `2026-12-18T08:00:00Z`）。
 - 枚举：小写 `snake_case`，与状态机文档一致。

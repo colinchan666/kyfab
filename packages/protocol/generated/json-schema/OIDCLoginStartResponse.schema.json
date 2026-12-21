@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/a/0.1.0-w2-draft/OIDCLoginStartResponse.schema.json",
+  "title": "OIDCLoginStartResponse",
+  "$defs": {
+    "OIDCLoginStartResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "authorization_url",
+        "expires_at"
+      ],
+      "properties": {
+        "authorization_url": {
+          "type": "string",
+          "format": "uri"
+        },
+        "expires_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    }
+  },
+  "$ref": "#/$defs/OIDCLoginStartResponse"
+}

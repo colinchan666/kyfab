@@ -3,3 +3,8 @@ packages:
   - apps/agent-node
   - apps/desktop-fork
   - packages/*
+
+# @scarf/scarf is an install-time telemetry helper from the AsyncAPI toolchain.
+# Do not run its install script in CI or on developer machines.
+allowBuilds:
+  "@scarf/scarf": false

@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/a/0.1.0-w2-draft/OIDCLoginStartRequest.schema.json",
+  "title": "OIDCLoginStartRequest",
+  "$defs": {
+    "OIDCLoginStartRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enterprise_slug",
+        "client_state"
+      ],
+      "properties": {
+        "enterprise_slug": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[a-z0-9][a-z0-9-]*$"
+        },
+        "client_state": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 500,
+          "description": "Fresh desktop-generated value that must match the pending deep link."
+        }
+      }
+    }
+  },
+  "$ref": "#/$defs/OIDCLoginStartRequest"
+}

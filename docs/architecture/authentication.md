@@ -3,6 +3,8 @@
 Status: A-03 v0.1 implementation (2026-12-21). This page describes the
 authentication path used by the desktop client and the control-plane API.
 Cross-role contract changes still follow the normal review process.
+The machine-readable A slice is
+[`packages/protocol/contracts/openapi/a-control-plane.yaml`](../../packages/protocol/contracts/openapi/a-control-plane.yaml).
 
 ## Scope and boundaries
 

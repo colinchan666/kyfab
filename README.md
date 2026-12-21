@@ -68,6 +68,17 @@ See [VMware development VM](deploy/vm/README.md) for provisioning and network
 details, and [Control-plane setup](apps/control-plane/README.md) for configuration,
 tests, and module boundaries.
 
+Contract pipeline (X-01):
+
+```bash
+make protocol-generate   # regenerate OpenAPI/AsyncAPI/JSON Schema/TypeScript
+make protocol-check      # validate sources, fixtures, generated outputs and mock
+make protocol-mock       # stateful A-slice mock at http://127.0.0.1:4010
+```
+
+See the [protocol package README](packages/protocol/README.md) for ownership,
+output layout, and the B-19/C-16 shared-contract boundary.
+
 ## Repository layout
 
 ```text
@@ -103,6 +114,7 @@ The project uses DSH under its MIT license. DSH code and DSH-derived files keep 
 - [Phase 1 product and architecture plan](docs/planning/phase1-plan.md)
 - [Phase 1 workstreams and integration overview](docs/planning/phase1-work-breakdown.md)
 - [Documentation index](docs/README.md)
+- [Protocol package and X-01 pipeline](packages/protocol/README.md)
 - [Architecture overview](docs/architecture/overview.md)
 - [Development standards](docs/engineering/development-standards.md)
 - [Interface contracts](docs/architecture/interface-contracts.md)
@@ -110,6 +122,7 @@ The project uses DSH under its MIT license. DSH code and DSH-derived files keep 
 - [VMware local development decision](docs/adr/0002-vmware-local-development.md)
 - [OIDC login/session design](docs/architecture/authentication.md)
 - [OIDC backend session decision](docs/adr/0003-oidc-backend-session-flow.md)
+- [Protocol pipeline decision](docs/adr/0004-protocol-pipeline.md)
 - [VMware development VM guide](deploy/vm/README.md)
 - [Licensing status](LICENSING.md)
 - [Contributing status](CONTRIBUTING.md)

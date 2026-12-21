@@ -8,6 +8,8 @@
     "node": "^24.22.3 || >=26.13.1"
   },
   "scripts": {
-    "toolchain:check": "node --version && pnpm --version"
+    "toolchain:check": "node --version && pnpm --version",
+    "protocol:generate": "pnpm --filter @kyfab/protocol run generate",
+    "protocol:check": "pnpm --filter @kyfab/protocol run check"
   }
 }

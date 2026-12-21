@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/a/0.1.0-w2-draft/TeamStatus.schema.json",
+  "title": "TeamStatus",
+  "$defs": {
+    "TeamStatus": {
+      "type": "string",
+      "enum": [
+        "active",
+        "archived"
+      ]
+    }
+  },
+  "$ref": "#/$defs/TeamStatus"
+}

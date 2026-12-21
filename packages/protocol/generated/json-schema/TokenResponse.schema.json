@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/a/0.1.0-w2-draft/TokenResponse.schema.json",
+  "title": "TokenResponse",
+  "$defs": {
+    "TokenResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "access_token",
+        "refresh_token",
+        "token_type",
+        "expires_in",
+        "refresh_expires_in"
+      ],
+      "properties": {
+        "access_token": {
+          "type": "string"
+        },
+        "refresh_token": {
+          "type": "string"
+        },
+        "token_type": {
+          "type": "string",
+          "enum": [
+            "Bearer"
+          ]
+        },
+        "expires_in": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "refresh_expires_in": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    }
+  },
+  "$ref": "#/$defs/TokenResponse"
+}

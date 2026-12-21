@@ -13,7 +13,7 @@ SSH_COMMAND += -i "$(KYFAB_VM_SSH_KEY)" -o IdentitiesOnly=yes
 endif
 PROVISION_ENV = $(if $(KYFAB_GITHUB_RELEASE_PREFIX),GITHUB_RELEASE_PREFIX='$(KYFAB_GITHUB_RELEASE_PREFIX)')
 
-.PHONY: dev-vm-provision dev-vm-tunnel control-sync control-migrate control-check control-integration
+.PHONY: dev-vm-provision dev-vm-tunnel control-sync control-migrate control-check control-integration protocol-generate protocol-check protocol-test protocol-mock
 
 dev-vm-provision:
 	@test -n "$(KYFAB_VM_SSH)" || { echo "Set KYFAB_VM_SSH=user@vm-ip (for example: make dev-vm-provision KYFAB_VM_SSH=user@192.168.64.10)."; exit 1; }
@@ -44,3 +44,18 @@ control-check:
 
 control-integration:
 	cd apps/control-plane && KYFAB_RUN_INTEGRATION=1 uv run pytest -m integration
+
+protocol-generate:
+	cd apps/control-plane && uv run python ../../packages/protocol/scripts/build.py
+	pnpm run protocol:generate
+
+protocol-check:
+	cd apps/control-plane && uv run python ../../packages/protocol/scripts/build.py --check
+	pnpm run protocol:check
+	cd apps/control-plane && uv run pytest ../../packages/protocol/tests
+
+protocol-test:
+	cd apps/control-plane && uv run pytest ../../packages/protocol/tests
+
+protocol-mock:
+	cd apps/control-plane && uv run python ../../packages/protocol/scripts/mock_server.py

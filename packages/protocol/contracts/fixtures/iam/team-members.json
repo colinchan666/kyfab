@@ -1,0 +1,20 @@
+{
+  "items": [
+    {
+      "id": "0193f60f-0600-77ef-a2ee-381d161a0044",
+      "enterprise_id": "0193f60f-0600-73ba-8dba-25e5d557e71d",
+      "team_id": "0193f60f-0600-7a57-a6d6-b93353d0694c",
+      "user_id": "0193f60f-0600-782e-a20d-ac88d8caede3",
+      "role": "owner",
+      "created_at": "2026-12-18T08:06:00Z",
+      "user": {
+        "id": "0193f60f-0600-782e-a20d-ac88d8caede3",
+        "enterprise_id": "0193f60f-0600-73ba-8dba-25e5d557e71d",
+        "email": "ada@acme.example",
+        "display_name": "Ada Lovelace",
+        "enterprise_role": "owner"
+      }
+    }
+  ],
+  "next_cursor": null
+}

@@ -36,6 +36,29 @@ jobs:
       - name: Check VM bootstrap script syntax
         run: bash -n ../../deploy/vm/ubuntu-24.04/provision-dev-services.sh
 
+  protocol:
+    name: Protocol generation, validation, and mock
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: "0.13.0"
+          enable-cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+      - uses: pnpm/action-setup@v4
+      - name: Install control-plane Python environment
+        working-directory: apps/control-plane
+        run: |
+          uv python install
+          uv sync --frozen --extra dev
+      - name: Install protocol Node tooling
+        run: pnpm install --frozen-lockfile
+      - name: Check generated contracts and mocks
+        run: make protocol-check
+
   dependency-licenses:
     name: Dependency license policy
     runs-on: ubuntu-latest

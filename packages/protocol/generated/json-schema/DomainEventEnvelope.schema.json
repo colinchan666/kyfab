@@ -1,0 +1,113 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/a/0.1.0-w2-draft/DomainEventEnvelope.schema.json",
+  "title": "DomainEventEnvelope",
+  "$defs": {
+    "DomainEventEnvelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "event_id",
+        "type",
+        "version",
+        "occurred_at",
+        "enterprise_id",
+        "actor",
+        "subject",
+        "data"
+      ],
+      "properties": {
+        "event_id": {
+          "type": "string",
+          "format": "uuid",
+          "description": "Globally unique event identifier; consumers deduplicate by this value."
+        },
+        "type": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Domain event type, for example task.execution_authorized or run.completed."
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "occurred_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "enterprise_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "project_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "actor": {
+          "$ref": "#/$defs/EventActor"
+        },
+        "subject": {
+          "$ref": "#/$defs/EventSubject"
+        },
+        "correlation_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "causation_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "data": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Event-specific payload as defined by the owning domain slice."
+        }
+      }
+    },
+    "EventActor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "id"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "user",
+            "agent",
+            "system"
+          ]
+        },
+        "id": {
+          "type": "string"
+        }
+      }
+    },
+    "EventSubject": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "id"
+      ],
+      "properties": {
+        "type": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "$ref": "#/$defs/DomainEventEnvelope"
+}

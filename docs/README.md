@@ -22,13 +22,14 @@ This directory contains the Phase 1 product, architecture, and engineering basel
 - [ADR 0001: DSH baseline](adr/0001-dsh-baseline-v0.3.0-rc.4.md)
 - [ADR 0002: VMware local development](adr/0002-vmware-local-development.md)
 - [ADR 0003: OIDC backend session flow](adr/0003-oidc-backend-session-flow.md)
+- [ADR 0004: Protocol pipeline](adr/0004-protocol-pipeline.md)
 
 ## Engineering
 
 - [Development standards](engineering/development-standards.md)
 - [Control-plane platform bootstrap](../apps/control-plane/README.md)
 - [VMware development VM](../deploy/vm/README.md)
-- [Protocol package status](../packages/protocol/README.md)
+- [Protocol package and X-01 pipeline](../packages/protocol/README.md)
 
 ## Licensing
 

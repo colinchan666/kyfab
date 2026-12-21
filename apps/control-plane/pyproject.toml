@@ -65,3 +65,10 @@ asyncio_default_fixture_loop_scope = "function"
 markers = [
     "integration: requires local PostgreSQL, Redis, and object storage (run with KYFAB_RUN_INTEGRATION=1)",
 ]
+
+[dependency-groups]
+dev = [
+    "jsonschema>=4.23",
+    "openapi-spec-validator>=0.7",
+    "pyyaml>=6.0",
+]
