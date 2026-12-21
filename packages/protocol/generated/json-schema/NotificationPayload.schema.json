@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/a/0.1.0-w2-draft/NotificationPayload.schema.json",
+  "title": "NotificationPayload",
+  "$defs": {
+    "NotificationPayload": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "title"
+      ],
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "summary": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 500
+        },
+        "project_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "resource_type": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 80
+        },
+        "resource_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 200
+        }
+      },
+      "description": "Short, non-sensitive display data and navigation references. It must not contain tokens, credentials, full prompts, model output, tool arguments, or unrestricted task/knowledge bodies."
+    }
+  },
+  "$ref": "#/$defs/NotificationPayload"
+}

@@ -84,6 +84,7 @@
 | `PATCH` | `/enterprises/{enterprise_id}/users/{user_id}` | 修改企业用户角色/启用状态 | enterprise owner/admin；不得移除最后一个 active owner |
 | `GET` | `/enterprises/{enterprise_id}/runtimes` | 可见 Runtime 和执行节点 | 企业成员（按所有权/团队授权过滤） |
 | `POST` | `/enterprises/{enterprise_id}/runtime-registration-tokens` | 生成一次性节点注册令牌 | 用户（本地节点）或团队/企业管理员（受管节点） |
+| `GET` | `/enterprises/{enterprise_id}/quota-policies` | 列出企业/团队/用户级配额策略覆盖 | enterprise owner/admin |
 | `PUT` | `/enterprises/{enterprise_id}/quota-policies/{key}` | 设置配额策略 | enterprise owner/admin |
 | `GET` | `/enterprises/{enterprise_id}/audit-events` | 企业治理审计 | enterprise owner/admin |
 
@@ -190,6 +191,35 @@ actor、企业、成员身份不能通过 body/query 指定。`allowed=false` �
 企业角色不会自动带来团队或项目权限。动作命名、初始动作目录、拒绝原因和 Agent 交集规则见
 [权限查询与授权守卫](authorization.md)。详情结构为 `PermissionQuery` / `PermissionDecision`，定义在
 [`a-control-plane.yaml`](../../packages/protocol/contracts/openapi/a-control-plane.yaml)。
+
+### 3.8 服务凭据、节点凭据与 Run Token（A-06）
+
+`POST /api/v1/enterprises/{enterprise_id}/runtime-registration-tokens` 生成短时、一次性注册令牌：用户只能为
+自己创建本地节点令牌；team owner/admin 或 enterprise owner/admin 可创建团队受管节点令牌。响应只在
+本次返回 token 明文，控制面只保存哈希。
+
+用户 access token、Runtime registration token、Node credential 和 Run Token 不可互换；Agent Gateway 使用
+Node credential，MCP/知识接口使用 Run Token，均不能作为用户 token。Run Token 的最小 claims 包含
+`iss`、`aud`、`jti`、`iat`、`exp`、`token_use=run`、`enterprise_id`、`project_id`、`runtime_id`、`run_id`、
+`agent_id`、`project_agent_binding_id`、`role` 和经人工授权的 `scope` 快照。每次调用都必须重新校验
+当前企业、项目、成员、Runtime、绑定和授权状态，拒绝跨项目重放；绑定/授权移除、Runtime 撤销或 Run
+结束后 token 必须在后续调用失效。完整定义见[服务身份、节点凭据与 Run Token](service-credentials.md)。
+
+### 3.9 配额策略与原子执行（A-07）
+
+`GET/PUT /api/v1/enterprises/{enterprise_id}/quota-policies[/{key}]` 管理企业、团队、用户级策略覆盖。
+有效限制取所有适用层级策略的最小值；新建 Agent、项目、绑定、消息或 Run 的检查与业务写入必须
+在同一事务内原子完成，不能超发。超限返回 `quota_exceeded`（409）及 `QuotaExceededDetails`，消息
+速率等滑动窗口限制可用 `rate_limited`（429）。降低额度只能拒绝新分配，不能静默删除已有资源。
+键、初始值和 hook 语义见[配额策略与原子执行](quota-policies.md)。
+
+### 3.10 通知与收件箱（A-09）
+
+`GET /api/v1/me/inbox` 返回当前用户的 `NotificationListResponse`（items、next_cursor、unread_count）；
+`POST /api/v1/me/inbox/{notification_id}/read` 只可标记当前用户的通知为已读。通知项目类型、payload
+和已读语义见[通知与收件箱](notifications.md)。通知从领域事件至少一次投递并按事件幂等去重；它只是
+摘要和导航引用，不能携带敏感 token/完整 prompt/模型输出/工具参数，也不是任务、授权或 Run 状态的
+权威来源。
 
 ## 4. 核心请求和响应
 

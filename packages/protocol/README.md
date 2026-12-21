@@ -3,16 +3,21 @@
 X-01 contract pipeline, A-owned contract slice, fixtures, mocks, and generated
 cross-language artifacts.
 
-> Status: **W2 draft**. The A-owned slice is generated and mockable and now
-> includes the A-04 user/team administration additions and the A-05 permission
-> query contract. A-06, A-07 and A-09 remain A-owned inputs; the complete W2
-> contract cut also requires the B-19 and C-16 slices. W4 freeze still follows
-> the M1 PoC. Contract changes follow the change-control process in the
+> Status: **W2 draft**. The A-owned contract input is complete and mockable,
+> covering A-03 through A-09: auth/session, IAM and enterprise governance,
+> permission decisions, service credentials/Run Token claims, quota policies,
+> notifications, and the shared audit/event envelopes. The complete W2
+> contract cut still requires the B-19 and C-16 slices. W4 freeze follows the
+> M1 PoC. Contract changes follow the change-control process in the
 > [development standards](../../docs/engineering/development-standards.md).
 
 The normative semantic source is [interface contracts](../../docs/architecture/interface-contracts.md).
 Authentication detail is in [desktop OIDC login and sessions](../../docs/architecture/authentication.md).
 Permission query and guard semantics are in [permission query and guard](../../docs/architecture/authorization.md).
+Service credentials, quota policies, and notifications are in
+[service credentials](../../docs/architecture/service-credentials.md),
+[quota policies](../../docs/architecture/quota-policies.md), and
+[notifications](../../docs/architecture/notifications.md).
 The pipeline decision is recorded in [ADR 0004](../../docs/adr/0004-protocol-pipeline.md);
 contract changes are tracked in [`contracts/CHANGELOG.md`](contracts/CHANGELOG.md).
 
@@ -20,18 +25,18 @@ contract changes are tracked in [`contracts/CHANGELOG.md`](contracts/CHANGELOG.m
 
 | Source | Contents |
 |---|---|
-| [`contracts/openapi/a-control-plane.yaml`](contracts/openapi/a-control-plane.yaml) | A-03 auth/session + `/me`; A-04 enterprise, enterprise-user, team, team-member and audit APIs; A-05 permission query; shared error envelope and IAM response models |
+| [`contracts/openapi/a-control-plane.yaml`](contracts/openapi/a-control-plane.yaml) | A-03 auth/session + `/me`; A-04 enterprise, enterprise-user, team, team-member and audit APIs; A-05 permission query; A-06 registration and token claims; A-07 quota policies; A-09 inbox notifications; shared envelopes |
 | [`contracts/asyncapi/platform-events.yaml`](contracts/asyncapi/platform-events.yaml) | Common domain-event envelope and outbox-event schema |
-| [`contracts/fixtures/`](contracts/fixtures/) | Contract-valid samples for errors, auth/session, IAM, permission decisions, audit, and events |
-| [`scripts/mock_server.py`](scripts/mock_server.py) | Stateful A-slice mock with mock OIDC login, IAM/user/team administration, audit reads, and the permission-query endpoint |
+| [`contracts/fixtures/`](contracts/fixtures/) | Contract-valid samples for errors, auth/session, IAM, permission decisions, credentials, quota policies, notifications, audit, and events |
+| [`scripts/mock_server.py`](scripts/mock_server.py) | Stateful A-slice mock covering auth, IAM/user/team administration, audit, permission query, credentials, quota policies, and inbox notifications |
 | [`generated/`](generated/) | Deterministic OpenAPI/AsyncAPI JSON, standalone JSON Schemas, TypeScript types and a manifest |
 
-The W2 draft includes the shared envelopes, auth, `/me`, enterprise/team/user/
-member administration, audit reads, the permission-query decision contract, and
-the domain-event envelope. It does **not** yet include A-06 runtime/Run
-credentials, A-07 quota APIs, or A-09 notification APIs; those remain A-owned
-W2 inputs. B-19/C-16 add their own domain slices before the full contract cut
-is declared.
+The A-owned W2 contract input now includes the shared envelopes, auth,
+`/me`, enterprise/team/user/member administration, audit reads, the
+permission-query decision contract, A-06 registration and Run/Node credential
+claim contracts, A-07 quota policy APIs, A-09 inbox notifications, and the
+domain-event envelope. B-19/C-16 add their own domain slices before the full
+contract cut is declared.
 
 ## Commands
 
@@ -96,7 +101,10 @@ not on A's implementation tasks. X-01 owns the cut and reviews all slices.
 - contract-required `Idempotency-Key` handling on A write endpoints, including
   same-key replay and `idempotency_conflict` on a changed request body;
 - enterprise audit-event reads;
-- A-05 permission-query decisions against the mock enterprise and team roles.
+- A-05 permission-query decisions against the mock enterprise and team roles;
+- A-06 runtime-registration-token issuance (with replay and expiry semantics);
+- A-07 quota-policy upsert/list with scope filtering and effective-limit hints;
+- A-09 inbox listing, unread counts, and idempotent mark-read behavior.
 
 It is a development fixture, not a production identity provider. Point the
 desktop at `http://127.0.0.1:4010` and use the mock OIDC login URL returned by

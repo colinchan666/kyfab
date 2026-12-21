@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/a/0.1.0-w2-draft/QuotaExceededDetails.schema.json",
+  "title": "QuotaExceededDetails",
+  "$defs": {
+    "QuotaExceededDetails": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "limit",
+        "current"
+      ],
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/QuotaPolicyKey"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "current": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "scope_type": {
+          "$ref": "#/$defs/QuotaScopeType"
+        },
+        "scope_id": {
+          "type": "string",
+          "format": "uuid"
+        }
+      }
+    },
+    "QuotaPolicyKey": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 120,
+      "pattern": "^[a-z][a-z0-9_-]*(\\.[a-z][a-z0-9_-]*)+$",
+      "description": "Dot-separated quota key. The initial catalog is documented in docs/architecture/quota-policies.md."
+    },
+    "QuotaScopeType": {
+      "type": "string",
+      "enum": [
+        "enterprise",
+        "team",
+        "user"
+      ]
+    }
+  },
+  "$ref": "#/$defs/QuotaExceededDetails"
+}

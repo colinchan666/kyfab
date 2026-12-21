@@ -32,12 +32,40 @@
         "member"
       ]
     },
+    "MeProjectSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "team_id",
+        "role"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "name": {
+          "type": "string"
+        },
+        "team_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "role": {
+          "$ref": "#/$defs/ProjectRole"
+        }
+      }
+    },
     "MeResponse": {
       "type": "object",
       "additionalProperties": false,
       "required": [
         "user",
-        "enterprise"
+        "enterprise",
+        "teams",
+        "projects"
       ],
       "properties": {
         "user": {
@@ -45,8 +73,64 @@
         },
         "enterprise": {
           "$ref": "#/$defs/EnterpriseProfile"
+        },
+        "teams": {
+          "type": "array",
+          "description": "Active team memberships of the current user.",
+          "items": {
+            "$ref": "#/$defs/MeTeamSummary"
+          }
+        },
+        "projects": {
+          "type": "array",
+          "description": "Visible project memberships of the current user.",
+          "items": {
+            "$ref": "#/$defs/MeProjectSummary"
+          }
         }
       }
+    },
+    "MeTeamSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "slug",
+        "role"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "name": {
+          "type": "string"
+        },
+        "slug": {
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/TeamRole"
+        }
+      }
+    },
+    "ProjectRole": {
+      "type": "string",
+      "enum": [
+        "owner",
+        "admin",
+        "member",
+        "viewer"
+      ]
+    },
+    "TeamRole": {
+      "type": "string",
+      "enum": [
+        "owner",
+        "admin",
+        "member"
+      ]
     },
     "UserProfile": {
       "type": "object",

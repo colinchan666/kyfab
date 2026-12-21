@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/a/0.1.0-w2-draft/NotificationType.schema.json",
+  "title": "NotificationType",
+  "$defs": {
+    "NotificationType": {
+      "type": "string",
+      "enum": [
+        "task.execution_authorization_requested",
+        "task.review_requested",
+        "task.human_offer",
+        "run.failed",
+        "agent.error",
+        "quota.warning",
+        "schedule.timeout",
+        "system.notice"
+      ]
+    }
+  },
+  "$ref": "#/$defs/NotificationType"
+}

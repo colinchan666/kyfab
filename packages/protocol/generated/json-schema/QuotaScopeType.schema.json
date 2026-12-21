@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/a/0.1.0-w2-draft/QuotaScopeType.schema.json",
+  "title": "QuotaScopeType",
+  "$defs": {
+    "QuotaScopeType": {
+      "type": "string",
+      "enum": [
+        "enterprise",
+        "team",
+        "user"
+      ]
+    }
+  },
+  "$ref": "#/$defs/QuotaScopeType"
+}

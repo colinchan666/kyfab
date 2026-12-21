@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/a/0.1.0-w2-draft/RuntimeRegistrationToken.schema.json",
+  "title": "RuntimeRegistrationToken",
+  "$defs": {
+    "RuntimeOwnerType": {
+      "type": "string",
+      "enum": [
+        "user",
+        "team"
+      ]
+    },
+    "RuntimeRegistrationToken": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "token",
+        "token_type",
+        "owner_type",
+        "owner_id",
+        "created_at",
+        "expires_at"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "token": {
+          "type": "string",
+          "description": "The one-time token secret; returned once and never logged."
+        },
+        "token_type": {
+          "type": "string",
+          "enum": [
+            "Bearer"
+          ]
+        },
+        "owner_type": {
+          "$ref": "#/$defs/RuntimeOwnerType"
+        },
+        "owner_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "expires_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    }
+  },
+  "$ref": "#/$defs/RuntimeRegistrationToken"
+}

@@ -10,5 +10,14 @@
     "id": "0193f60f-0600-73ba-8dba-25e5d557e71d",
     "name": "Acme",
     "slug": "acme"
-  }
+  },
+  "teams": [
+    {
+      "id": "0193f60f-0600-7a57-a6d6-b93353d0694c",
+      "name": "Core Platform",
+      "slug": "core-platform",
+      "role": "owner"
+    }
+  ],
+  "projects": []
 }
