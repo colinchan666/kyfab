@@ -23,6 +23,7 @@ This directory contains the Phase 1 product, architecture, and engineering basel
 ## Engineering
 
 - [Development standards](engineering/development-standards.md)
+- [Control-plane platform bootstrap](../apps/control-plane/README.md)
 - [Protocol package status](../packages/protocol/README.md)
 
 ## Licensing

@@ -4,7 +4,7 @@
 
 Kyfab is a **source-available** enterprise project collaboration workbench built on [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH).
 
-**Status:** Repository bootstrap, Phase 1 planning, and v0.1 architecture/engineering baseline. No application code yet.
+**Status:** Repository bootstrap, Phase 1 planning, architecture baseline, and the initial control-plane platform bootstrap. Product domain features are not implemented yet.
 
 **DSH baseline:** Phase 1 targets **DSH `v0.3.0-rc.4`**. See [ADR 0001](docs/adr/0001-dsh-baseline-v0.3.0-rc.4.md).
 
@@ -38,6 +38,27 @@ Role-specific workstreams:
 - [C — Project, task, and knowledge](docs/planning/workstreams/c-work.md)
 - [D — DSH enterprise desktop and workbench](docs/planning/workstreams/d-desktop.md)
 
+## Development quick start
+
+Prerequisites: Python 3.12+, `uv`, Node `24.22.3`, `pnpm 11.28.5`, and Docker Compose for local PostgreSQL/pgvector, Redis, and MinIO.
+
+```bash
+make dev-up
+make control-sync
+make control-migrate
+cd apps/control-plane
+uv run uvicorn kyfab.api.app:app --reload
+```
+
+Verify the API:
+
+```bash
+curl http://127.0.0.1:8000/health/live
+curl http://127.0.0.1:8000/health/ready
+```
+
+See [Control-plane setup](apps/control-plane/README.md) for configuration, tests, module boundaries, and local infrastructure details.
+
 ## Repository layout
 
 ```text
@@ -59,7 +80,7 @@ docs/
   adr/                 # Architecture decision records
 ```
 
-The directories are placeholders for Phase 1 delivery; their presence does not imply that the code exists yet.
+`apps/control-plane` contains the A-01/A-02 platform bootstrap. The other app directories are placeholders for their respective owners and do not yet contain application code.
 
 ## Licensing and contributions
 

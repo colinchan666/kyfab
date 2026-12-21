@@ -1,0 +1,13 @@
+{
+  "name": "kyfab",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Kyfab Phase 1 monorepo",
+  "packageManager": "pnpm@11.28.5",
+  "engines": {
+    "node": "^24.22.3 || >=26.13.1"
+  },
+  "scripts": {
+    "toolchain:check": "node --version && pnpm --version"
+  }
+}

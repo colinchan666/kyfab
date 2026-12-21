@@ -1,0 +1,5 @@
+packages:
+  - apps/workbench-bundle
+  - apps/agent-node
+  - apps/desktop-fork
+  - packages/*

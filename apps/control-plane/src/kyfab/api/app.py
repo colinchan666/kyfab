@@ -1,0 +1,55 @@
+"""FastAPI application factory for the Kyfab control plane."""
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+
+from kyfab.api.errors import register_exception_handlers
+from kyfab.api.middleware import request_id_middleware
+from kyfab.api.routes.health import router as health_router
+from kyfab.core.config import Settings, get_settings
+from kyfab.core.health import build_health_service
+from kyfab.core.infrastructure import create_infrastructure
+from kyfab.core.logging import configure_logging
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    """Create a control-plane application instance."""
+
+    resolved_settings = settings or get_settings()
+    configure_logging(resolved_settings.log_level)
+
+    prefix = resolved_settings.api_v1_prefix.rstrip("/")
+    docs_enabled = resolved_settings.docs_are_enabled
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        infrastructure = create_infrastructure(resolved_settings)
+        app.state.infrastructure = infrastructure
+        app.state.health_service = build_health_service(
+            infrastructure,
+            resolved_settings.infrastructure_timeout_seconds,
+        )
+        try:
+            yield
+        finally:
+            await infrastructure.aclose()
+
+    application = FastAPI(
+        title="Kyfab Control Plane API",
+        version=resolved_settings.service_version,
+        docs_url=f"{prefix}/docs" if docs_enabled else None,
+        redoc_url=None,
+        openapi_url=f"{prefix}/openapi.json" if docs_enabled else None,
+        lifespan=lifespan,
+    )
+    application.state.settings = resolved_settings
+
+    application.middleware("http")(request_id_middleware)
+    register_exception_handlers(application)
+    application.include_router(health_router)
+    return application
+
+
+app = create_app()

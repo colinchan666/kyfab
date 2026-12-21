@@ -1,0 +1,145 @@
+# Kyfab control plane
+
+Python 3.12+ modular monolith for Kyfab. This directory is the shared platform
+base owned by A; B and C add their domain modules under `src/kyfab/modules/`.
+
+> Status: platform bootstrap (A-01/A-02). Health, configuration, infrastructure
+> clients, error handling, and migrations are in place; domain APIs are not.
+> The final project license is still pending.
+
+## Quick start
+
+Prerequisites:
+
+- Python 3.12+ (the repository uses `uv`)
+- Docker Compose, for the local PostgreSQL 17/pgvector, Redis, and MinIO stack
+
+From the repository root:
+
+```bash
+make dev-up
+make control-sync
+make control-migrate
+cd apps/control-plane
+uv run uvicorn kyfab.api.app:app --reload
+```
+
+Local dependencies:
+
+```bash
+curl http://127.0.0.1:8000/health/live
+curl http://127.0.0.1:8000/health/ready
+```
+
+The OpenAPI UI is at `http://127.0.0.1:8000/api/v1/docs` in local development.
+In production, docs are disabled unless `KYFAB_DOCS_ENABLED=true`.
+
+Stop or reset local dependencies:
+
+```bash
+make dev-down
+make dev-reset   # removes local PostgreSQL/Redis/MinIO volumes
+```
+
+## Commands
+
+```bash
+cd apps/control-plane
+
+uv sync --extra dev
+uv run ruff format --check .
+uv run ruff check .
+uv run mypy
+uv run pytest
+uv run alembic upgrade head --sql > /dev/null
+```
+
+The integration path with the real PostgreSQL, Redis, and MinIO services
+requires Docker Compose. Unit and contract tests use dependency overrides and
+do not require those services.
+
+With the local stack running:
+
+```bash
+make control-integration
+```
+
+## Configuration
+
+Settings use the `KYFAB_` environment prefix and load `.env` from the current
+working directory. See [.env.example](.env.example) for local defaults.
+
+| Variable | Purpose | Local default |
+|---|---|---|
+| `KYFAB_ENVIRONMENT` | `local`, `test`, `staging`, or `production` | `local` |
+| `KYFAB_LOG_LEVEL` | `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` | `INFO` |
+| `KYFAB_DATABASE_URL` | SQLAlchemy async PostgreSQL URL | `postgresql+asyncpg://kyfab:kyfab@localhost:5432/kyfab` |
+| `KYFAB_REDIS_URL` | Redis URL | `redis://localhost:6379/0` |
+| `KYFAB_S3_ENDPOINT_URL` | S3/MinIO endpoint | `http://localhost:9000` |
+| `KYFAB_S3_ACCESS_KEY_ID` | S3 access key | `kyfab` |
+| `KYFAB_S3_SECRET_ACCESS_KEY` | S3 secret key | local test value |
+| `KYFAB_S3_BUCKET` | Bucket checked by readiness | `kyfab-local` |
+| `KYFAB_DOCS_ENABLED` | Override OpenAPI docs availability | environment-based |
+| `KYFAB_API_V1_PREFIX` | Documented API prefix | `/api/v1` |
+| `KYFAB_DSH_BASELINE_VERSION` | Pinned DSH version reported by liveness | `v0.3.0-rc.4` |
+
+Staging and production reject the default local S3 credentials and must set
+their own values.
+
+## Layout
+
+```text
+src/kyfab/
+  api/            FastAPI app, error envelope, request ID, health routes
+  core/           Config, logging, IDs, PostgreSQL/Redis/S3 clients, probes
+  modules/        Domain packages by owner:
+    iam/          A: enterprises, teams, memberships, roles
+    platform/     A: audit, outbox, idempotency, notifications, settings
+    agent/        B: agents, versions, runtimes, project bindings
+    runtime/      B: runs, leases, events, tool approvals
+    messaging/    B: project-scoped A2A messages
+    work/         C: projects, tasks, acceptances, authorizations, artifacts
+    knowledge/    C: spaces, documents, revisions, search, project mounts
+tests/            Unit and API/contract tests that do not need Docker
+migrations/       Alembic migrations
+```
+
+Cross-module boundaries:
+
+- A module owns its tables and public service interfaces. Do not import another
+  module's internal package or query another module's tables.
+- `packages/protocol/` is the cross-module contract source. Domain schemas are
+  generated from interface contracts; do not duplicate DTO shapes by hand.
+- B cannot create a worker Run without a `TaskExecutionAuthorization` owned by C.
+- A provides the permission, quota, audit, and outbox primitives; B/C use its
+  public interfaces rather than maintaining a second role model.
+
+## Health and error contract
+
+- `GET /health/live` only proves the HTTP process is alive.
+- `GET /health/ready` checks PostgreSQL, Redis, and the configured S3 bucket.
+  It returns HTTP 200 only when every probe succeeds; otherwise HTTP 503 with
+  `status: unavailable`.
+- API errors use the shared envelope:
+
+  ```json
+  {
+    "error": {
+      "code": "validation_failed",
+      "message": "Request validation failed",
+      "details": {},
+      "request_id": "..."
+    }
+  }
+  ```
+
+- `X-Request-ID` is echoed when safe, otherwise a UUIDv7 is generated and
+  returned on the response.
+
+## Related documents
+
+- [Architecture overview](../../docs/architecture/overview.md)
+- [Data model](../../docs/architecture/data-model.md)
+- [Interface contracts](../../docs/architecture/interface-contracts.md)
+- [Development standards](../../docs/engineering/development-standards.md)
+- [A workstream](../../docs/planning/workstreams/a-platform.md)
