@@ -32,6 +32,12 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from kyfab.core.ids import new_id
+from kyfab.modules.iam.authorization import (
+    USER_SELF_ACTIONS,
+    enterprise_manager_allows_team_action,
+    enterprise_role_allows,
+    team_role_allows,
+)
 
 PROTOCOL_ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = PROTOCOL_ROOT / "contracts" / "fixtures"
@@ -350,50 +356,34 @@ def create_mock_app() -> FastAPI:
                 "reason": "deny_by_default",
                 "role": None,
             }
+        allowed = False
+        reason = "deny_by_default"
+        role: str | None = None
         if query.resource.type == "enterprise":
             enterprise = _require_enterprise(query.resource.id)
-            if query.action == "enterprise.read":
-                allowed = True
+            candidate_role = user["enterprise_role"]
+            allowed = enterprise["status"] == "active" and enterprise_role_allows(
+                candidate_role, query.action
+            )
+            if allowed:
                 reason = "enterprise_role"
-                role = user["enterprise_role"]
-            elif query.action in {
-                "enterprise.manage",
-                "enterprise.user.manage",
-                "enterprise.audit.read",
-                "team.create",
-            }:
-                allowed = user["enterprise_role"] in {"owner", "admin"}
-                reason = "enterprise_role" if allowed else "deny_by_default"
-                role = user["enterprise_role"] if allowed else None
-            else:
-                allowed = False
-                reason = "deny_by_default"
-                role = None
-            if enterprise["status"] != "active":
-                allowed = False
-                reason = "deny_by_default"
-                role = None
+                role = candidate_role
         elif query.resource.type == "team":
             team = _require_team(query.resource.id)
             team_role = _team_role(team["id"], session.user_id)
-            if team_role is not None and (
-                query.action == "team.member.read"
-                or (
-                    query.action in {"team.manage", "team.member.manage"}
-                    and team_role in {"owner", "admin"}
-                )
-            ):
+            if enterprise_manager_allows_team_action(user["enterprise_role"], query.action):
+                allowed = True
+                reason = "enterprise_role"
+                role = user["enterprise_role"]
+            elif team_role is not None and team_role_allows(team_role, query.action):
                 allowed = True
                 reason = "team_role"
                 role = team_role
-            else:
-                allowed = False
-                reason = "deny_by_default"
-                role = None
-        else:
-            allowed = False
-            reason = "deny_by_default"
-            role = None
+        elif query.resource.type == "user":
+            _require_enterprise_user(query.resource.id)
+            if query.action in USER_SELF_ACTIONS and query.resource.id == session.user_id:
+                allowed = True
+                reason = "resource_owner"
         decision = query.model_dump(mode="json")
         decision.update(allowed=allowed, reason=reason, role=role)
         return decision

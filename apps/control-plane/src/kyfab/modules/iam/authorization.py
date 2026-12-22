@@ -9,7 +9,9 @@ second role model.
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Literal, cast
 
 from sqlalchemy import select
@@ -35,6 +37,78 @@ ENTERPRISE_ROLES = frozenset({"owner", "admin", "member"})
 ENTERPRISE_MANAGER_ROLES = frozenset({"owner", "admin"})
 TEAM_ROLES = frozenset({"owner", "admin", "member"})
 TEAM_MANAGER_ROLES = frozenset({"owner", "admin"})
+
+
+class EnterpriseAction(StrEnum):
+    READ = "enterprise.read"
+    MANAGE = "enterprise.manage"
+    USER_MANAGE = "enterprise.user.manage"
+    AUDIT_READ = "enterprise.audit.read"
+    TEAM_CREATE = "team.create"
+
+
+class TeamAction(StrEnum):
+    MANAGE = "team.manage"
+    MEMBER_READ = "team.member.read"
+    MEMBER_MANAGE = "team.member.manage"
+    RUNTIME_REGISTRATION_TOKEN_CREATE = "runtime_registration_token.create"
+
+
+ENTERPRISE_ACTION_ROLES: dict[EnterpriseAction, frozenset[str]] = {
+    EnterpriseAction.READ: ENTERPRISE_ROLES,
+    EnterpriseAction.MANAGE: ENTERPRISE_MANAGER_ROLES,
+    EnterpriseAction.USER_MANAGE: ENTERPRISE_MANAGER_ROLES,
+    EnterpriseAction.AUDIT_READ: ENTERPRISE_MANAGER_ROLES,
+    EnterpriseAction.TEAM_CREATE: ENTERPRISE_MANAGER_ROLES,
+}
+
+TEAM_ACTION_ROLES: dict[TeamAction, frozenset[str]] = {
+    TeamAction.MANAGE: TEAM_MANAGER_ROLES,
+    TeamAction.MEMBER_READ: TEAM_ROLES,
+    TeamAction.MEMBER_MANAGE: TEAM_MANAGER_ROLES,
+    TeamAction.RUNTIME_REGISTRATION_TOKEN_CREATE: TEAM_MANAGER_ROLES,
+}
+
+# Actions a team may authorize that an enterprise manager may also perform
+# without team membership.
+TEAM_ACTION_ENTERPRISE_ROLES: dict[TeamAction, frozenset[str]] = {
+    TeamAction.RUNTIME_REGISTRATION_TOKEN_CREATE: ENTERPRISE_MANAGER_ROLES,
+}
+USER_SELF_ACTIONS: frozenset[str] = frozenset({TeamAction.RUNTIME_REGISTRATION_TOKEN_CREATE.value})
+
+
+def _parse_enterprise_action(action: str) -> EnterpriseAction | None:
+    try:
+        return EnterpriseAction(action)
+    except ValueError:
+        return None
+
+
+def _parse_team_action(action: str) -> TeamAction | None:
+    try:
+        return TeamAction(action)
+    except ValueError:
+        return None
+
+
+def enterprise_role_allows(role: str, action: str) -> bool:
+    if role not in ENTERPRISE_ROLES:
+        return False
+    parsed = _parse_enterprise_action(action)
+    return parsed is not None and role in ENTERPRISE_ACTION_ROLES.get(parsed, frozenset())
+
+
+def team_role_allows(role: str, action: str) -> bool:
+    if role not in TEAM_ROLES:
+        return False
+    parsed = _parse_team_action(action)
+    return parsed is not None and role in TEAM_ACTION_ROLES.get(parsed, frozenset())
+
+
+def enterprise_manager_allows_team_action(role: str, action: str) -> bool:
+    parsed = _parse_team_action(action)
+    return parsed is not None and role in TEAM_ACTION_ENTERPRISE_ROLES.get(parsed, frozenset())
+
 
 PROJECT_VIEW_ACTIONS = frozenset(
     {
@@ -130,17 +204,46 @@ class AuthorizationService:
     ) -> PermissionResult:
         """Resolve one resource in the caller's tenant and evaluate an action."""
 
-        if resource_type == "enterprise":
-            enterprise = await self._resolve_enterprise(principal, resource_id)
-            return self.evaluate_enterprise(principal, enterprise, action)
-        if resource_type == "team":
-            team = await self._resolve_team(principal, resource_id)
-            membership = await self._get_membership(team.id, principal.user_id)
-            return self.evaluate_team(principal, team, action, membership)
-        if resource_type == "user":
-            user = await self._resolve_user(principal, resource_id)
-            return self.evaluate_user(principal, user, action)
-        raise _not_found()
+        handlers: dict[
+            str,
+            Callable[[AuthPrincipal, str, str], Awaitable[PermissionResult]],
+        ] = {
+            "enterprise": self._query_enterprise_resource,
+            "team": self._query_team_resource,
+            "user": self._query_user_resource,
+        }
+        handler = handlers.get(resource_type)
+        if handler is None:
+            raise _not_found()
+        return await handler(principal, action, resource_id)
+
+    async def _query_enterprise_resource(
+        self,
+        principal: AuthPrincipal,
+        action: str,
+        resource_id: str,
+    ) -> PermissionResult:
+        enterprise = await self._resolve_enterprise(principal, resource_id)
+        return self.evaluate_enterprise(principal, enterprise, action)
+
+    async def _query_team_resource(
+        self,
+        principal: AuthPrincipal,
+        action: str,
+        resource_id: str,
+    ) -> PermissionResult:
+        team = await self._resolve_team(principal, resource_id)
+        membership = await self._get_membership(team.id, principal.user_id)
+        return self.evaluate_team(principal, team, action, membership)
+
+    async def _query_user_resource(
+        self,
+        principal: AuthPrincipal,
+        action: str,
+        resource_id: str,
+    ) -> PermissionResult:
+        user = await self._resolve_user(principal, resource_id)
+        return self.evaluate_user(principal, user, action)
 
     async def require(
         self,
@@ -241,7 +344,7 @@ class AuthorizationService:
     ) -> PermissionResult:
         if user.enterprise_id != principal.enterprise_id:
             raise _not_found()
-        if action == "runtime_registration_token.create" and user.id == principal.user_id:
+        if action in USER_SELF_ACTIONS and user.id == principal.user_id:
             return _allow("resource_owner")
         return _deny()
 
@@ -258,18 +361,7 @@ class AuthorizationService:
         role = principal.enterprise_role
         if role not in ENTERPRISE_ROLES:
             return _deny()
-        if action == "enterprise.read":
-            return _allow("enterprise_role", role)
-        if (
-            action
-            in {
-                "enterprise.manage",
-                "enterprise.user.manage",
-                "enterprise.audit.read",
-                "team.create",
-            }
-            and role in ENTERPRISE_MANAGER_ROLES
-        ):
+        if enterprise_role_allows(role, action):
             return _allow("enterprise_role", role)
         return _deny()
 
@@ -282,19 +374,11 @@ class AuthorizationService:
     ) -> PermissionResult:
         if team.enterprise_id != principal.enterprise_id:
             raise _not_found()
-        if action == "runtime_registration_token.create":
-            if principal.enterprise_role in ENTERPRISE_MANAGER_ROLES:
-                return _allow("enterprise_role", principal.enterprise_role)
-            if membership is not None and membership.role in TEAM_MANAGER_ROLES:
-                return _allow("team_role", membership.role)
-            return _deny()
+        if enterprise_manager_allows_team_action(principal.enterprise_role, action):
+            return _allow("enterprise_role", principal.enterprise_role)
         if membership is None:
             return _deny()
         role = membership.role
-        if role not in TEAM_ROLES:
-            return _deny()
-        if action == "team.member.read":
-            return _allow("team_role", role)
-        if action in {"team.manage", "team.member.manage"} and role in TEAM_MANAGER_ROLES:
+        if team_role_allows(role, action):
             return _allow("team_role", role)
         return _deny()
