@@ -1,6 +1,6 @@
 # 配额策略与原子执行（A-07）
 
-状态：A-07 W2 契约切片（2026-12-21）；实现待 A-07。机器可读定义见
+状态：A-07 策略 API、持久化和有效限制原语已实现（2026-12-22）；B/C 原子用量 hooks 待接入。机器可读定义见
 [`a-control-plane.yaml`](../../packages/protocol/contracts/openapi/a-control-plane.yaml) 的
 `QuotaPolicy*`、`QuotaScopeType`、`QuotaPolicyKey` 和 `QuotaExceededDetails`。
 
@@ -40,10 +40,12 @@
 | `project.active_managers` | 1 | 每个项目的活跃调度 Agent 数 |
 | `agent.active_projects` | 10 | 单个 Agent 同时参与的活跃项目数 |
 | `agent.concurrent_runs` | 2 | 单个 Agent 并发执行的 Run 数 |
+| `project.concurrent_runs` | 20 | 每个项目同时执行的 Run 数（A-07 实现默认值，待产品复核） |
+| `project.message_rate_per_minute` | 120 | 每个项目每分钟接受的 Agent 消息数（A-07 实现默认值，待产品复核） |
 
-运行并发与消息速率也必须按同一 `(key, scope_type, scope_id)` 策略和原子钩子限额；其部署初始值由
-实现配置给出（不把未在方案 9.5 中给出的数字硬编码进本契约）。调度 Agent 不占
-`project.worker_agents`，但占 `user.active_agents`；配额按活跃记录计数，归档或移出项目释放名额。
+前六项来自方案 9.5；后两项是 A-07 为“运行并发和消息速率单独限额”补的实现默认值。所有键仍共享
+同一 `(key, scope_type, scope_id)` 策略和原子钩子。调度 Agent 不占 `project.worker_agents`，但占
+`user.active_agents`；配额按活跃记录计数，归档或移出项目释放名额。
 
 ## 3. 有效限制与原子性
 
@@ -58,7 +60,13 @@
 - 策略变更、校验结果、超限拒绝都要留下审计；不能只依赖客户端或 UI 限制。配额计数是业务事实，
   不能用缓存猜测。
 
-## 4. 尚未实现
+## 4. 实现状态
 
-A-07 的数据库表、原子计数/保留、并发测试和与 B/C 的钩子实现由 A-07 任务补齐；本切片先固定策略
-API、键/scope 语义、有效限制计算和超限错误形状。
+`platform.quota_policies`、唯一 `(enterprise_id, scope_type, scope_id, key)` 约束和迁移
+`0007_platform_quota_policies` 已实现；列表/upsert 路由使用 A-05 的 `enterprise.manage` 权限，
+写操作带 `Idempotency-Key`，并记录 `quota.policy_updated` 审计。`resolve_effective_quota()` 按企业、
+所给 team ids 和用户范围取显式策略最小值，无显式策略时回退到上表默认值；`quota_exceeded_error()`
+生成统一 `quota_exceeded` 错误。
+
+B/C 的实际 Agent/项目/Run/消息创建尚未接入配额检查；原子保留/计数、并发不超发、真实用量测试和
+扣减释放仍待这些领域的模型与 hook 落地。策略 API 本身不会自动限制资源。

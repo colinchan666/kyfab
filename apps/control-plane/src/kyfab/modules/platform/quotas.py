@@ -1,0 +1,117 @@
+"""A-07 quota policy defaults and effective-limit primitives."""
+
+from collections.abc import Collection
+from dataclasses import dataclass
+from typing import Literal
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from kyfab.api.errors import AppError
+from kyfab.modules.platform.models import QuotaPolicy
+
+QuotaScopeType = Literal["enterprise", "team", "user"]
+
+# Values from Phase 1 plan 9.5.  The final two are the A-07 implementation
+# defaults for the run-concurrency and message-rate controls whose numeric
+# defaults were not fixed by the plan; product can change them through policy.
+QUOTA_DEFAULTS: dict[str, int] = {
+    "user.active_agents": 10,
+    "project.worker_agents": 20,
+    "project.member_worker_agents": 3,
+    "project.active_managers": 1,
+    "agent.active_projects": 10,
+    "agent.concurrent_runs": 2,
+    "project.concurrent_runs": 20,
+    "project.message_rate_per_minute": 120,
+}
+KNOWN_QUOTA_KEYS = frozenset(QUOTA_DEFAULTS)
+
+
+@dataclass(frozen=True, slots=True)
+class EffectiveQuota:
+    """The effective limit plus the explicit policy that produced it."""
+
+    key: str
+    limit: int
+    default_limit: int
+    source: QuotaPolicy | None
+
+
+def validate_quota_key(key: str) -> None:
+    """Reject a key outside the published quota catalog."""
+
+    if key not in QUOTA_DEFAULTS:
+        raise AppError("validation_failed", "Unknown quota policy key", status_code=400)
+
+
+async def resolve_effective_quota(
+    session: AsyncSession,
+    *,
+    enterprise_id: str,
+    key: str,
+    team_ids: Collection[str] = (),
+    user_id: str | None = None,
+) -> EffectiveQuota:
+    """Return the minimum applicable explicit policy, or the default.
+
+    The caller supplies the team ids and user id that apply to the operation's
+    current context.  A missing explicit policy falls back to the documented
+    default; when policies exist, the narrowest applicable value cannot raise
+    a broader one because the minimum is selected.
+    """
+
+    validate_quota_key(key)
+    rows = list(
+        await session.scalars(
+            select(QuotaPolicy).where(
+                QuotaPolicy.enterprise_id == enterprise_id,
+                QuotaPolicy.key == key,
+            )
+        )
+    )
+    applicable = [
+        policy
+        for policy in rows
+        if (policy.scope_type == "enterprise" and policy.scope_id == enterprise_id)
+        or (policy.scope_type == "team" and policy.scope_id in team_ids)
+        or (policy.scope_type == "user" and user_id is not None and policy.scope_id == user_id)
+    ]
+    default_limit = QUOTA_DEFAULTS[key]
+    if not applicable:
+        return EffectiveQuota(
+            key=key,
+            limit=default_limit,
+            default_limit=default_limit,
+            source=None,
+        )
+    source = min(applicable, key=lambda policy: (policy.value, policy.id))
+    return EffectiveQuota(
+        key=key,
+        limit=source.value,
+        default_limit=default_limit,
+        source=source,
+    )
+
+
+def quota_exceeded_error(
+    *,
+    key: str,
+    limit: int,
+    current: int,
+    scope_type: QuotaScopeType | None = None,
+    scope_id: str | None = None,
+) -> AppError:
+    """Build the standard ``quota_exceeded`` error for a quota hook."""
+
+    details: dict[str, object] = {"key": key, "limit": limit, "current": current}
+    if scope_type is not None:
+        details["scope_type"] = scope_type
+    if scope_id is not None:
+        details["scope_id"] = scope_id
+    return AppError(
+        "quota_exceeded",
+        "Quota exceeded",
+        status_code=409,
+        details=details,
+    )

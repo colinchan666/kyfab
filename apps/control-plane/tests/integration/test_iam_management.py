@@ -758,3 +758,202 @@ def test_permission_query_enterprise_and_team_roles() -> None:
             assert query(client, "team.member.read", "team", team_id).status_code == 404
     finally:
         _cleanup(settings, data)
+
+
+def test_quota_policy_crud_permissions_and_effective_limit() -> None:
+    settings = Settings(environment="test", _env_file=None)
+    data = _seed(settings)
+    app = create_app(settings)
+    holder: dict[str, AuthPrincipal] = {}
+    principals = {
+        "owner": _principal(
+            data, user_id=data["owner_id"], email=data["owner_email"], role="owner"
+        ),
+        "member": _principal(
+            data, user_id=data["member_id"], email=data["member_email"], role="member"
+        ),
+        "outsider": _principal(
+            data,
+            user_id=data["outsider_id"],
+            email=data["outsider_email"],
+            role="member",
+            enterprise_id=data["other_enterprise_id"],
+            enterprise_slug=data["other_enterprise_slug"],
+        ),
+    }
+    holder["principal"] = principals["owner"]
+    app.dependency_overrides[get_current_principal] = lambda: holder["principal"]
+
+    def act(role: str) -> None:
+        holder["principal"] = principals[role]
+
+    enterprise_id = data["enterprise_id"]
+    suffix = data["suffix"]
+    try:
+        with TestClient(app) as client:
+            act("owner")
+            empty = client.get(f"/api/v1/enterprises/{enterprise_id}/quota-policies")
+            assert empty.status_code == 200, empty.text
+            assert empty.json()["items"] == []
+
+            act("member")
+            assert (
+                client.get(f"/api/v1/enterprises/{enterprise_id}/quota-policies").status_code == 403
+            )
+            act("outsider")
+            assert (
+                client.get(f"/api/v1/enterprises/{enterprise_id}/quota-policies").status_code == 404
+            )
+
+            act("owner")
+            created_team = client.post(
+                f"/api/v1/enterprises/{enterprise_id}/teams",
+                headers={"Idempotency-Key": f"quota-team-{suffix}"},
+                json={"name": "Quota Team", "slug": f"quota-{suffix}"},
+            )
+            assert created_team.status_code == 201, created_team.text
+            team_id = created_team.json()["id"]
+
+            scopes = [
+                ("enterprise", enterprise_id, 5, "enterprise"),
+                ("team", team_id, 3, "team"),
+                ("user", data["member_id"], 1, "user"),
+            ]
+            for scope_type, scope_id, value, suffix_label in scopes:
+                response = client.put(
+                    f"/api/v1/enterprises/{enterprise_id}/quota-policies/agent.concurrent_runs",
+                    headers={"Idempotency-Key": f"quota-{suffix_label}-{suffix}"},
+                    json={"scope_type": scope_type, "scope_id": scope_id, "value": value},
+                )
+                assert response.status_code == 200, response.text
+                _assert_schema("QuotaPolicy", response.json())
+                assert response.json()["scope_type"] == scope_type
+                assert response.json()["value"] == value
+
+            headers = {"Idempotency-Key": f"quota-replay-{suffix}"}
+            payload = {
+                "scope_type": "team",
+                "scope_id": team_id,
+                "value": 8,
+            }
+            saved = client.put(
+                f"/api/v1/enterprises/{enterprise_id}/quota-policies/project.worker_agents",
+                headers=headers,
+                json=payload,
+            )
+            assert saved.status_code == 200, saved.text
+            assert saved.json()["value"] == 8
+            replay = client.put(
+                f"/api/v1/enterprises/{enterprise_id}/quota-policies/project.worker_agents",
+                headers=headers,
+                json=payload,
+            )
+            assert replay.status_code == 200
+            assert replay.json() == saved.json()
+            conflict = client.put(
+                f"/api/v1/enterprises/{enterprise_id}/quota-policies/project.worker_agents",
+                headers=headers,
+                json={**payload, "value": 9},
+            )
+            assert conflict.status_code == 409
+            assert conflict.json()["error"]["code"] == "idempotency_conflict"
+
+            second = client.put(
+                f"/api/v1/enterprises/{enterprise_id}/quota-policies/project.worker_agents",
+                headers={"Idempotency-Key": f"quota-second-{suffix}"},
+                json={**payload, "value": 7},
+            )
+            assert second.status_code == 200
+            assert second.json()["id"] == saved.json()["id"]
+            assert second.json()["value"] == 7
+
+            unknown = client.put(
+                f"/api/v1/enterprises/{enterprise_id}/quota-policies/unknown.quota",
+                headers={"Idempotency-Key": f"quota-unknown-{suffix}"},
+                json={"scope_type": "enterprise", "scope_id": enterprise_id, "value": 1},
+            )
+            assert unknown.status_code == 400
+            assert unknown.json()["error"]["code"] == "validation_failed"
+
+            bad_scope = client.put(
+                f"/api/v1/enterprises/{enterprise_id}/quota-policies/agent.concurrent_runs",
+                headers={"Idempotency-Key": f"quota-scope-{suffix}"},
+                json={
+                    "scope_type": "team",
+                    "scope_id": "00000000-0000-4000-8000-000000000000",
+                    "value": 1,
+                },
+            )
+            assert bad_scope.status_code == 404
+
+            act("member")
+            denied = client.put(
+                f"/api/v1/enterprises/{enterprise_id}/quota-policies/agent.concurrent_runs",
+                headers={"Idempotency-Key": f"quota-denied-{suffix}"},
+                json={"scope_type": "enterprise", "scope_id": enterprise_id, "value": 2},
+            )
+            assert denied.status_code == 403
+            act("owner")
+
+            filtered = client.get(
+                f"/api/v1/enterprises/{enterprise_id}/quota-policies",
+                params={"key": "agent.concurrent_runs", "scope_type": "team"},
+            )
+            assert filtered.status_code == 200
+            assert len(filtered.json()["items"]) == 1
+            _assert_schema("QuotaPolicyListResponse", filtered.json())
+
+            limited = client.get(
+                f"/api/v1/enterprises/{enterprise_id}/quota-policies", params={"limit": 1}
+            )
+            assert limited.status_code == 200
+            assert len(limited.json()["items"]) == 1
+            assert limited.json()["next_cursor"] is not None
+
+            audit = client.get(f"/api/v1/enterprises/{enterprise_id}/audit-events")
+            assert audit.status_code == 200
+            assert any(event["action"] == "quota.policy_updated" for event in audit.json()["items"])
+
+        async def effective() -> None:
+            database = create_database(settings)
+            try:
+                async with database.session_factory() as session:
+                    from kyfab.modules.platform.quotas import resolve_effective_quota
+
+                    for_user = await resolve_effective_quota(
+                        session,
+                        enterprise_id=enterprise_id,
+                        key="agent.concurrent_runs",
+                        team_ids=[team_id],
+                        user_id=data["member_id"],
+                    )
+                    assert for_user.limit == 1
+                    assert for_user.source.scope_type == "user"
+                    for_team = await resolve_effective_quota(
+                        session,
+                        enterprise_id=enterprise_id,
+                        key="agent.concurrent_runs",
+                        team_ids=[team_id],
+                    )
+                    assert for_team.limit == 3
+                    for_enterprise = await resolve_effective_quota(
+                        session,
+                        enterprise_id=enterprise_id,
+                        key="agent.concurrent_runs",
+                    )
+                    assert for_enterprise.limit == 5
+                    default = await resolve_effective_quota(
+                        session,
+                        enterprise_id=enterprise_id,
+                        key="user.active_agents",
+                    )
+                    assert default.limit == 10
+                    assert default.source is None
+            finally:
+                await database.dispose()
+
+        import asyncio
+
+        asyncio.run(effective())
+    finally:
+        _cleanup(settings, data)
