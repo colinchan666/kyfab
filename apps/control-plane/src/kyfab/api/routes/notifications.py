@@ -5,21 +5,16 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Response
-from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kyfab.api.dependencies import get_current_principal, get_db_session
 from kyfab.api.errors import AppError
-from kyfab.api.idempotency import replay_idempotent_response
+from kyfab.api.idempotency import begin_idempotent_write, complete_idempotent_write
 from kyfab.api.pagination import cursor_offset, next_cursor
 from kyfab.modules.iam.service import AuthPrincipal
-from kyfab.modules.platform.idempotency import (
-    claim_idempotency,
-    request_fingerprint,
-    store_idempotency_result,
-)
+from kyfab.modules.platform.idempotency import request_fingerprint
 from kyfab.modules.platform.models import Notification
 from kyfab.modules.platform.notifications import NotificationPayload, NotificationType
 
@@ -105,7 +100,7 @@ async def mark_notification_read(
 ) -> Response:
     """Mark one notification owned by the current user as read."""
 
-    claim = await claim_idempotency(
+    claim = await begin_idempotent_write(
         session,
         enterprise_id=principal.enterprise_id,
         actor_id=principal.user_id,
@@ -113,8 +108,8 @@ async def mark_notification_read(
         key=idempotency_key,
         request_hash=request_fingerprint(None),
     )
-    if not claim.is_new:
-        return replay_idempotent_response(claim)
+    if isinstance(claim, Response):
+        return claim
 
     notification = await session.scalar(
         select(Notification).where(
@@ -129,6 +124,4 @@ async def mark_notification_read(
         notification.read_at = datetime.now(UTC)
         await session.flush()
     body = NotificationResponse.model_validate(notification).model_dump(mode="json")
-    await store_idempotency_result(session, claim, status_code=200, body=body)
-    await session.commit()
-    return JSONResponse(status_code=200, content=body)
+    return await complete_idempotent_write(claim, status_code=200, body=body)

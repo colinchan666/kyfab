@@ -31,8 +31,11 @@
 - `claim_idempotency()` 在业务事务中先占用或读取记录；同 key 同请求返回首次成功结果，请求体
   不同返回 `409 idempotency_conflict`；不完整/进行中的记录不重放。
 - scope 由 `(方法与资源路径)` 决定；同一 `Idempotency-Key` 在另一个 scope 下独立。
-- 默认 TTL 是 24 小时（`DEFAULT_IDEMPOTENCY_TTL_SECONDS`）；`purge_expired_idempotency_keys()`
+- 默认 TTL 来自 `KYFAB_IDEMPOTENCY_TTL_SECONDS`（默认 24 小时）；`purge_expired_idempotency_keys()`
   删除过期记录，之后同 key 可作为新的请求。清理必须由维护任务或 Worker 在独立事务中执行。
+- 路由统一使用 `begin_idempotent_write()` / `complete_idempotent_write()` 完成 claim、replay、
+  结果存储和提交。需要返回不可持久化秘密的接口可以通过 `replay` 回调重建响应，但不能把明文
+  写入幂等记录。
 - 幂等记录与业务写入、审计写入同事务；失败事务回滚后不会留下可重放的假成功。禁止把 token、
   请求正文或敏感字段放进响应体之外的调试数据。
 - `actor_type` 可为 user/agent/system 等已确认的 actor 类型；键仍包含租户与 actor。
