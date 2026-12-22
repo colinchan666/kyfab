@@ -2,12 +2,15 @@
 
 from collections.abc import Collection
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Literal, cast
 
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from kyfab.api.errors import AppError
+from kyfab.core.errors import DomainError
+from kyfab.core.ids import new_id
 from kyfab.modules.platform.models import QuotaPolicy
 
 QuotaScopeType = Literal["enterprise", "team", "user"]
@@ -42,7 +45,7 @@ def validate_quota_key(key: str) -> None:
     """Reject a key outside the published quota catalog."""
 
     if key not in QUOTA_DEFAULTS:
-        raise AppError("validation_failed", "Unknown quota policy key", status_code=400)
+        raise DomainError("validation_failed", "Unknown quota policy key")
 
 
 async def resolve_effective_quota(
@@ -101,7 +104,7 @@ def quota_exceeded_error(
     current: int,
     scope_type: QuotaScopeType | None = None,
     scope_id: str | None = None,
-) -> AppError:
+) -> DomainError:
     """Build the standard ``quota_exceeded`` error for a quota hook."""
 
     details: dict[str, object] = {"key": key, "limit": limit, "current": current}
@@ -109,10 +112,9 @@ def quota_exceeded_error(
         details["scope_type"] = scope_type
     if scope_id is not None:
         details["scope_id"] = scope_id
-    return AppError(
+    return DomainError(
         "quota_exceeded",
         "Quota exceeded",
-        status_code=409,
         details=details,
     )
 
@@ -134,3 +136,62 @@ def enforce_quota(effective: EffectiveQuota, *, current: int) -> None:
             scope_type=cast(QuotaScopeType | None, source.scope_type if source else None),
             scope_id=source.scope_id if source else None,
         )
+
+
+@dataclass(frozen=True, slots=True)
+class QuotaPolicyUpsertResult:
+    policy: QuotaPolicy
+    previous_value: int | None
+
+
+async def upsert_quota_policy(
+    session: AsyncSession,
+    *,
+    enterprise_id: str,
+    scope_type: QuotaScopeType,
+    scope_id: str,
+    key: str,
+    value: int,
+    updated_by_user_id: str,
+    now: datetime,
+) -> QuotaPolicyUpsertResult:
+    """Atomically create or replace one policy at a stable scope/key."""
+
+    previous_value = await session.scalar(
+        select(QuotaPolicy.value).where(
+            QuotaPolicy.enterprise_id == enterprise_id,
+            QuotaPolicy.scope_type == scope_type,
+            QuotaPolicy.scope_id == scope_id,
+            QuotaPolicy.key == key,
+        )
+    )
+    policy_id = await session.scalar(
+        pg_insert(QuotaPolicy)
+        .values(
+            id=new_id(),
+            enterprise_id=enterprise_id,
+            scope_type=scope_type,
+            scope_id=scope_id,
+            key=key,
+            value=value,
+            updated_by_user_id=updated_by_user_id,
+            updated_at=now,
+        )
+        .on_conflict_do_update(
+            index_elements=["enterprise_id", "scope_type", "scope_id", "key"],
+            set_={
+                "value": value,
+                "updated_by_user_id": updated_by_user_id,
+                "updated_at": now,
+            },
+        )
+        .returning(QuotaPolicy.id)
+    )
+    policy = await session.scalar(
+        select(QuotaPolicy)
+        .where(QuotaPolicy.id == policy_id)
+        .execution_options(populate_existing=True)
+    )
+    if policy is None:
+        raise RuntimeError("quota policy upsert did not return a row")
+    return QuotaPolicyUpsertResult(policy=policy, previous_value=previous_value)

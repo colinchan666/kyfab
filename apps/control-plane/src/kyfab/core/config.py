@@ -61,6 +61,7 @@ class Settings(BaseSettings):
     oidc_http_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
     oidc_metadata_cache_ttl_seconds: int = Field(default=300, ge=0, le=86_400)
     oidc_jwks_cache_ttl_seconds: int = Field(default=300, ge=0, le=86_400)
+    oidc_clock_skew_seconds: int = Field(default=60, ge=0, le=300)
 
     auth_login_start_rate_limit: int = Field(default=30, ge=1, le=10_000)
     auth_login_start_rate_window_seconds: int = Field(default=60, ge=1, le=3600)
@@ -77,6 +78,9 @@ class Settings(BaseSettings):
     runtime_registration_token_ttl_seconds: int = Field(default=600, ge=30, le=3600)
     node_credential_ttl_seconds: int = Field(default=3600, ge=60, le=86400)
     run_token_ttl_seconds: int = Field(default=300, ge=30, le=3600)
+    idempotency_ttl_seconds: int = Field(default=86_400, ge=60, le=604_800)
+    outbox_batch_size: int = Field(default=100, ge=1, le=1000)
+    notification_worker_batch_size: int = Field(default=100, ge=1, le=1000)
 
     @property
     def docs_are_enabled(self) -> bool:

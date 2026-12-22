@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from kyfab.core.errors import DomainError
 from kyfab.core.ids import new_id
 
 logger = logging.getLogger(__name__)
@@ -27,6 +28,29 @@ class ErrorEnvelope(BaseModel):
     """Envelope used by every JSON API error."""
 
     error: ErrorDetail
+
+
+DOMAIN_ERROR_STATUS_CODES: dict[str, int] = {
+    "validation_failed": 400,
+    "invalid_login_state": 400,
+    "invalid_login_ticket": 400,
+    "unauthenticated": 401,
+    "oidc_token_invalid": 401,
+    "forbidden": 403,
+    "account_unavailable": 403,
+    "account_not_provisioned": 403,
+    "account_disabled": 403,
+    "enterprise_disabled": 403,
+    "not_found": 404,
+    "enterprise_not_found": 404,
+    "idempotency_conflict": 409,
+    "quota_exceeded": 409,
+    "rate_limited": 429,
+    "oidc_configuration_invalid": 500,
+    "oidc_not_configured": 503,
+    "oidc_unavailable": 503,
+    "dependency_unavailable": 503,
+}
 
 
 class AppError(Exception):
@@ -86,6 +110,25 @@ def error_response(
 
 def register_exception_handlers(app: FastAPI) -> None:
     """Register the control plane's public error mappings."""
+
+    @app.exception_handler(DomainError)
+    async def handle_domain_error(request: Request, exc: DomainError) -> JSONResponse:
+        status_code = DOMAIN_ERROR_STATUS_CODES.get(exc.code)
+        if status_code is None:
+            logger.error(
+                "unmapped domain error path=%s code=%s request_id=%s",
+                request.url.path,
+                exc.code,
+                request_id_for(request),
+            )
+            status_code = 500
+        return error_response(
+            request=request,
+            status_code=status_code,
+            code=exc.code,
+            message=exc.message,
+            details=exc.details,
+        )
 
     @app.exception_handler(AppError)
     async def handle_app_error(request: Request, exc: AppError) -> JSONResponse:

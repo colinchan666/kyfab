@@ -80,6 +80,7 @@
 | `team.manage` | `team` | 团队 owner/admin |
 | `team.member.read` | `team` | 团队成员 |
 | `team.member.manage` | `team` | 团队 owner/admin |
+| `runtime_registration_token.create` | `user` / `team` | 用户只能为自己创建；团队 owner/admin 或企业 owner/admin |
 | `project.read` | `project` | 项目成员（含 viewer） |
 | `project.manage` | `project` | 项目 owner/admin |
 | `project.member.manage` | `project` | 项目 owner/admin |
@@ -115,7 +116,8 @@
 - `AuthorizationService`：同时提供 `query`、`require`（Guard）及资源对象版本的企业/团队判定。
 - 企业动作：`enterprise.read`、`enterprise.manage`、`enterprise.user.manage`、
   `enterprise.audit.read`、`team.create`；团队动作：`team.manage`、`team.member.read`、
-  `team.member.manage`。
+  `team.member.manage`、`runtime_registration_token.create`；用户动作：
+  `runtime_registration_token.create`（仅本人）。
 - A-04 的写接口已经改用同一授权服务做服务端 Guard，不再维护第二套角色判断。
 - 项目角色原语已落在 `modules/iam/authorization.py` 的 `project_role_allows`，覆盖纯角色投影；
   项目成员表、任务人工责任人、资源所有权和 Run scope 的完整资源解析待 C/B 模型落地后接入。

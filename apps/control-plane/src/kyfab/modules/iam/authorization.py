@@ -15,8 +15,8 @@ from typing import Literal, cast
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from kyfab.api.errors import AppError
-from kyfab.modules.iam.models import Enterprise, Team, TeamMembership
+from kyfab.core.errors import DomainError
+from kyfab.modules.iam.models import Enterprise, Team, TeamMembership, User
 from kyfab.modules.iam.service import AuthPrincipal
 
 PermissionReason = Literal[
@@ -92,8 +92,8 @@ def _allow(reason: PermissionReason, role: str | None = None) -> PermissionResul
     )
 
 
-def _not_found() -> AppError:
-    return AppError("not_found", "Resource not found", status_code=404)
+def _not_found() -> DomainError:
+    return DomainError("not_found", "Resource not found")
 
 
 class AuthorizationService:
@@ -101,6 +101,24 @@ class AuthorizationService:
 
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
+
+    async def require_runtime_registration_owner(
+        self,
+        principal: AuthPrincipal,
+        *,
+        owner_type: str,
+        owner_id: str,
+    ) -> PermissionResult:
+        """Guard creation of a runtime registration token for its owner."""
+
+        if owner_type not in {"user", "team"}:
+            raise _not_found()
+        return await self.require(
+            principal,
+            action="runtime_registration_token.create",
+            resource_type=owner_type,
+            resource_id=owner_id,
+        )
 
     async def query(
         self,
@@ -119,6 +137,9 @@ class AuthorizationService:
             team = await self._resolve_team(principal, resource_id)
             membership = await self._get_membership(team.id, principal.user_id)
             return self.evaluate_team(principal, team, action, membership)
+        if resource_type == "user":
+            user = await self._resolve_user(principal, resource_id)
+            return self.evaluate_user(principal, user, action)
         raise _not_found()
 
     async def require(
@@ -168,7 +189,7 @@ class AuthorizationService:
     @staticmethod
     def _raise_if_denied(result: PermissionResult) -> None:
         if not result.allowed:
-            raise AppError("forbidden", "Insufficient permissions", status_code=403)
+            raise DomainError("forbidden", "Insufficient permissions")
 
     async def _resolve_enterprise(
         self,
@@ -193,6 +214,17 @@ class AuthorizationService:
             raise _not_found()
         return team
 
+    async def _resolve_user(self, principal: AuthPrincipal, resource_id: str) -> User:
+        user = await self._session.scalar(
+            select(User).where(
+                User.id == resource_id,
+                User.enterprise_id == principal.enterprise_id,
+            )
+        )
+        if user is None:
+            raise _not_found()
+        return user
+
     async def _get_membership(self, team_id: str, user_id: str) -> TeamMembership | None:
         return await self._session.scalar(
             select(TeamMembership).where(
@@ -200,6 +232,18 @@ class AuthorizationService:
                 TeamMembership.user_id == user_id,
             )
         )
+
+    @staticmethod
+    def evaluate_user(
+        principal: AuthPrincipal,
+        user: User,
+        action: str,
+    ) -> PermissionResult:
+        if user.enterprise_id != principal.enterprise_id:
+            raise _not_found()
+        if action == "runtime_registration_token.create" and user.id == principal.user_id:
+            return _allow("resource_owner")
+        return _deny()
 
     @staticmethod
     def evaluate_enterprise(
@@ -238,6 +282,12 @@ class AuthorizationService:
     ) -> PermissionResult:
         if team.enterprise_id != principal.enterprise_id:
             raise _not_found()
+        if action == "runtime_registration_token.create":
+            if principal.enterprise_role in ENTERPRISE_MANAGER_ROLES:
+                return _allow("enterprise_role", principal.enterprise_role)
+            if membership is not None and membership.role in TEAM_MANAGER_ROLES:
+                return _allow("team_role", membership.role)
+            return _deny()
         if membership is None:
             return _deny()
         role = membership.role

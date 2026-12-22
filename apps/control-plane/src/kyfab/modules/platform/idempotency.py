@@ -13,11 +13,11 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from kyfab.api.errors import AppError
+from kyfab.core.config import get_settings
+from kyfab.core.errors import DomainError
 from kyfab.core.ids import new_id
 from kyfab.modules.platform.models import IdempotencyKey
 
-DEFAULT_IDEMPOTENCY_TTL_SECONDS = 24 * 60 * 60
 _ACTOR_TYPE = "user"
 
 
@@ -50,11 +50,13 @@ async def claim_idempotency(
     key: str,
     request_hash: str,
     actor_type: str = _ACTOR_TYPE,
-    ttl_seconds: int = DEFAULT_IDEMPOTENCY_TTL_SECONDS,
+    ttl_seconds: int | None = None,
 ) -> IdempotencyClaim:
     """Claim a key inside the current transaction, or return its stored result."""
 
     now = _utcnow()
+    if ttl_seconds is None:
+        ttl_seconds = get_settings().idempotency_ttl_seconds
     inserted = await session.scalar(
         pg_insert(IdempotencyKey)
         .values(
@@ -88,22 +90,19 @@ async def claim_idempotency(
         )
     )
     if existing is None:
-        raise AppError(
+        raise DomainError(
             "idempotency_conflict",
             "Idempotency-Key is already in use",
-            status_code=409,
         )
     if existing.request_hash != request_hash:
-        raise AppError(
+        raise DomainError(
             "idempotency_conflict",
             "Idempotency-Key was reused with a different request",
-            status_code=409,
         )
     if existing.response_status is None:
-        raise AppError(
+        raise DomainError(
             "idempotency_conflict",
             "Idempotency request is still in progress",
-            status_code=409,
         )
     return IdempotencyClaim(record=existing, is_new=False)
 

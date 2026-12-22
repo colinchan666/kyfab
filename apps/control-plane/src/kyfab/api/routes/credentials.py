@@ -14,11 +14,8 @@ from kyfab.api.dependencies import get_app_settings, get_current_principal, get_
 from kyfab.api.errors import AppError
 from kyfab.core.config import Settings
 from kyfab.core.ids import new_id
-from kyfab.modules.iam.authorization import (
-    ENTERPRISE_MANAGER_ROLES,
-    TEAM_MANAGER_ROLES,
-)
-from kyfab.modules.iam.models import RuntimeRegistrationToken, Team, TeamMembership, User
+from kyfab.modules.iam.authorization import AuthorizationService
+from kyfab.modules.iam.models import RuntimeRegistrationToken
 from kyfab.modules.iam.service import AuthPrincipal
 from kyfab.modules.iam.service_credentials import (
     RuntimeOwnerType,
@@ -79,45 +76,6 @@ def _token_response(
     )
 
 
-async def _authorize_owner(
-    session: AsyncSession,
-    principal: AuthPrincipal,
-    payload: RuntimeRegistrationTokenCreateRequest,
-) -> None:
-    owner_id = str(payload.owner_id)
-    if payload.owner_type == "user":
-        if owner_id == principal.user_id:
-            return
-        target = await session.scalar(
-            select(User.id).where(
-                User.id == owner_id,
-                User.enterprise_id == principal.enterprise_id,
-            )
-        )
-        if target is None:
-            raise _not_found()
-        raise _forbidden()
-
-    team = await session.scalar(
-        select(Team.id).where(
-            Team.id == owner_id,
-            Team.enterprise_id == principal.enterprise_id,
-        )
-    )
-    if team is None:
-        raise _not_found()
-    if principal.enterprise_role in ENTERPRISE_MANAGER_ROLES:
-        return
-    membership = await session.scalar(
-        select(TeamMembership).where(
-            TeamMembership.team_id == owner_id,
-            TeamMembership.user_id == principal.user_id,
-        )
-    )
-    if membership is None or membership.role not in TEAM_MANAGER_ROLES:
-        raise _forbidden()
-
-
 async def _replay_registration_token(
     session: AsyncSession,
     *,
@@ -173,7 +131,11 @@ async def create_runtime_registration_token(
 
     if str(enterprise_id) != principal.enterprise_id:
         raise _not_found()
-    await _authorize_owner(session, principal, payload)
+    await AuthorizationService(session).require_runtime_registration_owner(
+        principal,
+        owner_type=payload.owner_type,
+        owner_id=str(payload.owner_id),
+    )
 
     claim = await claim_idempotency(
         session,
