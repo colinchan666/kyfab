@@ -1,6 +1,6 @@
 # 通知与收件箱（A-09）
 
-状态：A-09 收件箱/已读 API 和通知表已实现（2026-12-22）；领域事件 Worker/去重待接入。机器可读定义见
+状态：A-09 收件箱/已读 API、通知去重和 outbox Worker 骨架已实现（2026-12-22）；真实 B/C 事件投影处理器待接入。机器可读定义见
 [`a-control-plane.yaml`](../../packages/protocol/contracts/openapi/a-control-plane.yaml) 的
 `Notification*`。
 
@@ -55,8 +55,11 @@
   未读通知。
 - 通知 Worker 至少一次投递；`created_at`、`read_at` 保留，重算或消费者重启不能丢失已读状态。
 - 生成/投递失败可重试；重试仍失败时必须按平台错误处理并保留重放依据，不能伪造已送达。
-- 当前 `append_notification()` 校验类型和 payload，但去重键字段/索引与事件消费 Worker 尚未落地；
-  在此之前不能声称通知投递已经具备去重或至少一次语义。
+- 通知有 `dedupe_key`，唯一约束为 `(enterprise_id, user_id, dedupe_key)`；重复事件/Worker 重试
+  插入同一通知时被幂等去重。`source_event_id` 保留来源事件便于追溯。
+- 通知 Worker 使用 `platform.outbox_checkpoints` 的具名 cursor 读取 outbox（不占用全局
+  `published_at`），因此不会妨碍其它消费者。通知行和 checkpoint 在同一事务提交；失败回滚后重试
+  下一次会重放事件，但 dedupe 唯一约束保证不会生成重复通知。
 - 用户可见数据始终按 `user_id` 和 `enterprise_id` 过滤；与任务相关的内容还要按项目权限判断，
   不能依赖通知里携带的字段绕过 A-05 的 Guard。
 
@@ -67,6 +70,10 @@ helper 校验通知类型与非敏感 payload，使用调用者事务。`GET /me
 和 `user_id` 过滤，按 `created_at DESC, id DESC` 分页，`unread_count` 始终统计该用户的全部未读；
 `POST .../read` 使用 `Idempotency-Key`，只可读取自己的通知，重复标记保持同一状态。
 
-尚未实现：消费 outbox/领域事件并自动创建通知的 Worker、稳定去重键与至少一次投递实现、任务/授权
-等真实事件的收件箱投影。当前 `append_notification()` 是这些 Worker 的写入原语，不会自行从事件
-生成通知。
+已实现 `NotificationWorker` 骨架：`register_handler()` 注册事件类型处理器，处理器返回
+`NotificationIntent`；`run_once()` 以具名 consumer checkpoint 按 time-sortable outbox event id 拉取
+一批事件、调用已注册处理器、用 `append_notification_once()` 写入，并在同一事务中推进 checkpoint。
+没有注册处理器的事件会被跳过随 cursor 前进；调度循环本身尚未常驻运行。
+
+尚未实现：具体的 B/C 领域事件到 `NotificationIntent` 的处理器、任务/授权/配额提醒的实际收件人
+解析，以及真实的 B/C 事件投影。Worker 骨架不会猜测未发布的领域事件语义。

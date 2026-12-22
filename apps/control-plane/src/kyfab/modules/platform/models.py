@@ -103,6 +103,12 @@ class Notification(Base):
 
     __tablename__ = "notifications"
     __table_args__ = (
+        UniqueConstraint(
+            "enterprise_id",
+            "user_id",
+            "dedupe_key",
+            name="uq_platform_notifications_user_dedupe",
+        ),
         Index(
             "ix_platform_notifications_inbox",
             "enterprise_id",
@@ -111,6 +117,7 @@ class Notification(Base):
             "created_at",
             "id",
         ),
+        Index("ix_platform_notifications_source_event", "source_event_id"),
         {"schema": "platform"},
     )
 
@@ -131,6 +138,8 @@ class Notification(Base):
         nullable=False,
         default=dict,
     )
+    dedupe_key: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    source_event_id: Mapped[str | None] = mapped_column(Uuid(as_uuid=False), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -138,6 +147,23 @@ class Notification(Base):
         server_default=func.now(),
     )
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class OutboxCheckpoint(Base):
+    """Per-consumer cursor over the append-only outbox."""
+
+    __tablename__ = "outbox_checkpoints"
+    __table_args__ = {"schema": "platform"}
+
+    name: Mapped[str] = mapped_column(String(100), primary_key=True)
+    last_event_id: Mapped[str | None] = mapped_column(Uuid(as_uuid=False), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=_utcnow,
+        onupdate=_utcnow,
+        server_default=func.now(),
+    )
 
 
 class QuotaPolicy(Base):

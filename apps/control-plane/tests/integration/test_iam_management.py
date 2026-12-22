@@ -1110,3 +1110,111 @@ def test_inbox_listing_unread_counts_and_idempotent_read() -> None:
             assert missing.status_code == 404
     finally:
         _cleanup(settings, data)
+
+
+def test_notification_worker_checkpoint_and_dedupe() -> None:
+    from datetime import UTC, datetime
+
+    from sqlalchemy import func, select
+
+    from kyfab.modules.platform.models import Notification, OutboxCheckpoint, OutboxEvent
+    from kyfab.modules.platform.notification_worker import (
+        NotificationIntent,
+        NotificationWorker,
+    )
+    from kyfab.modules.platform.notifications import (
+        NotificationPayload,
+        notification_dedupe_key,
+    )
+    from kyfab.modules.platform.outbox import append_outbox_event
+
+    settings = Settings(environment="test", _env_file=None)
+    data = _seed(settings)
+    consumer_name = f"notifications-test-{data['suffix']}"
+    event_type = "test.notification_requested"
+    notification_type = "quota.warning"
+
+    worker = NotificationWorker(consumer_name)
+
+    async def handler(event: OutboxEvent) -> list[NotificationIntent]:
+        return [
+            NotificationIntent(
+                user_id=data["owner_id"],
+                notification_type=notification_type,
+                payload=NotificationPayload(title="Projected from outbox"),
+                dedupe_key=notification_dedupe_key(
+                    event_id=event.id,
+                    user_id=data["owner_id"],
+                    notification_type=notification_type,
+                ),
+            )
+        ]
+
+    worker.register_handler(event_type, handler)
+
+    async def exercise() -> None:
+        database = create_database(settings)
+        try:
+            async with database.session_factory() as session:
+                watermark = await session.scalar(
+                    select(OutboxEvent.id).order_by(OutboxEvent.id.desc()).limit(1)
+                )
+                event = append_outbox_event(
+                    session,
+                    enterprise_id=data["enterprise_id"],
+                    aggregate_type="test",
+                    aggregate_id="notification-worker-test",
+                    event_type=event_type,
+                    payload={"source": "integration"},
+                )
+                await session.commit()
+                event_id = event.id
+                session.add(
+                    OutboxCheckpoint(
+                        name=consumer_name,
+                        last_event_id=watermark,
+                        updated_at=datetime.now(UTC),
+                    )
+                )
+                await session.commit()
+
+            processed = await worker.run_once(database.session_factory)
+            assert processed == 1
+            assert await worker.run_once(database.session_factory) == 0
+
+            expected_dedupe = notification_dedupe_key(
+                event_id=event_id,
+                user_id=data["owner_id"],
+                notification_type=notification_type,
+            )
+            async with database.session_factory() as session:
+                notifications = list(
+                    await session.scalars(
+                        select(Notification).where(Notification.dedupe_key == expected_dedupe)
+                    )
+                )
+                assert len(notifications) == 1
+                assert notifications[0].type == notification_type
+                assert notifications[0].source_event_id == event_id
+                checkpoint = await session.get(OutboxCheckpoint, consumer_name)
+                assert checkpoint is not None
+                assert checkpoint.last_event_id == event_id
+                # Simulate a crash/retry of a previously committed batch.
+                checkpoint.last_event_id = watermark
+                await session.commit()
+
+            assert await worker.run_once(database.session_factory) == 1
+            async with database.session_factory() as session:
+                duplicate_count = await session.scalar(
+                    select(func.count())
+                    .select_from(Notification)
+                    .where(Notification.dedupe_key == expected_dedupe)
+                )
+                assert duplicate_count == 1
+        finally:
+            await database.dispose()
+
+    try:
+        asyncio.run(exercise())
+    finally:
+        _cleanup(settings, data)

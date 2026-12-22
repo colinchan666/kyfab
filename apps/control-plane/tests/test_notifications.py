@@ -60,3 +60,38 @@ def test_append_notification_rejects_unknown_types() -> None:
             notification_type="unpublished.notification",
             payload={"title": "Unknown"},
         )
+
+
+def test_notification_dedupe_key_is_deterministic_and_recipient_scoped() -> None:
+    from kyfab.modules.platform.notifications import notification_dedupe_key
+
+    first = notification_dedupe_key(
+        event_id="event-1",
+        user_id="user-1",
+        notification_type="quota.warning",
+    )
+    same = notification_dedupe_key(
+        event_id="event-1",
+        user_id="user-1",
+        notification_type="quota.warning",
+    )
+    other_user = notification_dedupe_key(
+        event_id="event-1",
+        user_id="user-2",
+        notification_type="quota.warning",
+    )
+    other_type = notification_dedupe_key(
+        event_id="event-1",
+        user_id="user-1",
+        notification_type="system.notice",
+    )
+    discriminated = notification_dedupe_key(
+        event_id="event-1",
+        user_id="user-1",
+        notification_type="quota.warning",
+        discriminator="second",
+    )
+
+    assert first == same
+    assert len(first) == 64
+    assert len({first, other_user, other_type, discriminated}) == 4
