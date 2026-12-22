@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from kyfab.api.dependencies import get_current_principal, get_db_session
 from kyfab.api.errors import AppError
+from kyfab.api.idempotency import replay_idempotent_response
 from kyfab.api.pagination import cursor_offset, next_cursor
 from kyfab.api.routes.me import UserProfile
 from kyfab.core.ids import new_id
@@ -21,7 +22,6 @@ from kyfab.modules.iam.models import Enterprise, Team, TeamMembership, User
 from kyfab.modules.iam.service import AuthPrincipal
 from kyfab.modules.platform.audit import append_audit_event
 from kyfab.modules.platform.idempotency import (
-    IdempotencyClaim,
     claim_idempotency,
     request_fingerprint,
     store_idempotency_result,
@@ -304,27 +304,6 @@ def _audit_event_response(event: AuditEvent) -> AuditEventResponse:
     )
 
 
-def _replay_idempotent(claim: IdempotencyClaim) -> Response:
-    if claim.record.response_status is None:
-        raise AppError(
-            "idempotency_conflict",
-            "Idempotency request is still in progress",
-            status_code=409,
-        )
-    if claim.record.response_status == status.HTTP_204_NO_CONTENT:
-        return Response(status_code=status.HTTP_204_NO_CONTENT)
-    if claim.record.response_body is None:
-        raise AppError(
-            "idempotency_conflict",
-            "Idempotency response is unavailable",
-            status_code=409,
-        )
-    return JSONResponse(
-        status_code=claim.record.response_status,
-        content=claim.record.response_body,
-    )
-
-
 @router.get("/enterprises/{enterprise_id}", response_model=EnterpriseResponse)
 async def get_enterprise(
     enterprise_id: UUID,
@@ -359,7 +338,7 @@ async def update_enterprise(
         request_hash=request_fingerprint(payload),
     )
     if not claim.is_new:
-        return _replay_idempotent(claim)
+        return replay_idempotent_response(claim)
 
     changed: list[str] = []
     if payload.name is not None:
@@ -444,7 +423,7 @@ async def update_enterprise_user(
         request_hash=request_fingerprint(payload),
     )
     if not claim.is_new:
-        return _replay_idempotent(claim)
+        return replay_idempotent_response(claim)
 
     user = await session.scalar(
         select(User).where(User.id == str(user_id), User.enterprise_id == enterprise.id)
@@ -550,7 +529,7 @@ async def create_team(
         request_hash=request_fingerprint(payload),
     )
     if not claim.is_new:
-        return _replay_idempotent(claim)
+        return replay_idempotent_response(claim)
 
     existing = await session.scalar(
         select(Team).where(
@@ -622,7 +601,7 @@ async def update_team(
         request_hash=request_fingerprint(payload),
     )
     if not claim.is_new:
-        return _replay_idempotent(claim)
+        return replay_idempotent_response(claim)
 
     changed: list[str] = []
     if payload.name is not None:
@@ -710,7 +689,7 @@ async def add_team_member(
         request_hash=request_fingerprint(payload),
     )
     if not claim.is_new:
-        return _replay_idempotent(claim)
+        return replay_idempotent_response(claim)
 
     user = await session.scalar(
         select(User).where(
@@ -780,7 +759,7 @@ async def update_team_member(
         request_hash=request_fingerprint(payload),
     )
     if not claim.is_new:
-        return _replay_idempotent(claim)
+        return replay_idempotent_response(claim)
 
     membership = await _get_membership(session, team.id, str(user_id))
     if membership is None:
@@ -837,7 +816,7 @@ async def remove_team_member(
         request_hash=request_fingerprint(None),
     )
     if not claim.is_new:
-        return _replay_idempotent(claim)
+        return replay_idempotent_response(claim)
 
     membership = await _get_membership(session, team.id, str(user_id))
     if membership is None:

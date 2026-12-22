@@ -84,6 +84,6 @@ A-04 写操作在同一事务内向 `platform.audit_events` 追加记录，`resu
 - 更丰富的团队设置（当前 `PATCH /teams/{team_id}` 只支持 name/status）
 - 团队删除 API（通过状态字段归档）
 - 最后一名团队 owner 保护的进一步策略（企业 active owner 保护已实现）
-- 通知与配额
+- 配额/通知的领域 hook 与后续 A-14 管理 API
 
-这些需要与 B/C/D 消费方先补 X-01 契约，再进入后续 A-04/A-14 工作。
+这些需要与 B/C/D 消费方确认后续范围，再进入后续 A-04/A-14 工作。

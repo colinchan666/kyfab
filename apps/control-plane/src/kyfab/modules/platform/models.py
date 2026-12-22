@@ -98,6 +98,44 @@ class OutboxEvent(Base):
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
+class QuotaPolicy(Base):
+    """An explicit quota-policy override at enterprise, team, or user scope."""
+
+    __tablename__ = "quota_policies"
+    __table_args__ = (
+        UniqueConstraint(
+            "enterprise_id",
+            "scope_type",
+            "scope_id",
+            "key",
+            name="uq_platform_quota_policies_scope_key",
+        ),
+        Index(
+            "ix_platform_quota_policies_enterprise_scope", "enterprise_id", "scope_type", "scope_id"
+        ),
+        {"schema": "platform"},
+    )
+
+    id: Mapped[str] = mapped_column(Uuid(as_uuid=False), primary_key=True, default=new_id)
+    enterprise_id: Mapped[str] = mapped_column(
+        Uuid(as_uuid=False),
+        ForeignKey("iam.enterprises.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    scope_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    scope_id: Mapped[str] = mapped_column(Uuid(as_uuid=False), nullable=False)
+    key: Mapped[str] = mapped_column(String(120), nullable=False)
+    value: Mapped[int] = mapped_column(Integer, nullable=False)
+    updated_by_user_id: Mapped[str] = mapped_column(Uuid(as_uuid=False), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=_utcnow,
+        onupdate=_utcnow,
+        server_default=func.now(),
+    )
+
+
 class IdempotencyKey(Base):
     """Stored result for one scoped ``Idempotency-Key``."""
 
