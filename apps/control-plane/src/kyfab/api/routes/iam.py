@@ -5,7 +5,6 @@ from typing import Annotated, Any, Literal, cast
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Response, status
-from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -13,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from kyfab.api.dependencies import get_current_principal, get_db_session
 from kyfab.api.errors import AppError
-from kyfab.api.idempotency import replay_idempotent_response
+from kyfab.api.idempotency import begin_idempotent_write, complete_idempotent_write
 from kyfab.api.pagination import cursor_offset, next_cursor
 from kyfab.api.routes.me import UserProfile
 from kyfab.core.ids import new_id
@@ -21,11 +20,7 @@ from kyfab.modules.iam.authorization import AuthorizationService
 from kyfab.modules.iam.models import Enterprise, Team, TeamMembership, User
 from kyfab.modules.iam.service import AuthPrincipal
 from kyfab.modules.platform.audit import append_audit_event
-from kyfab.modules.platform.idempotency import (
-    claim_idempotency,
-    request_fingerprint,
-    store_idempotency_result,
-)
+from kyfab.modules.platform.idempotency import request_fingerprint
 from kyfab.modules.platform.models import AuditEvent
 
 router = APIRouter(tags=["iam"])
@@ -329,7 +324,7 @@ async def update_enterprise(
 
     enterprise = await _get_enterprise(session, principal, enterprise_id)
     AuthorizationService(session).require_enterprise(principal, enterprise, "enterprise.manage")
-    claim = await claim_idempotency(
+    claim = await begin_idempotent_write(
         session,
         enterprise_id=principal.enterprise_id,
         actor_id=principal.user_id,
@@ -337,8 +332,8 @@ async def update_enterprise(
         key=idempotency_key,
         request_hash=request_fingerprint(payload),
     )
-    if not claim.is_new:
-        return replay_idempotent_response(claim)
+    if isinstance(claim, Response):
+        return claim
 
     changed: list[str] = []
     if payload.name is not None:
@@ -359,9 +354,7 @@ async def update_enterprise(
     )
     await session.flush()
     body = EnterpriseResponse.model_validate(enterprise).model_dump(mode="json")
-    await store_idempotency_result(session, claim, status_code=200, body=body)
-    await session.commit()
-    return JSONResponse(status_code=200, content=body)
+    return await complete_idempotent_write(claim, status_code=200, body=body)
 
 
 @router.get(
@@ -414,7 +407,7 @@ async def update_enterprise_user(
     AuthorizationService(session).require_enterprise(
         principal, enterprise, "enterprise.user.manage"
     )
-    claim = await claim_idempotency(
+    claim = await begin_idempotent_write(
         session,
         enterprise_id=principal.enterprise_id,
         actor_id=principal.user_id,
@@ -422,8 +415,8 @@ async def update_enterprise_user(
         key=idempotency_key,
         request_hash=request_fingerprint(payload),
     )
-    if not claim.is_new:
-        return replay_idempotent_response(claim)
+    if isinstance(claim, Response):
+        return claim
 
     user = await session.scalar(
         select(User).where(User.id == str(user_id), User.enterprise_id == enterprise.id)
@@ -467,9 +460,7 @@ async def update_enterprise_user(
         },
     )
     body = _enterprise_user_response(user).model_dump(mode="json")
-    await store_idempotency_result(session, claim, status_code=200, body=body)
-    await session.commit()
-    return JSONResponse(status_code=200, content=body)
+    return await complete_idempotent_write(claim, status_code=200, body=body)
 
 
 @router.get(
@@ -520,7 +511,7 @@ async def create_team(
 
     enterprise = await _get_enterprise(session, principal, enterprise_id)
     AuthorizationService(session).require_enterprise(principal, enterprise, "team.create")
-    claim = await claim_idempotency(
+    claim = await begin_idempotent_write(
         session,
         enterprise_id=principal.enterprise_id,
         actor_id=principal.user_id,
@@ -528,8 +519,8 @@ async def create_team(
         key=idempotency_key,
         request_hash=request_fingerprint(payload),
     )
-    if not claim.is_new:
-        return replay_idempotent_response(claim)
+    if isinstance(claim, Response):
+        return claim
 
     existing = await session.scalar(
         select(Team).where(
@@ -573,9 +564,7 @@ async def create_team(
         metadata={"slug": team.slug},
     )
     body = TeamResponse.model_validate(team).model_dump(mode="json")
-    await store_idempotency_result(session, claim, status_code=201, body=body)
-    await session.commit()
-    return JSONResponse(status_code=201, content=body)
+    return await complete_idempotent_write(claim, status_code=201, body=body)
 
 
 @router.patch("/teams/{team_id}", response_model=TeamResponse)
@@ -592,7 +581,7 @@ async def update_team(
     await AuthorizationService(session).require(
         principal, action="team.manage", resource_type="team", resource_id=team.id
     )
-    claim = await claim_idempotency(
+    claim = await begin_idempotent_write(
         session,
         enterprise_id=principal.enterprise_id,
         actor_id=principal.user_id,
@@ -600,8 +589,8 @@ async def update_team(
         key=idempotency_key,
         request_hash=request_fingerprint(payload),
     )
-    if not claim.is_new:
-        return replay_idempotent_response(claim)
+    if isinstance(claim, Response):
+        return claim
 
     changed: list[str] = []
     if payload.name is not None:
@@ -622,9 +611,7 @@ async def update_team(
         metadata={"fields": changed},
     )
     body = TeamResponse.model_validate(team).model_dump(mode="json")
-    await store_idempotency_result(session, claim, status_code=200, body=body)
-    await session.commit()
-    return JSONResponse(status_code=200, content=body)
+    return await complete_idempotent_write(claim, status_code=200, body=body)
 
 
 @router.get(
@@ -680,7 +667,7 @@ async def add_team_member(
     await AuthorizationService(session).require(
         principal, action="team.member.manage", resource_type="team", resource_id=team.id
     )
-    claim = await claim_idempotency(
+    claim = await begin_idempotent_write(
         session,
         enterprise_id=principal.enterprise_id,
         actor_id=principal.user_id,
@@ -688,8 +675,8 @@ async def add_team_member(
         key=idempotency_key,
         request_hash=request_fingerprint(payload),
     )
-    if not claim.is_new:
-        return replay_idempotent_response(claim)
+    if isinstance(claim, Response):
+        return claim
 
     user = await session.scalar(
         select(User).where(
@@ -727,9 +714,7 @@ async def add_team_member(
         metadata={"user_id": user.id, "role": membership.role},
     )
     body = _team_member_response(membership, user).model_dump(mode="json")
-    await store_idempotency_result(session, claim, status_code=201, body=body)
-    await session.commit()
-    return JSONResponse(status_code=201, content=body)
+    return await complete_idempotent_write(claim, status_code=201, body=body)
 
 
 @router.patch(
@@ -750,7 +735,7 @@ async def update_team_member(
     await AuthorizationService(session).require(
         principal, action="team.member.manage", resource_type="team", resource_id=team.id
     )
-    claim = await claim_idempotency(
+    claim = await begin_idempotent_write(
         session,
         enterprise_id=principal.enterprise_id,
         actor_id=principal.user_id,
@@ -758,8 +743,8 @@ async def update_team_member(
         key=idempotency_key,
         request_hash=request_fingerprint(payload),
     )
-    if not claim.is_new:
-        return replay_idempotent_response(claim)
+    if isinstance(claim, Response):
+        return claim
 
     membership = await _get_membership(session, team.id, str(user_id))
     if membership is None:
@@ -785,9 +770,7 @@ async def update_team_member(
         },
     )
     body = _team_member_response(membership, user).model_dump(mode="json")
-    await store_idempotency_result(session, claim, status_code=200, body=body)
-    await session.commit()
-    return JSONResponse(status_code=200, content=body)
+    return await complete_idempotent_write(claim, status_code=200, body=body)
 
 
 @router.delete(
@@ -807,7 +790,7 @@ async def remove_team_member(
     await AuthorizationService(session).require(
         principal, action="team.member.manage", resource_type="team", resource_id=team.id
     )
-    claim = await claim_idempotency(
+    claim = await begin_idempotent_write(
         session,
         enterprise_id=principal.enterprise_id,
         actor_id=principal.user_id,
@@ -815,8 +798,8 @@ async def remove_team_member(
         key=idempotency_key,
         request_hash=request_fingerprint(None),
     )
-    if not claim.is_new:
-        return replay_idempotent_response(claim)
+    if isinstance(claim, Response):
+        return claim
 
     membership = await _get_membership(session, team.id, str(user_id))
     if membership is None:
@@ -832,9 +815,7 @@ async def remove_team_member(
         resource_id=membership.id,
         metadata={"user_id": membership.user_id},
     )
-    await store_idempotency_result(session, claim, status_code=204, body=None)
-    await session.commit()
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+    return await complete_idempotent_write(claim, status_code=204, body=None)
 
 
 @router.get(

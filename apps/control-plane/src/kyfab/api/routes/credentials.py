@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from kyfab.api.dependencies import get_app_settings, get_current_principal, get_db_session
 from kyfab.api.errors import AppError
+from kyfab.api.idempotency import begin_idempotent_write, complete_idempotent_write
 from kyfab.core.config import Settings
 from kyfab.core.ids import new_id
 from kyfab.modules.iam.authorization import AuthorizationService
@@ -23,11 +24,7 @@ from kyfab.modules.iam.service_credentials import (
     registration_token_hash,
 )
 from kyfab.modules.iam.tokens import hash_token
-from kyfab.modules.platform.idempotency import (
-    claim_idempotency,
-    request_fingerprint,
-    store_idempotency_result,
-)
+from kyfab.modules.platform.idempotency import IdempotencyClaim, request_fingerprint
 
 router = APIRouter(tags=["credentials"])
 
@@ -79,13 +76,14 @@ def _token_response(
 async def _replay_registration_token(
     session: AsyncSession,
     *,
-    claim_body: dict[str, object] | None,
+    claim: IdempotencyClaim,
     principal: AuthPrincipal,
     enterprise_id: UUID,
     idempotency_key: str,
     settings: Settings,
 ) -> Response:
-    token_id = claim_body.get("id") if claim_body else None
+    body = claim.record.response_body
+    token_id = body.get("id") if body else None
     if not isinstance(token_id, str):
         raise AppError(
             "idempotency_conflict",
@@ -137,23 +135,24 @@ async def create_runtime_registration_token(
         owner_id=str(payload.owner_id),
     )
 
-    claim = await claim_idempotency(
+    claim = await begin_idempotent_write(
         session,
         enterprise_id=principal.enterprise_id,
         actor_id=principal.user_id,
         scope=f"enterprise.runtime-registration-tokens.create:{enterprise_id}",
         key=idempotency_key,
         request_hash=request_fingerprint(payload),
-    )
-    if not claim.is_new:
-        return await _replay_registration_token(
+        replay=lambda replay_claim: _replay_registration_token(
             session,
-            claim_body=claim.record.response_body,
+            claim=replay_claim,
             principal=principal,
             enterprise_id=enterprise_id,
             idempotency_key=idempotency_key,
             settings=settings,
-        )
+        ),
+    )
+    if isinstance(claim, Response):
+        return claim
 
     now = datetime.now(UTC)
     token = derive_runtime_registration_token(
@@ -190,6 +189,9 @@ async def create_runtime_registration_token(
     # replay derives the same deterministic token from the key and pepper.
     stored_body = response.model_dump(mode="json")
     stored_body["token"] = ""
-    await store_idempotency_result(session, claim, status_code=201, body=stored_body)
-    await session.commit()
-    return JSONResponse(status_code=201, content=response.model_dump(mode="json"))
+    return await complete_idempotent_write(
+        claim,
+        status_code=201,
+        body=stored_body,
+        response_body=response.model_dump(mode="json"),
+    )

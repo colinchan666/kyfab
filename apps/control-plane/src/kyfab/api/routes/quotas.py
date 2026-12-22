@@ -5,24 +5,19 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Response
-from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kyfab.api.dependencies import get_current_principal, get_db_session
 from kyfab.api.errors import AppError
-from kyfab.api.idempotency import replay_idempotent_response
+from kyfab.api.idempotency import begin_idempotent_write, complete_idempotent_write
 from kyfab.api.pagination import cursor_offset, next_cursor
 from kyfab.modules.iam.authorization import AuthorizationService
 from kyfab.modules.iam.models import Team, User
 from kyfab.modules.iam.service import AuthPrincipal
 from kyfab.modules.platform.audit import append_audit_event
-from kyfab.modules.platform.idempotency import (
-    claim_idempotency,
-    request_fingerprint,
-    store_idempotency_result,
-)
+from kyfab.modules.platform.idempotency import request_fingerprint
 from kyfab.modules.platform.models import QuotaPolicy
 from kyfab.modules.platform.quotas import (
     QuotaScopeType,
@@ -167,7 +162,7 @@ async def set_quota_policy(
         resource_id=str(enterprise_id),
     )
     validate_quota_key(key)
-    claim = await claim_idempotency(
+    claim = await begin_idempotent_write(
         session,
         enterprise_id=principal.enterprise_id,
         actor_id=principal.user_id,
@@ -175,8 +170,8 @@ async def set_quota_policy(
         key=idempotency_key,
         request_hash=request_fingerprint(payload),
     )
-    if not claim.is_new:
-        return replay_idempotent_response(claim)
+    if isinstance(claim, Response):
+        return claim
 
     await _validate_scope_target(session, enterprise_id, payload)
     now = _utcnow()
@@ -208,6 +203,4 @@ async def set_quota_policy(
         },
     )
     body = QuotaPolicyResponse.model_validate(policy).model_dump(mode="json")
-    await store_idempotency_result(session, claim, status_code=200, body=body)
-    await session.commit()
-    return JSONResponse(status_code=200, content=body)
+    return await complete_idempotent_write(claim, status_code=200, body=body)
