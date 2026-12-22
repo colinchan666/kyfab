@@ -123,7 +123,7 @@ The last command requires the API process to be running, for example:
 
 ```bash
 cd apps/control-plane
-uv run uvicorn kyfab.api.app:app --reload
+uv run uvicorn kyfab.api.app:create_app --factory --reload
 ```
 
 Or run the integration test:

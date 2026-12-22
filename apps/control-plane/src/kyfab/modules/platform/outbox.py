@@ -6,9 +6,8 @@ from typing import Any
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from kyfab.core.config import get_settings
 from kyfab.modules.platform.models import OutboxEvent
-
-DEFAULT_OUTBOX_BATCH_SIZE = 100
 
 
 def _utcnow() -> datetime:
@@ -45,7 +44,7 @@ def append_outbox_event(
 async def claim_pending_outbox_events(
     session: AsyncSession,
     *,
-    limit: int = DEFAULT_OUTBOX_BATCH_SIZE,
+    limit: int | None = None,
 ) -> list[OutboxEvent]:
     """Select a batch of unpublished events for a worker.
 
@@ -55,6 +54,8 @@ async def claim_pending_outbox_events(
     the event again.
     """
 
+    if limit is None:
+        limit = get_settings().outbox_batch_size
     if limit <= 0:
         return []
     rows = await session.scalars(

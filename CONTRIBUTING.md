@@ -17,4 +17,4 @@ DSH upstream contributions are separate and follow the upstream MIT project's co
 
 For now, maintainers should keep changes small, document decisions in `docs/adr/`, and avoid committing secrets, local paths, API keys, certificates, or private deployment configuration.
 
-The Phase 1 parallel-development baseline is documented in the [development standards](docs/engineering/development-standards.md), [architecture overview](docs/architecture/overview.md), and [interface contracts](docs/architecture/interface-contracts.md). Contract changes require review from the owning module DRI.
+All code changes must follow the [development standards](docs/engineering/development-standards.md), including the coding, authorization, concurrency, idempotency, and async-effect rules. The Phase 1 baseline also includes the [architecture overview](docs/architecture/overview.md) and [interface contracts](docs/architecture/interface-contracts.md); contract changes require review from the owning module DRI.

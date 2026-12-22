@@ -31,7 +31,7 @@ make dev-vm-tunnel KYFAB_VM_SSH=user@<vm-ip> KYFAB_VM_SSH_KEY=/path/to/key.pem
 make control-sync
 make control-migrate
 cd apps/control-plane
-uv run uvicorn kyfab.api.app:app --reload
+uv run uvicorn kyfab.api.app:create_app --factory --reload
 ```
 
 Local dependencies:

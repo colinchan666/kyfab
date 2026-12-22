@@ -66,6 +66,3 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(credentials_router, prefix=prefix)
     application.state.oidc_client = OIDCClient(resolved_settings)
     return application
-
-
-app = create_app()

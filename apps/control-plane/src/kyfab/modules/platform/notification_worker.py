@@ -13,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from kyfab.core.config import get_settings
 from kyfab.modules.platform.models import OutboxCheckpoint, OutboxEvent
 from kyfab.modules.platform.notifications import (
     NotificationPayload,
@@ -21,7 +22,6 @@ from kyfab.modules.platform.notifications import (
 )
 
 DEFAULT_NOTIFICATION_CONSUMER = "notifications"
-DEFAULT_BATCH_SIZE = 100
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,7 +75,7 @@ class NotificationWorker:
         self,
         session_factory: async_sessionmaker[AsyncSession],
         *,
-        limit: int = DEFAULT_BATCH_SIZE,
+        limit: int | None = None,
     ) -> int:
         """Consume one checkpointed batch and return the event count processed.
 
@@ -85,6 +85,8 @@ class NotificationWorker:
         safe.  No schedule/loop is started here; deployment decides the cadence.
         """
 
+        if limit is None:
+            limit = get_settings().notification_worker_batch_size
         if limit <= 0:
             return 0
         async with session_factory() as session, session.begin():

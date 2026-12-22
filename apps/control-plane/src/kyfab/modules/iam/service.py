@@ -11,9 +11,9 @@ from sqlalchemy import and_, delete, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from kyfab.api.errors import AppError
 from kyfab.core.cache import Cache
 from kyfab.core.config import Settings
+from kyfab.core.errors import DomainError
 from kyfab.core.ids import new_id
 from kyfab.modules.iam.models import (
     AuthSession,
@@ -96,10 +96,9 @@ class AuthService:
         """Create a one-time login transaction and return the provider URL."""
 
         if not self._settings.oidc_is_configured:
-            raise AppError(
+            raise DomainError(
                 "oidc_not_configured",
                 "OIDC login is not configured",
-                status_code=503,
             )
         await self._enforce_login_start_rate_limit(client_ip, enterprise_slug)
         now = _utcnow()
@@ -156,10 +155,9 @@ class AuthService:
                 or transaction.consumed_at is not None
                 or _is_expired(transaction.expires_at, now)
             ):
-                raise AppError(
+                raise DomainError(
                     "invalid_login_state",
                     "Login state is invalid or expired",
-                    status_code=400,
                 )
             transaction.consumed_at = now
             await session.commit()
@@ -188,12 +186,11 @@ class AuthService:
         async with self._session_factory() as session:
             enterprise = await session.get(Enterprise, enterprise_id)
             if enterprise is None:
-                raise AppError("enterprise_not_found", "Enterprise not found", status_code=404)
+                raise DomainError("enterprise_not_found", "Enterprise not found")
             if enterprise.status != "active":
-                raise AppError(
+                raise DomainError(
                     "enterprise_disabled",
                     "Enterprise is not active",
-                    status_code=403,
                 )
             user = await self._resolve_user(session, enterprise, identity)
             ticket_value = new_opaque_token("kft_")
@@ -230,10 +227,9 @@ class AuthService:
                 or stored.consumed_at is not None
                 or _is_expired(stored.expires_at, now)
             ):
-                raise AppError(
+                raise DomainError(
                     "invalid_login_ticket",
                     "Login ticket is invalid or expired",
-                    status_code=400,
                 )
             stored.consumed_at = now
             user = await session.get(User, stored.user_id)
@@ -260,10 +256,9 @@ class AuthService:
                 or stored.revoked_at is not None
                 or _is_expired(stored.refresh_expires_at, now)
             ):
-                raise AppError(
+                raise DomainError(
                     "unauthenticated",
                     "Refresh token is invalid or expired",
-                    status_code=401,
                 )
             user = await session.get(User, stored.user_id)
             enterprise = await session.get(Enterprise, stored.enterprise_id)
@@ -296,10 +291,9 @@ class AuthService:
                 or stored.revoked_at is not None
                 or _is_expired(stored.access_expires_at, now)
             ):
-                raise AppError(
+                raise DomainError(
                     "unauthenticated",
                     "Authentication is required",
-                    status_code=401,
                 )
             user = await session.get(User, stored.user_id)
             enterprise = await session.get(Enterprise, stored.enterprise_id)
@@ -310,10 +304,9 @@ class AuthService:
                 or enterprise.status != "active"
                 or user.enterprise_id != enterprise.id
             ):
-                raise AppError(
+                raise DomainError(
                     "unauthenticated",
                     "Authentication is required",
-                    status_code=401,
                 )
             return AuthPrincipal(
                 session_id=stored.id,
@@ -352,16 +345,14 @@ class AuthService:
                 "OIDC login-start rate limiter unavailable type=%s",
                 type(exc).__name__,
             )
-            raise AppError(
+            raise DomainError(
                 "dependency_unavailable",
                 "Login rate limiter is unavailable",
-                status_code=503,
             ) from exc
         if not allowed:
-            raise AppError(
+            raise DomainError(
                 "rate_limited",
                 "Too many login attempts; retry later",
-                status_code=429,
                 details={
                     "retry_after_seconds": self._settings.auth_login_start_rate_window_seconds,
                 },
@@ -387,12 +378,11 @@ class AuthService:
     async def _get_active_enterprise(self, session: AsyncSession, slug: str) -> Enterprise:
         enterprise = await session.scalar(select(Enterprise).where(Enterprise.slug == slug))
         if enterprise is None:
-            raise AppError("enterprise_not_found", "Enterprise not found", status_code=404)
+            raise DomainError("enterprise_not_found", "Enterprise not found")
         if enterprise.status != "active":
-            raise AppError(
+            raise DomainError(
                 "enterprise_disabled",
                 "Enterprise is not active",
-                status_code=403,
             )
         return enterprise
 
@@ -419,24 +409,21 @@ class AuthService:
         user = await self._find_identity_user(session, enterprise, identity)
         if user is not None:
             if user.status != "active":
-                raise AppError(
+                raise DomainError(
                     "account_disabled",
                     "Account is not active",
-                    status_code=403,
                 )
             return user
 
         if not identity.email or not identity.email_verified:
-            raise AppError(
+            raise DomainError(
                 "account_not_provisioned",
                 "No account is provisioned for this identity",
-                status_code=403,
             )
         if not _provisioning_allowed(enterprise, identity):
-            raise AppError(
+            raise DomainError(
                 "account_not_provisioned",
                 "No account is provisioned for this identity",
-                status_code=403,
             )
 
         now = _utcnow()
@@ -465,16 +452,14 @@ class AuthService:
         # failing the losing login with an IntegrityError.
         user = await self._find_identity_user(session, enterprise, identity)
         if user is None:
-            raise AppError(
+            raise DomainError(
                 "account_not_provisioned",
                 "No account is provisioned for this identity",
-                status_code=403,
             )
         if user.status != "active":
-            raise AppError(
+            raise DomainError(
                 "account_disabled",
                 "Account is not active",
-                status_code=403,
             )
         return user
 
@@ -512,23 +497,20 @@ class AuthService:
         )
         return tokens
 
-    def _oidc_error(self, exc: OIDCError) -> AppError:
+    def _oidc_error(self, exc: OIDCError) -> DomainError:
         if isinstance(exc, OIDCNotConfiguredError):
-            return AppError(
+            return DomainError(
                 "oidc_not_configured",
                 "OIDC login is not configured",
-                status_code=503,
             )
         if isinstance(exc, OIDCInvalidTokenError):
-            return AppError(
+            return DomainError(
                 "oidc_token_invalid",
                 "OIDC identity token validation failed",
-                status_code=401,
             )
-        return AppError(
+        return DomainError(
             "oidc_unavailable",
             "OIDC provider is unavailable",
-            status_code=503,
         )
 
 
@@ -543,10 +525,9 @@ async def _require_active_identity(
         or enterprise.status != "active"
         or user.enterprise_id != enterprise.id
     ):
-        raise AppError(
+        raise DomainError(
             "account_unavailable",
             "Account or enterprise is not active",
-            status_code=403,
         )
 
 
@@ -575,10 +556,9 @@ def _display_name_for(identity: OIDCIdentity) -> str:
 def _build_deep_link(base_uri: str, *, ticket: str, client_state: str | None) -> str:
     parts = urlsplit(base_uri)
     if not parts.scheme:
-        raise AppError(
+        raise DomainError(
             "oidc_configuration_invalid",
             "Desktop redirect URI is invalid",
-            status_code=500,
         )
     query = dict(parse_qsl(parts.query, keep_blank_values=True))
     query["ticket"] = ticket

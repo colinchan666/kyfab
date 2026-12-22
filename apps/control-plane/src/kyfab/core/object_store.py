@@ -14,18 +14,18 @@ from kyfab.core.config import Settings
 class ObjectStore:
     """Thin async boundary over the synchronous boto3 client."""
 
-    client: Any
+    _client: Any
     bucket: str
 
     async def check(self) -> None:
         """Verify that the configured bucket exists and is accessible."""
 
-        await asyncio.to_thread(self.client.head_bucket, Bucket=self.bucket)
+        await asyncio.to_thread(self._client.head_bucket, Bucket=self.bucket)
 
-    def close(self) -> None:
-        """Close the underlying HTTP client."""
+    async def aclose(self) -> None:
+        """Close the underlying HTTP client without blocking the event loop."""
 
-        self.client.close()
+        await asyncio.to_thread(self._client.close)
 
 
 def create_object_store(settings: Settings) -> ObjectStore:
@@ -44,4 +44,4 @@ def create_object_store(settings: Settings) -> ObjectStore:
             retries={"max_attempts": 1},
         ),
     )
-    return ObjectStore(client=client, bucket=settings.s3_bucket)
+    return ObjectStore(_client=client, bucket=settings.s3_bucket)

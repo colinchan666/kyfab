@@ -122,7 +122,7 @@ terminal:
 ```bash
 cd apps/control-plane
 set -a && source .env.m1 && set +a
-uv run uvicorn kyfab.api.app:app --host 127.0.0.1 --port 8000
+uv run uvicorn kyfab.api.app:create_app --factory --host 127.0.0.1 --port 8000
 ```
 
 ```bash

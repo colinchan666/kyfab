@@ -14,7 +14,6 @@ from kyfab.api.dependencies import get_current_principal, get_db_session
 from kyfab.api.errors import AppError
 from kyfab.api.idempotency import replay_idempotent_response
 from kyfab.api.pagination import cursor_offset, next_cursor
-from kyfab.core.ids import new_id
 from kyfab.modules.iam.authorization import AuthorizationService
 from kyfab.modules.iam.models import Team, User
 from kyfab.modules.iam.service import AuthPrincipal
@@ -25,7 +24,11 @@ from kyfab.modules.platform.idempotency import (
     store_idempotency_result,
 )
 from kyfab.modules.platform.models import QuotaPolicy
-from kyfab.modules.platform.quotas import QuotaScopeType, validate_quota_key
+from kyfab.modules.platform.quotas import (
+    QuotaScopeType,
+    upsert_quota_policy,
+    validate_quota_key,
+)
 
 router = APIRouter(tags=["quotas"])
 
@@ -177,32 +180,18 @@ async def set_quota_policy(
 
     await _validate_scope_target(session, enterprise_id, payload)
     now = _utcnow()
-    policy = await session.scalar(
-        select(QuotaPolicy).where(
-            QuotaPolicy.enterprise_id == str(enterprise_id),
-            QuotaPolicy.scope_type == payload.scope_type,
-            QuotaPolicy.scope_id == str(payload.scope_id),
-            QuotaPolicy.key == key,
-        )
+    upserted = await upsert_quota_policy(
+        session,
+        enterprise_id=str(enterprise_id),
+        scope_type=payload.scope_type,
+        scope_id=str(payload.scope_id),
+        key=key,
+        value=payload.value,
+        updated_by_user_id=principal.user_id,
+        now=now,
     )
-    previous_value = policy.value if policy is not None else None
-    if policy is None:
-        policy = QuotaPolicy(
-            id=new_id(),
-            enterprise_id=str(enterprise_id),
-            scope_type=payload.scope_type,
-            scope_id=str(payload.scope_id),
-            key=key,
-            value=payload.value,
-            updated_by_user_id=principal.user_id,
-            updated_at=now,
-        )
-        session.add(policy)
-    else:
-        policy.value = payload.value
-        policy.updated_by_user_id = principal.user_id
-        policy.updated_at = now
-    await session.flush()
+    policy = upserted.policy
+    previous_value = upserted.previous_value
     append_audit_event(
         session,
         enterprise_id=str(enterprise_id),

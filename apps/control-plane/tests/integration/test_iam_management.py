@@ -1405,3 +1405,54 @@ def test_runtime_registration_token_permissions_replay_and_consumption() -> None
         asyncio.run(consume())
     finally:
         _cleanup(settings, data)
+
+
+def test_quota_policy_concurrent_upsert_is_atomic() -> None:
+    from datetime import UTC, datetime
+
+    from sqlalchemy import func, select
+
+    from kyfab.modules.platform.models import QuotaPolicy
+    from kyfab.modules.platform.quotas import upsert_quota_policy
+
+    settings = Settings(environment="test", _env_file=None)
+    data = _seed(settings)
+
+    async def exercise() -> None:
+        database = create_database(settings)
+        try:
+
+            async def write(value: int) -> str:
+                async with database.session_factory() as session:
+                    result = await upsert_quota_policy(
+                        session,
+                        enterprise_id=data["enterprise_id"],
+                        scope_type="enterprise",
+                        scope_id=data["enterprise_id"],
+                        key="project.worker_agents",
+                        value=value,
+                        updated_by_user_id=data["owner_id"],
+                        now=datetime.now(UTC),
+                    )
+                    await session.commit()
+                    return result.policy.id
+
+            ids = await asyncio.gather(write(7), write(8))
+            assert ids[0] == ids[1]
+            async with database.session_factory() as session:
+                count = await session.scalar(
+                    select(func.count())
+                    .select_from(QuotaPolicy)
+                    .where(
+                        QuotaPolicy.enterprise_id == data["enterprise_id"],
+                        QuotaPolicy.key == "project.worker_agents",
+                    )
+                )
+                assert count == 1
+        finally:
+            await database.dispose()
+
+    try:
+        asyncio.run(exercise())
+    finally:
+        _cleanup(settings, data)

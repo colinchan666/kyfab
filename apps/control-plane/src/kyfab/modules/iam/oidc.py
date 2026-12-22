@@ -258,7 +258,7 @@ class OIDCClient:
             )
             claims = decoded.claims
             registry = JWTClaimsRegistry(
-                leeway=60,
+                leeway=self._settings.oidc_clock_skew_seconds,
                 iss={"essential": True, "value": self._settings.oidc_issuer},
                 aud={"essential": True, "value": self._settings.oidc_client_id},
                 nonce={"essential": True, "value": nonce},

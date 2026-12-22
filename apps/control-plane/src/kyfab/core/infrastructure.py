@@ -19,7 +19,7 @@ class Infrastructure:
     async def aclose(self) -> None:
         """Close every infrastructure client."""
 
-        self.object_store.close()
+        await self.object_store.aclose()
         await self.cache.aclose()
         await self.database.dispose()
 
