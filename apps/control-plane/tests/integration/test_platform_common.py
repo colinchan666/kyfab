@@ -1,0 +1,131 @@
+import asyncio
+import os
+import uuid
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from sqlalchemy import delete, func, select
+
+from kyfab.core.config import Settings
+from kyfab.core.database import create_database
+from kyfab.core.ids import new_id
+from kyfab.modules.iam.models import Enterprise
+from kyfab.modules.platform.idempotency import (
+    claim_idempotency,
+    purge_expired_idempotency_keys,
+)
+from kyfab.modules.platform.models import IdempotencyKey, OutboxEvent
+from kyfab.modules.platform.outbox import (
+    append_outbox_event,
+    claim_pending_outbox_events,
+    mark_outbox_published,
+    purge_published_outbox_events,
+)
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.skipif(
+        os.getenv("KYFAB_RUN_INTEGRATION") != "1",
+        reason="requires the local development services",
+    ),
+]
+
+
+def test_outbox_is_transactional_and_retention_helpers_work() -> None:
+    settings = Settings(environment="test", _env_file=None)
+
+    async def run() -> None:
+        database = create_database(settings)
+        enterprise_id = new_id()
+        suffix = uuid.uuid4().hex[:10]
+        try:
+            async with database.session_factory() as session:
+                session.add(
+                    Enterprise(
+                        id=enterprise_id,
+                        name=f"Platform {suffix}",
+                        slug=f"platform-{suffix}",
+                        status="active",
+                        settings={},
+                    )
+                )
+                await session.commit()
+                try:
+                    append_outbox_event(
+                        session,
+                        enterprise_id=enterprise_id,
+                        aggregate_type="task",
+                        aggregate_id="rolled-back-task",
+                        event_type="task.created",
+                        payload={"task_id": "rolled-back-task"},
+                    )
+                    await session.rollback()
+                    rolled_back_count = await session.scalar(
+                        select(func.count())
+                        .select_from(OutboxEvent)
+                        .where(OutboxEvent.enterprise_id == enterprise_id)
+                    )
+                    assert rolled_back_count == 0
+
+                    event = append_outbox_event(
+                        session,
+                        enterprise_id=enterprise_id,
+                        aggregate_type="task",
+                        aggregate_id="task-1",
+                        event_type="task.created",
+                        payload={"task_id": "task-1"},
+                    )
+                    await session.commit()
+                    event_id = event.id
+                    stored = await session.get(OutboxEvent, event_id)
+                    assert stored is not None
+                    assert stored.type == "task.created"
+                    assert stored.published_at is None
+
+                    pending = await claim_pending_outbox_events(session, limit=100)
+                    assert any(item.id == event_id for item in pending)
+                    mark_outbox_published(
+                        stored,
+                        published_at=datetime.now(UTC) - timedelta(days=31),
+                    )
+                    await session.commit()
+                    remaining = await session.get(OutboxEvent, event_id)
+                    assert remaining is not None
+                    assert remaining.published_at is not None
+
+                    purged = await purge_published_outbox_events(
+                        session, before=datetime.now(UTC) - timedelta(days=30)
+                    )
+                    await session.commit()
+                    assert purged >= 1
+                    assert await session.get(OutboxEvent, event_id) is None
+
+                    claim = await claim_idempotency(
+                        session,
+                        enterprise_id=enterprise_id,
+                        actor_type="agent",
+                        actor_id="agent-1",
+                        scope="platform.test",
+                        key=f"idempotency-{suffix}",
+                        request_hash="0" * 64,
+                        ttl_seconds=-1,
+                    )
+                    await session.commit()
+                    key = await session.get(IdempotencyKey, claim.record.id)
+                    assert key is not None
+                    assert key.actor_type == "agent"
+
+                    expired = await purge_expired_idempotency_keys(
+                        session, now=datetime.now(UTC) + timedelta(seconds=1)
+                    )
+                    await session.commit()
+                    assert expired >= 1
+                    assert await session.get(IdempotencyKey, claim.record.id) is None
+                finally:
+                    await session.rollback()
+                    await session.execute(delete(Enterprise).where(Enterprise.id == enterprise_id))
+                    await session.commit()
+        finally:
+            await database.dispose()
+
+    asyncio.run(run())
