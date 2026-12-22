@@ -2,7 +2,7 @@
 
 from collections.abc import Collection
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, cast
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -115,3 +115,22 @@ def quota_exceeded_error(
         status_code=409,
         details=details,
     )
+
+
+def enforce_quota(effective: EffectiveQuota, *, current: int) -> None:
+    """Raise ``quota_exceeded`` when the candidate would exceed the limit.
+
+    B/C must call this inside the same transaction as the write and after
+    locking/serializing the count it represents.  A current value at or above
+    the limit means the next allocation is denied.
+    """
+
+    if current >= effective.limit:
+        source = effective.source
+        raise quota_exceeded_error(
+            key=effective.key,
+            limit=effective.limit,
+            current=current,
+            scope_type=cast(QuotaScopeType | None, source.scope_type if source else None),
+            scope_id=source.scope_id if source else None,
+        )

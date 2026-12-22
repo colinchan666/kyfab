@@ -65,8 +65,8 @@
 `platform.quota_policies`、唯一 `(enterprise_id, scope_type, scope_id, key)` 约束和迁移
 `0007_platform_quota_policies` 已实现；列表/upsert 路由使用 A-05 的 `enterprise.manage` 权限，
 写操作带 `Idempotency-Key`，并记录 `quota.policy_updated` 审计。`resolve_effective_quota()` 按企业、
-所给 team ids 和用户范围取显式策略最小值，无显式策略时回退到上表默认值；`quota_exceeded_error()`
-生成统一 `quota_exceeded` 错误。
+所给 team ids 和用户范围取显式策略最小值，无显式策略时回退到上表默认值；`enforce_quota()` / `quota_exceeded_error()`
+生成统一 `quota_exceeded` 错误；调用者必须在同一事务中完成计数/PK 锁与业务写入。
 
 B/C 的实际 Agent/项目/Run/消息创建尚未接入配额检查；原子保留/计数、并发不超发、真实用量测试和
 扣减释放仍待这些领域的模型与 hook 落地。策略 API 本身不会自动限制资源。

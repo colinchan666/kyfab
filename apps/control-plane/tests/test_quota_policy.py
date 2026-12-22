@@ -3,6 +3,8 @@ import pytest
 from kyfab.api.errors import AppError
 from kyfab.modules.platform.quotas import (
     QUOTA_DEFAULTS,
+    EffectiveQuota,
+    enforce_quota,
     quota_exceeded_error,
     validate_quota_key,
 )
@@ -44,3 +46,17 @@ def test_quota_exceeded_error_uses_standard_details() -> None:
         "scope_type": "team",
         "scope_id": "team-id",
     }
+
+
+def test_enforce_quota_raises_at_the_limit() -> None:
+    effective = EffectiveQuota(key="agent.concurrent_runs", limit=2, default_limit=2, source=None)
+    enforce_quota(effective, current=1)
+
+    with pytest.raises(AppError) as caught:
+        enforce_quota(effective, current=2)
+
+    assert caught.value.code == "quota_exceeded"
+    assert caught.value.status_code == 409
+    assert caught.value.details["key"] == "agent.concurrent_runs"
+    assert caught.value.details["limit"] == 2
+    assert caught.value.details["current"] == 2
