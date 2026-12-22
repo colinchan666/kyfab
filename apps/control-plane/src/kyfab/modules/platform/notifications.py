@@ -3,7 +3,7 @@
 import hashlib
 from collections.abc import Mapping
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -23,18 +23,7 @@ NotificationType = Literal[
     "schedule.timeout",
     "system.notice",
 ]
-NOTIFICATION_TYPES = frozenset(
-    {
-        "task.execution_authorization_requested",
-        "task.review_requested",
-        "task.human_offer",
-        "run.failed",
-        "agent.error",
-        "quota.warning",
-        "schedule.timeout",
-        "system.notice",
-    }
-)
+NOTIFICATION_TYPES = frozenset(get_args(NotificationType))
 
 
 class NotificationPayload(BaseModel):

@@ -37,6 +37,15 @@ from kyfab.modules.iam.tokens import (
 
 logger = logging.getLogger(__name__)
 
+_OIDC_ERROR_DETAILS: tuple[tuple[type[OIDCError], str, str], ...] = (
+    (OIDCNotConfiguredError, "oidc_not_configured", "OIDC login is not configured"),
+    (
+        OIDCInvalidTokenError,
+        "oidc_token_invalid",
+        "OIDC identity token validation failed",
+    ),
+)
+
 
 @dataclass(frozen=True, slots=True)
 class LoginStart:
@@ -498,20 +507,10 @@ class AuthService:
         return tokens
 
     def _oidc_error(self, exc: OIDCError) -> DomainError:
-        if isinstance(exc, OIDCNotConfiguredError):
-            return DomainError(
-                "oidc_not_configured",
-                "OIDC login is not configured",
-            )
-        if isinstance(exc, OIDCInvalidTokenError):
-            return DomainError(
-                "oidc_token_invalid",
-                "OIDC identity token validation failed",
-            )
-        return DomainError(
-            "oidc_unavailable",
-            "OIDC provider is unavailable",
-        )
+        for error_type, code, message in _OIDC_ERROR_DETAILS:
+            if isinstance(exc, error_type):
+                return DomainError(code, message)
+        return DomainError("oidc_unavailable", "OIDC provider is unavailable")
 
 
 async def _require_active_identity(

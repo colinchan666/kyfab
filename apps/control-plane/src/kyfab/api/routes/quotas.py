@@ -1,5 +1,6 @@
 """A-07 quota policy administration endpoints."""
 
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Annotated
 from uuid import UUID
@@ -64,28 +65,56 @@ def _utcnow() -> datetime:
     return datetime.now(UTC)
 
 
+async def _validate_enterprise_scope(
+    session: AsyncSession,
+    enterprise_id: str,
+    scope_id: str,
+) -> None:
+    if scope_id != enterprise_id:
+        raise _not_found()
+
+
+async def _validate_team_scope(
+    session: AsyncSession,
+    enterprise_id: str,
+    scope_id: str,
+) -> None:
+    team_id = await session.scalar(
+        select(Team.id).where(Team.id == scope_id, Team.enterprise_id == enterprise_id)
+    )
+    if team_id is None:
+        raise _not_found()
+
+
+async def _validate_user_scope(
+    session: AsyncSession,
+    enterprise_id: str,
+    scope_id: str,
+) -> None:
+    user_id = await session.scalar(
+        select(User.id).where(User.id == scope_id, User.enterprise_id == enterprise_id)
+    )
+    if user_id is None:
+        raise _not_found()
+
+
+ScopeValidator = Callable[[AsyncSession, str, str], Awaitable[None]]
+SCOPE_TARGET_VALIDATORS: dict[QuotaScopeType, ScopeValidator] = {
+    "enterprise": _validate_enterprise_scope,
+    "team": _validate_team_scope,
+    "user": _validate_user_scope,
+}
+
+
 async def _validate_scope_target(
     session: AsyncSession,
     enterprise_id: UUID,
     payload: QuotaPolicyUpsertRequest,
 ) -> None:
-    enterprise_id_str = str(enterprise_id)
-    scope_id_str = str(payload.scope_id)
-    if payload.scope_type == "enterprise":
-        if scope_id_str != enterprise_id_str:
-            raise _not_found()
-    elif payload.scope_type == "team":
-        team_id = await session.scalar(
-            select(Team.id).where(Team.id == scope_id_str, Team.enterprise_id == enterprise_id_str)
-        )
-        if team_id is None:
-            raise _not_found()
-    else:
-        user_id = await session.scalar(
-            select(User.id).where(User.id == scope_id_str, User.enterprise_id == enterprise_id_str)
-        )
-        if user_id is None:
-            raise _not_found()
+    validator = SCOPE_TARGET_VALIDATORS.get(payload.scope_type)
+    if validator is None:
+        raise _not_found()
+    await validator(session, str(enterprise_id), str(payload.scope_id))
 
 
 @router.get(
