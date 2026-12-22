@@ -957,3 +957,264 @@ def test_quota_policy_crud_permissions_and_effective_limit() -> None:
         asyncio.run(effective())
     finally:
         _cleanup(settings, data)
+
+
+def test_inbox_listing_unread_counts_and_idempotent_read() -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from kyfab.modules.platform.notifications import append_notification
+
+    settings = Settings(environment="test", _env_file=None)
+    data = _seed(settings)
+
+    async def insert_notifications() -> None:
+        database = create_database(settings)
+        try:
+            async with database.session_factory() as session:
+                now = datetime.now(UTC)
+                append_notification(
+                    session,
+                    enterprise_id=data["enterprise_id"],
+                    user_id=data["owner_id"],
+                    notification_type="quota.warning",
+                    payload={"title": "Older owner notification", "summary": "older"},
+                    created_at=now - timedelta(minutes=2),
+                )
+                append_notification(
+                    session,
+                    enterprise_id=data["enterprise_id"],
+                    user_id=data["owner_id"],
+                    notification_type="task.execution_authorization_requested",
+                    payload={
+                        "title": "Newer owner notification",
+                        "summary": "newer",
+                        "project_id": "0193f60f-0600-73ba-8dba-25e5d557e71d",
+                        "resource_type": "task",
+                        "resource_id": "owner-notification-resource",
+                    },
+                    created_at=now - timedelta(minutes=1),
+                )
+                append_notification(
+                    session,
+                    enterprise_id=data["enterprise_id"],
+                    user_id=data["member_id"],
+                    notification_type="system.notice",
+                    payload={"title": "Member-only notification"},
+                    created_at=now,
+                )
+                await session.commit()
+        finally:
+            await database.dispose()
+
+    asyncio.run(insert_notifications())
+
+    app = create_app(settings)
+    holder: dict[str, AuthPrincipal] = {}
+    principals = {
+        "owner": _principal(
+            data, user_id=data["owner_id"], email=data["owner_email"], role="owner"
+        ),
+        "member": _principal(
+            data, user_id=data["member_id"], email=data["member_email"], role="member"
+        ),
+        "outsider": _principal(
+            data,
+            user_id=data["outsider_id"],
+            email=data["outsider_email"],
+            role="member",
+            enterprise_id=data["other_enterprise_id"],
+            enterprise_slug=data["other_enterprise_slug"],
+        ),
+    }
+    holder["principal"] = principals["owner"]
+    app.dependency_overrides[get_current_principal] = lambda: holder["principal"]
+
+    def act(role: str) -> None:
+        holder["principal"] = principals[role]
+
+    suffix = data["suffix"]
+    try:
+        with TestClient(app) as client:
+            act("owner")
+            inbox = client.get("/api/v1/me/inbox")
+            assert inbox.status_code == 200, inbox.text
+            _assert_schema("NotificationListResponse", inbox.json())
+            assert inbox.json()["unread_count"] == 2
+            assert [item["payload"]["title"] for item in inbox.json()["items"]] == [
+                "Newer owner notification",
+                "Older owner notification",
+            ]
+            newer_id = inbox.json()["items"][0]["id"]
+            older_id = inbox.json()["items"][1]["id"]
+
+            limited = client.get("/api/v1/me/inbox", params={"limit": 1})
+            assert limited.status_code == 200
+            assert len(limited.json()["items"]) == 1
+            assert limited.json()["next_cursor"] is not None
+            next_page = client.get(
+                "/api/v1/me/inbox",
+                params={"limit": 1, "cursor": limited.json()["next_cursor"]},
+            )
+            assert next_page.status_code == 200
+            assert len(next_page.json()["items"]) == 1
+            assert next_page.json()["next_cursor"] is None
+
+            unread = client.get("/api/v1/me/inbox", params={"unread_only": "true"})
+            assert unread.status_code == 200
+            assert unread.json()["unread_count"] == 2
+            assert len(unread.json()["items"]) == 2
+
+            read_headers = {"Idempotency-Key": f"read-notification-{suffix}"}
+            read = client.post(f"/api/v1/me/inbox/{newer_id}/read", headers=read_headers)
+            assert read.status_code == 200, read.text
+            assert read.json()["id"] == newer_id
+            assert read.json()["read_at"] is not None
+            _assert_schema("Notification", read.json())
+            replay = client.post(f"/api/v1/me/inbox/{newer_id}/read", headers=read_headers)
+            assert replay.status_code == 200
+            assert replay.json() == read.json()
+            replay_again = client.post(
+                f"/api/v1/me/inbox/{newer_id}/read",
+                headers={"Idempotency-Key": f"read-notification-{suffix}"},
+            )
+            assert replay_again.status_code == 200
+            assert replay_again.json() == read.json()
+
+            after = client.get("/api/v1/me/inbox")
+            assert after.status_code == 200
+            assert after.json()["unread_count"] == 1
+            assert len(after.json()["items"]) == 2
+            unread_after = client.get("/api/v1/me/inbox", params={"unread_only": "true"})
+            assert [item["id"] for item in unread_after.json()["items"]] == [older_id]
+            assert unread_after.json()["unread_count"] == 1
+
+            act("member")
+            member_inbox = client.get("/api/v1/me/inbox")
+            assert member_inbox.status_code == 200
+            assert member_inbox.json()["unread_count"] == 1
+            assert member_inbox.json()["items"][0]["payload"]["title"] == (
+                "Member-only notification"
+            )
+            member_notification_id = member_inbox.json()["items"][0]["id"]
+
+            act("owner")
+            hidden = client.post(
+                f"/api/v1/me/inbox/{member_notification_id}/read",
+                headers={"Idempotency-Key": f"read-hidden-{suffix}"},
+            )
+            assert hidden.status_code == 404
+            missing = client.post(
+                "/api/v1/me/inbox/00000000-0000-4000-8000-000000000000/read",
+                headers={"Idempotency-Key": f"read-missing-{suffix}"},
+            )
+            assert missing.status_code == 404
+    finally:
+        _cleanup(settings, data)
+
+
+def test_notification_worker_checkpoint_and_dedupe() -> None:
+    from datetime import UTC, datetime
+
+    from sqlalchemy import func, select
+
+    from kyfab.modules.platform.models import Notification, OutboxCheckpoint, OutboxEvent
+    from kyfab.modules.platform.notification_worker import (
+        NotificationIntent,
+        NotificationWorker,
+    )
+    from kyfab.modules.platform.notifications import (
+        NotificationPayload,
+        notification_dedupe_key,
+    )
+    from kyfab.modules.platform.outbox import append_outbox_event
+
+    settings = Settings(environment="test", _env_file=None)
+    data = _seed(settings)
+    consumer_name = f"notifications-test-{data['suffix']}"
+    event_type = "test.notification_requested"
+    notification_type = "quota.warning"
+
+    worker = NotificationWorker(consumer_name)
+
+    async def handler(event: OutboxEvent) -> list[NotificationIntent]:
+        return [
+            NotificationIntent(
+                user_id=data["owner_id"],
+                notification_type=notification_type,
+                payload=NotificationPayload(title="Projected from outbox"),
+                dedupe_key=notification_dedupe_key(
+                    event_id=event.id,
+                    user_id=data["owner_id"],
+                    notification_type=notification_type,
+                ),
+            )
+        ]
+
+    worker.register_handler(event_type, handler)
+
+    async def exercise() -> None:
+        database = create_database(settings)
+        try:
+            async with database.session_factory() as session:
+                watermark = await session.scalar(
+                    select(OutboxEvent.id).order_by(OutboxEvent.id.desc()).limit(1)
+                )
+                event = append_outbox_event(
+                    session,
+                    enterprise_id=data["enterprise_id"],
+                    aggregate_type="test",
+                    aggregate_id="notification-worker-test",
+                    event_type=event_type,
+                    payload={"source": "integration"},
+                )
+                await session.commit()
+                event_id = event.id
+                session.add(
+                    OutboxCheckpoint(
+                        name=consumer_name,
+                        last_event_id=watermark,
+                        updated_at=datetime.now(UTC),
+                    )
+                )
+                await session.commit()
+
+            processed = await worker.run_once(database.session_factory)
+            assert processed == 1
+            assert await worker.run_once(database.session_factory) == 0
+
+            expected_dedupe = notification_dedupe_key(
+                event_id=event_id,
+                user_id=data["owner_id"],
+                notification_type=notification_type,
+            )
+            async with database.session_factory() as session:
+                notifications = list(
+                    await session.scalars(
+                        select(Notification).where(Notification.dedupe_key == expected_dedupe)
+                    )
+                )
+                assert len(notifications) == 1
+                assert notifications[0].type == notification_type
+                assert notifications[0].source_event_id == event_id
+                checkpoint = await session.get(OutboxCheckpoint, consumer_name)
+                assert checkpoint is not None
+                assert checkpoint.last_event_id == event_id
+                # Simulate a crash/retry of a previously committed batch.
+                checkpoint.last_event_id = watermark
+                await session.commit()
+
+            assert await worker.run_once(database.session_factory) == 1
+            async with database.session_factory() as session:
+                duplicate_count = await session.scalar(
+                    select(func.count())
+                    .select_from(Notification)
+                    .where(Notification.dedupe_key == expected_dedupe)
+                )
+                assert duplicate_count == 1
+        finally:
+            await database.dispose()
+
+    try:
+        asyncio.run(exercise())
+    finally:
+        _cleanup(settings, data)

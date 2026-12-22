@@ -5,9 +5,9 @@ base owned by A; B and C add their domain modules under `src/kyfab/modules/`.
 
 > Status: platform bootstrap (A-01/A-02), the A-03 OIDC login and session path,
 > the A-04 enterprise/team/user/member governance slice, the A-05 permission
-> query/guard service, the A-07 quota policy slice, and the A-08 platform
-> common foundations. Other domain APIs are not yet in place. The final
-> project license is still pending.
+> query/guard service, the A-07 quota policy slice, the A-08 platform common
+> foundations, and the A-09 inbox notification slice. Other domain APIs are
+> not yet in place. The final project license is still pending.
 
 ## Quick start
 

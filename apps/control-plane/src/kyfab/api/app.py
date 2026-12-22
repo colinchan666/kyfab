@@ -12,6 +12,7 @@ from kyfab.api.routes.authorization import router as authorization_router
 from kyfab.api.routes.health import router as health_router
 from kyfab.api.routes.iam import router as iam_router
 from kyfab.api.routes.me import router as me_router
+from kyfab.api.routes.notifications import router as notifications_router
 from kyfab.api.routes.quotas import router as quotas_router
 from kyfab.core.config import Settings, get_settings
 from kyfab.core.health import build_health_service
@@ -60,6 +61,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(iam_router, prefix=prefix)
     application.include_router(authorization_router, prefix=prefix)
     application.include_router(quotas_router, prefix=prefix)
+    application.include_router(notifications_router, prefix=prefix)
     application.state.oidc_client = OIDCClient(resolved_settings)
     return application
 

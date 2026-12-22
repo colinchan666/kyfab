@@ -17,6 +17,9 @@
   `last_error`，供后续重试。
 - 投递语义是 **至少一次**。消费者必须按 `event id` 幂等；不能声称 exactly-once。Outbox 不是权限
   或当前状态的权威，消费方仍应按资源 id 重新读取领域事实。
+- 需要独立消费全部 outbox 事件的投影消费者使用 `platform.outbox_checkpoints` 的具名 cursor，
+  不改写全局 `published_at`；A-09 `NotificationWorker` 已采用这一模式，并在通知写入/consumer
+  cursor 同一事务中提交，失败重试按通知去重键幂等。
 - 已发布事件的清理由维护任务调用 `purge_published_outbox_events(before=...)`；推荐保留 30 天。
   未发布或失败事件不能因保留清理而静默丢失。
 

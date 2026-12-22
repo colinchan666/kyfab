@@ -98,6 +98,74 @@ class OutboxEvent(Base):
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
+class Notification(Base):
+    """A current-user inbox notification, a projection of a domain event."""
+
+    __tablename__ = "notifications"
+    __table_args__ = (
+        UniqueConstraint(
+            "enterprise_id",
+            "user_id",
+            "dedupe_key",
+            name="uq_platform_notifications_user_dedupe",
+        ),
+        Index(
+            "ix_platform_notifications_inbox",
+            "enterprise_id",
+            "user_id",
+            "read_at",
+            "created_at",
+            "id",
+        ),
+        Index("ix_platform_notifications_source_event", "source_event_id"),
+        {"schema": "platform"},
+    )
+
+    id: Mapped[str] = mapped_column(Uuid(as_uuid=False), primary_key=True, default=new_id)
+    enterprise_id: Mapped[str] = mapped_column(
+        Uuid(as_uuid=False),
+        ForeignKey("iam.enterprises.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    user_id: Mapped[str] = mapped_column(
+        Uuid(as_uuid=False),
+        ForeignKey("iam.users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    type: Mapped[str] = mapped_column(String(100), nullable=False)
+    payload: Mapped[dict[str, Any]] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"),
+        nullable=False,
+        default=dict,
+    )
+    dedupe_key: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    source_event_id: Mapped[str | None] = mapped_column(Uuid(as_uuid=False), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=_utcnow,
+        server_default=func.now(),
+    )
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class OutboxCheckpoint(Base):
+    """Per-consumer cursor over the append-only outbox."""
+
+    __tablename__ = "outbox_checkpoints"
+    __table_args__ = {"schema": "platform"}
+
+    name: Mapped[str] = mapped_column(String(100), primary_key=True)
+    last_event_id: Mapped[str | None] = mapped_column(Uuid(as_uuid=False), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=_utcnow,
+        onupdate=_utcnow,
+        server_default=func.now(),
+    )
+
+
 class QuotaPolicy(Base):
     """An explicit quota-policy override at enterprise, team, or user scope."""
 
