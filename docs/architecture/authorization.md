@@ -1,7 +1,7 @@
 # 权限查询与授权守卫（A-05）
 
-状态：A-05 的 W2 契约切片（2026-12-21）。本文件定义权限 Query 的公开契约和 Guard 必须遵守的语义；
-A-05 实现任务仍待完成。机器可读定义见
+状态：A-05 核心 Query/Guard 已实现（2026-12-21）。本文件定义权限 Query 的公开契约和 Guard 必须遵守的语义。
+机器可读定义见
 [`a-control-plane.yaml`](../../packages/protocol/contracts/openapi/a-control-plane.yaml) 的
 `PermissionQuery` / `PermissionDecision` 及 `POST /api/v1/authz/query`。
 
@@ -109,8 +109,20 @@ A-05 实现任务仍待完成。机器可读定义见
 - 授权失败必须记录审计；Query 本身不生成领域审计，不改变状态。
 - 角色变更、成员移除、Runtime 失效、授权撤销和项目归档后，后续 Guard 必须立即按新状态拒绝。
 
-## 5. 尚未纳入
+## 5. 已实现范围
 
-A-05 的具体实现、批量 Query、项目/Agent/Runtime 的完整越权测试矩阵和 A-06 的 Run Token 声明校验
-应在实现窗（W3–9）完成。本切片先固定 Query/Guard 的接口与语义，供 B/C 的权限原语和 D 的 UI 状态
-使用，并避免各角色各自建立第二套角色判断。
+- `POST /api/v1/authz/query`：按当前会话 actor 返回 `PermissionDecision`。
+- `AuthorizationService`：同时提供 `query`、`require`（Guard）及资源对象版本的企业/团队判定。
+- 企业动作：`enterprise.read`、`enterprise.manage`、`enterprise.user.manage`、
+  `enterprise.audit.read`、`team.create`；团队动作：`team.manage`、`team.member.read`、
+  `team.member.manage`。
+- A-04 的写接口已经改用同一授权服务做服务端 Guard，不再维护第二套角色判断。
+- 项目角色原语已落在 `modules/iam/authorization.py` 的 `project_role_allows`，覆盖纯角色投影；
+  项目成员表、任务人工责任人、资源所有权和 Run scope 的完整资源解析待 C/B 模型落地后接入。
+
+## 6. 尚未纳入
+
+当前资源解析实现只覆盖 A 已拥有的 `enterprise` 与 `team`。项目、Agent、Runtime、Task、Run 和知识
+资源的数据库模型/解析器仍由各自领域任务实现，不能假装已授权；在它们接入前，这些资源类型的查询
+返回 `404 not_found`，不要以 `allowed=true` 之外的方式绕过。批量 Query、完整越权测试矩阵和
+A-06 的 Run Token claims 校验也仍在 W3–9 的实现窗内完成。

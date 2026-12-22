@@ -187,3 +187,17 @@ def test_implemented_a04_iam_routes_are_published_in_the_a_contract() -> None:
         assert path in contract["paths"], path
         for method in methods:
             assert method in contract["paths"][path], f"{method.upper()} {path}"
+
+
+def test_implemented_a05_permission_query_route_is_published() -> None:
+    from kyfab.api.app import create_app
+    from kyfab.core.config import Settings
+
+    actual = create_app(Settings(environment="test", _env_file=None)).openapi()
+    contract = json.loads(
+        (PROTOCOL_ROOT / "generated" / "openapi" / "a-control-plane.openapi.json").read_text()
+    )
+    assert "/api/v1/authz/query" in actual["paths"]
+    assert actual["paths"]["/api/v1/authz/query"]["post"]["operationId"] == "queryPermission"
+    assert "/api/v1/authz/query" in contract["paths"]
+    assert contract["paths"]["/api/v1/authz/query"]["post"]["operationId"] == "queryPermission"

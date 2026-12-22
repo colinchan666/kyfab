@@ -1,0 +1,250 @@
+"""A-05 permission Query and Guard policy implementation.
+
+The initial policy resolves the A-owned enterprise and team resources. Project,
+agent, runtime, task, run, and knowledge resource checks are added by their
+owning module slices when those tables are available; they must use this same
+policy service and the project-role primitives below rather than building a
+second role model.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Literal, cast
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from kyfab.api.errors import AppError
+from kyfab.modules.iam.models import Enterprise, Team, TeamMembership
+from kyfab.modules.iam.service import AuthPrincipal
+
+PermissionReason = Literal[
+    "enterprise_role",
+    "team_role",
+    "project_role",
+    "resource_owner",
+    "resource_grant",
+    "task_responsibility",
+    "run_scope",
+    "deny_by_default",
+]
+PermissionRole = Literal["owner", "admin", "member", "viewer"]
+
+ENTERPRISE_ROLES = frozenset({"owner", "admin", "member"})
+ENTERPRISE_MANAGER_ROLES = frozenset({"owner", "admin"})
+TEAM_ROLES = frozenset({"owner", "admin", "member"})
+TEAM_MANAGER_ROLES = frozenset({"owner", "admin"})
+
+PROJECT_VIEW_ACTIONS = frozenset(
+    {
+        "project.read",
+        "project.agent.read",
+        "project.task.read",
+        "run.read",
+    }
+)
+PROJECT_MANAGER_ACTIONS = frozenset(
+    {
+        "project.manage",
+        "project.member.manage",
+        "project.agent.manage",
+        "project.audit.read",
+        "project.knowledge.manage",
+    }
+)
+PROJECT_ROLE_ACTIONS: dict[str, frozenset[str]] = {
+    **{
+        action: frozenset({"owner", "admin", "member", "viewer"}) for action in PROJECT_VIEW_ACTIONS
+    },
+    **{action: frozenset({"owner", "admin"}) for action in PROJECT_MANAGER_ACTIONS},
+    "project.task.create": frozenset({"owner", "admin", "member"}),
+}
+
+
+def project_role_allows(role: str, action: str) -> bool:
+    """Return the pure project-role projection for an action.
+
+    Relationship checks (task human responsibility, resource ownership,
+    explicit resource grants, and Run scope) are evaluated by the resource
+    resolver in addition to this projection.
+    """
+
+    return role in PROJECT_ROLE_ACTIONS.get(action, frozenset())
+
+
+@dataclass(frozen=True, slots=True)
+class PermissionResult:
+    allowed: bool
+    reason: PermissionReason
+    role: PermissionRole | None
+
+
+def _deny() -> PermissionResult:
+    return PermissionResult(allowed=False, reason="deny_by_default", role=None)
+
+
+def _allow(reason: PermissionReason, role: str | None = None) -> PermissionResult:
+    return PermissionResult(
+        allowed=True,
+        reason=reason,
+        role=cast(PermissionRole | None, role),
+    )
+
+
+def _not_found() -> AppError:
+    return AppError("not_found", "Resource not found", status_code=404)
+
+
+class AuthorizationService:
+    """Evaluate Query decisions and enforce the same policy as Guard."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def query(
+        self,
+        principal: AuthPrincipal,
+        *,
+        action: str,
+        resource_type: str,
+        resource_id: str,
+    ) -> PermissionResult:
+        """Resolve one resource in the caller's tenant and evaluate an action."""
+
+        if resource_type == "enterprise":
+            enterprise = await self._resolve_enterprise(principal, resource_id)
+            return self.evaluate_enterprise(principal, enterprise, action)
+        if resource_type == "team":
+            team = await self._resolve_team(principal, resource_id)
+            membership = await self._get_membership(team.id, principal.user_id)
+            return self.evaluate_team(principal, team, action, membership)
+        raise _not_found()
+
+    async def require(
+        self,
+        principal: AuthPrincipal,
+        *,
+        action: str,
+        resource_type: str,
+        resource_id: str,
+    ) -> PermissionResult:
+        """Guard an action or raise ``403 forbidden``."""
+
+        result = await self.query(
+            principal,
+            action=action,
+            resource_type=resource_type,
+            resource_id=resource_id,
+        )
+        self._raise_if_denied(result)
+        return result
+
+    def require_enterprise(
+        self,
+        principal: AuthPrincipal,
+        enterprise: Enterprise,
+        action: str,
+    ) -> PermissionResult:
+        """Guard an action after the route has resolved an enterprise."""
+
+        result = self.evaluate_enterprise(principal, enterprise, action)
+        self._raise_if_denied(result)
+        return result
+
+    def require_team(
+        self,
+        principal: AuthPrincipal,
+        team: Team,
+        membership: TeamMembership | None,
+        action: str,
+    ) -> PermissionResult:
+        """Guard an action after the route has resolved team membership."""
+
+        result = self.evaluate_team(principal, team, action, membership)
+        self._raise_if_denied(result)
+        return result
+
+    @staticmethod
+    def _raise_if_denied(result: PermissionResult) -> None:
+        if not result.allowed:
+            raise AppError("forbidden", "Insufficient permissions", status_code=403)
+
+    async def _resolve_enterprise(
+        self,
+        principal: AuthPrincipal,
+        resource_id: str,
+    ) -> Enterprise:
+        if resource_id != principal.enterprise_id:
+            raise _not_found()
+        enterprise = await self._session.get(Enterprise, resource_id)
+        if enterprise is None:
+            raise _not_found()
+        return enterprise
+
+    async def _resolve_team(self, principal: AuthPrincipal, resource_id: str) -> Team:
+        team = await self._session.scalar(
+            select(Team).where(
+                Team.id == resource_id,
+                Team.enterprise_id == principal.enterprise_id,
+            )
+        )
+        if team is None:
+            raise _not_found()
+        return team
+
+    async def _get_membership(self, team_id: str, user_id: str) -> TeamMembership | None:
+        return await self._session.scalar(
+            select(TeamMembership).where(
+                TeamMembership.team_id == team_id,
+                TeamMembership.user_id == user_id,
+            )
+        )
+
+    @staticmethod
+    def evaluate_enterprise(
+        principal: AuthPrincipal,
+        enterprise: Enterprise,
+        action: str,
+    ) -> PermissionResult:
+        if enterprise.id != principal.enterprise_id:
+            raise _not_found()
+        if enterprise.status != "active":
+            return _deny()
+        role = principal.enterprise_role
+        if role not in ENTERPRISE_ROLES:
+            return _deny()
+        if action == "enterprise.read":
+            return _allow("enterprise_role", role)
+        if (
+            action
+            in {
+                "enterprise.manage",
+                "enterprise.user.manage",
+                "enterprise.audit.read",
+                "team.create",
+            }
+            and role in ENTERPRISE_MANAGER_ROLES
+        ):
+            return _allow("enterprise_role", role)
+        return _deny()
+
+    @staticmethod
+    def evaluate_team(
+        principal: AuthPrincipal,
+        team: Team,
+        action: str,
+        membership: TeamMembership | None,
+    ) -> PermissionResult:
+        if team.enterprise_id != principal.enterprise_id:
+            raise _not_found()
+        if membership is None:
+            return _deny()
+        role = membership.role
+        if role not in TEAM_ROLES:
+            return _deny()
+        if action == "team.member.read":
+            return _allow("team_role", role)
+        if action in {"team.manage", "team.member.manage"} and role in TEAM_MANAGER_ROLES:
+            return _allow("team_role", role)
+        return _deny()
