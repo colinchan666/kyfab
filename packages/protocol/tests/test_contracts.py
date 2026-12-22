@@ -220,3 +220,23 @@ def test_implemented_a07_quota_routes_are_published() -> None:
             actual["paths"][path][method]["operationId"]
             == contract["paths"][path][method]["operationId"]
         )
+
+
+def test_implemented_a09_inbox_routes_are_published() -> None:
+    from kyfab.api.app import create_app
+    from kyfab.core.config import Settings
+
+    actual = create_app(Settings(environment="test", _env_file=None)).openapi()
+    contract = json.loads(
+        (PROTOCOL_ROOT / "generated" / "openapi" / "a-control-plane.openapi.json").read_text()
+    )
+    paths = {
+        "/api/v1/me/inbox": "get",
+        "/api/v1/me/inbox/{notification_id}/read": "post",
+    }
+    for path, method in paths.items():
+        assert path in actual["paths"]
+        assert (
+            actual["paths"][path][method]["operationId"]
+            == contract["paths"][path][method]["operationId"]
+        )

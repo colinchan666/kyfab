@@ -1,6 +1,6 @@
 # 通知与收件箱（A-09）
 
-状态：A-09 W2 契约切片（2026-12-21）；实现待 A-09。机器可读定义见
+状态：A-09 收件箱/已读 API 和通知表已实现（2026-12-22）；领域事件 Worker/去重待接入。机器可读定义见
 [`a-control-plane.yaml`](../../packages/protocol/contracts/openapi/a-control-plane.yaml) 的
 `Notification*`。
 
@@ -55,10 +55,18 @@
   未读通知。
 - 通知 Worker 至少一次投递；`created_at`、`read_at` 保留，重算或消费者重启不能丢失已读状态。
 - 生成/投递失败可重试；重试仍失败时必须按平台错误处理并保留重放依据，不能伪造已送达。
+- 当前 `append_notification()` 校验类型和 payload，但去重键字段/索引与事件消费 Worker 尚未落地；
+  在此之前不能声称通知投递已经具备去重或至少一次语义。
 - 用户可见数据始终按 `user_id` 和 `enterprise_id` 过滤；与任务相关的内容还要按项目权限判断，
   不能依赖通知里携带的字段绕过 A-05 的 Guard。
 
-## 4. 尚未实现
+## 4. 实现状态
 
-通知表、Worker、去重键、游标排序和未读计数由 A-09/A-08 实现补齐；本切片固定 `/me/inbox` 的响应
-形状、类型、payload 边界和已读语义。
+`platform.notifications`、迁移 `0008_platform_notifications` 和 `append_notification()` 已实现；写入
+helper 校验通知类型与非敏感 payload，使用调用者事务。`GET /me/inbox` 按当前用户的 `enterprise_id`
+和 `user_id` 过滤，按 `created_at DESC, id DESC` 分页，`unread_count` 始终统计该用户的全部未读；
+`POST .../read` 使用 `Idempotency-Key`，只可读取自己的通知，重复标记保持同一状态。
+
+尚未实现：消费 outbox/领域事件并自动创建通知的 Worker、稳定去重键与至少一次投递实现、任务/授权
+等真实事件的收件箱投影。当前 `append_notification()` 是这些 Worker 的写入原语，不会自行从事件
+生成通知。
