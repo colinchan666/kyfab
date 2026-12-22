@@ -1,6 +1,6 @@
 # 服务身份、节点凭据与 Run Token（A-06）
 
-状态：A-06 W2 契约切片（2026-12-21）；实现待 A-06。机器可读定义见
+状态：A-06 服务凭据首切片已实现（2026-12-22）；Gateway 握手和 Run 生命周期接入待 B/C。机器可读定义见
 [`a-control-plane.yaml`](../../packages/protocol/contracts/openapi/a-control-plane.yaml) 中的
 `RuntimeRegistrationToken*`、`NodeCredentialClaims`、`RunTokenClaims` 及 security schemes。
 
@@ -87,3 +87,22 @@ Agent Node 在 WSS 的 `node.hello` 握手中使用该注册令牌，成功后�
   `ErrorEnvelope`，不得回显令牌。
 
 Gateway 消息契约由 B-19 提供；本切片只固定 A-06 负责的注册、凭据种类、claims 与校验边界。
+
+## 6. 实现状态
+
+- `iam.runtime_registration_tokens`、`iam.service_token_revocations` 和迁移
+  `0010_service_credentials` 已实现。`POST /runtime-registration-tokens` 校验用户/团队 owner
+  权限，要求 `Idempotency-Key`，返回短时单次 token（`token_type=Bearer`）；数据库只保存
+  `token_hash`。token 由配置 pepper 与请求上下文确定性派生，幂等重放可以恢复同一响应而不保存明文。
+- `consume_runtime_registration_token()` 使用行锁原子消费；重复消费、过期或不存在的 token
+  统一拒绝。Gateway 握手仍需 B 调用该函数后方可签发 Node credential。
+- `ServiceCredentialService` 使用配置的 ES256 私钥签发 `NodeCredentialClaims` /
+  `RunTokenClaims`，验证端只允许 ES256，固定校验 issuer、audience、`token_use`、`exp`/`iat`、
+  claims 形状以及调用方给出的 enterprise/project/runtime/run/agent/binding 预期值。额外的公钥
+  JWK 集合用于签名密钥轮换。
+- `revoke_service_token()` 按 `jti` 写入吊销表；后续 `verify_node_credential()` /
+  `verify_run_token()` 查询到即拒绝。每次调用仍必须由调用方重新检查企业、项目、Runtime、绑定
+  和人工授权状态；令牌本身不授予状态权限。
+- 尚未接入：Gateway `node.hello`、Runtime/Agent 表的存在性与所有者校验、Run 创建/租约时的
+  实际签发调用、执行授权窗口和 C 状态联合校验、绑定移除/成员移出等事件的自动吊销，以及常驻
+  密钥加载/轮换配置管理。

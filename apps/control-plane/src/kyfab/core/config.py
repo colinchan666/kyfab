@@ -11,6 +11,7 @@ LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 
 _DEFAULT_S3_ACCESS_KEY = "kyfab"
 _DEFAULT_S3_SECRET_KEY = "kyfab-local-secret"
+_DEFAULT_CREDENTIAL_TOKEN_PEPPER = "kyfab-local-credential-token-pepper"
 
 
 class Settings(BaseSettings):
@@ -68,6 +69,15 @@ class Settings(BaseSettings):
     auth_access_token_ttl_seconds: int = Field(default=900, ge=60, le=3600)
     auth_refresh_token_ttl_seconds: int = Field(default=2_592_000, ge=3600, le=7_776_000)
 
+    credential_token_issuer: str = "http://localhost:8000"
+    credential_token_audience: str = "kyfab-control-plane"
+    credential_signing_jwk: SecretStr = SecretStr("")
+    credential_verification_jwks: SecretStr = SecretStr("[]")
+    credential_token_pepper: SecretStr = SecretStr(_DEFAULT_CREDENTIAL_TOKEN_PEPPER)
+    runtime_registration_token_ttl_seconds: int = Field(default=600, ge=30, le=3600)
+    node_credential_ttl_seconds: int = Field(default=3600, ge=60, le=86400)
+    run_token_ttl_seconds: int = Field(default=300, ge=30, le=3600)
+
     @property
     def docs_are_enabled(self) -> bool:
         if self.docs_enabled is not None:
@@ -104,6 +114,10 @@ class Settings(BaseSettings):
             if uses_local_credentials:
                 raise ValueError(
                     "staging and production must configure non-default object storage credentials"
+                )
+            if self.credential_token_pepper.get_secret_value() == _DEFAULT_CREDENTIAL_TOKEN_PEPPER:
+                raise ValueError(
+                    "staging and production must configure a non-default credential token pepper"
                 )
         return self
 
