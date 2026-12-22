@@ -3,7 +3,7 @@
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import JSON, DateTime, ForeignKey, String, UniqueConstraint, func
+from sqlalchemy import JSON, DateTime, ForeignKey, Index, String, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.types import Uuid
@@ -242,3 +242,59 @@ class AuthSession(Base):
         server_default=func.now(),
     )
     rotated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class RuntimeRegistrationToken(Base):
+    """A short-lived, single-use secret for an agent node registration handshake."""
+
+    __tablename__ = "runtime_registration_tokens"
+    __table_args__ = (
+        Index(
+            "ix_iam_runtime_registration_tokens_enterprise_created",
+            "enterprise_id",
+            "created_at",
+        ),
+        Index("ix_iam_runtime_registration_tokens_expires_at", "expires_at"),
+        {"schema": "iam"},
+    )
+
+    id: Mapped[str] = mapped_column(Uuid(as_uuid=False), primary_key=True, default=new_id)
+    enterprise_id: Mapped[str] = mapped_column(
+        Uuid(as_uuid=False),
+        ForeignKey("iam.enterprises.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    owner_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    owner_id: Mapped[str] = mapped_column(Uuid(as_uuid=False), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    created_by_user_id: Mapped[str] = mapped_column(Uuid(as_uuid=False), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=_utcnow,
+        server_default=func.now(),
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ServiceTokenRevocation(Base):
+    """A revoked node credential or Run Token, keyed by its jti."""
+
+    __tablename__ = "service_token_revocations"
+    __table_args__ = {"schema": "iam"}
+
+    jti: Mapped[str] = mapped_column(Uuid(as_uuid=False), primary_key=True)
+    enterprise_id: Mapped[str] = mapped_column(
+        Uuid(as_uuid=False),
+        ForeignKey("iam.enterprises.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    token_use: Mapped[str] = mapped_column(String(20), nullable=False)
+    revoked_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=_utcnow,
+        server_default=func.now(),
+    )
+    reason: Mapped[str | None] = mapped_column(String(200), nullable=True)

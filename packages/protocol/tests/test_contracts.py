@@ -240,3 +240,18 @@ def test_implemented_a09_inbox_routes_are_published() -> None:
             actual["paths"][path][method]["operationId"]
             == contract["paths"][path][method]["operationId"]
         )
+
+
+def test_implemented_a06_runtime_registration_route_is_published() -> None:
+    from kyfab.api.app import create_app
+    from kyfab.core.config import Settings
+
+    actual = create_app(Settings(environment="test", _env_file=None)).openapi()
+    contract = json.loads(
+        (PROTOCOL_ROOT / "generated" / "openapi" / "a-control-plane.openapi.json").read_text()
+    )
+    path = "/api/v1/enterprises/{enterprise_id}/runtime-registration-tokens"
+    assert (
+        actual["paths"][path]["post"]["operationId"]
+        == contract["paths"][path]["post"]["operationId"]
+    )

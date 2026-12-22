@@ -53,7 +53,7 @@ User ── Agent (owner_user_id)
 
 | Schema | 模块 | 表范围 |
 |---|---|---|
-| `iam` | 企业/团队/IAM | enterprises、users、teams、team_memberships、auth_transactions、login_tickets、auth_sessions |
+| `iam` | 企业/团队/IAM | enterprises、users、teams、team_memberships、auth_transactions、login_tickets、auth_sessions、runtime_registration_tokens、service_token_revocations |
 | `work` | 项目/任务 | projects、project_members、tasks、task_acceptances、task_execution_authorizations、comments、artifacts |
 | `agent` | Agent 平台 | agents、agent_versions、runtimes、project_agent_bindings、project_agent_subscriptions |
 | `runtime` | 调度与执行 | runs、run_events、tool_approvals |
@@ -74,6 +74,8 @@ User ── Agent (owner_user_id)
 | `iam.auth_transactions` | `id`、`enterprise_id`、`state_hash`、`nonce`、`code_verifier`、`oidc_redirect_uri`、`desktop_redirect_uri`、`client_state`、`expires_at`、`consumed_at`、`created_at` | 一次性 OIDC 登录事务；只存 `state` 的哈希；短 TTL |
 | `iam.login_tickets` | `id`、`ticket_hash`、`enterprise_id`、`user_id`、`expires_at`、`consumed_at`、`created_at` | 桌面深链的一次性 ticket；只存哈希 |
 | `iam.auth_sessions` | `id`、`enterprise_id`、`user_id`、`access_token_hash`、`refresh_token_hash`、`access_expires_at`、`refresh_expires_at`、`revoked_at`、`created_at`、`rotated_at` | 不透明 access/refresh token 只存 SHA-256 哈希；刷新时轮换，logout 撤销 |
+| `iam.runtime_registration_tokens` | `id`、`enterprise_id`、`owner_type`、`owner_id`、`token_hash`、`created_by_user_id`、`created_at`、`expires_at`、`consumed_at` | 只存 token 哈希；一次性短时使用；`token_hash` 唯一 |
+| `iam.service_token_revocations` | `jti`、`enterprise_id`、`token_use`、`revoked_at`、`reason` | 吊销 Node credential / Run Token 的 `jti`；验证时查询 |
 
 `iam.users` 是企业内业务用户；OIDC 只提供认证身份，不拥有 Agent 或知识。没有独立的 `EnterpriseMembership` 业务实体。
 

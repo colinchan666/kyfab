@@ -1218,3 +1218,190 @@ def test_notification_worker_checkpoint_and_dedupe() -> None:
         asyncio.run(exercise())
     finally:
         _cleanup(settings, data)
+
+
+def test_runtime_registration_token_permissions_replay_and_consumption() -> None:
+    from datetime import timedelta
+
+    from sqlalchemy import select
+
+    from kyfab.modules.iam.models import RuntimeRegistrationToken
+    from kyfab.modules.iam.service_credentials import (
+        InvalidServiceCredentialError,
+        consume_runtime_registration_token,
+    )
+    from kyfab.modules.iam.tokens import hash_token
+    from kyfab.modules.platform.models import IdempotencyKey
+
+    settings = Settings(environment="test", _env_file=None)
+    data = _seed(settings)
+    app = create_app(settings)
+    holder: dict[str, AuthPrincipal] = {}
+    principals = {
+        "owner": _principal(
+            data, user_id=data["owner_id"], email=data["owner_email"], role="owner"
+        ),
+        "member": _principal(
+            data, user_id=data["member_id"], email=data["member_email"], role="member"
+        ),
+        "outsider": _principal(
+            data,
+            user_id=data["outsider_id"],
+            email=data["outsider_email"],
+            role="member",
+            enterprise_id=data["other_enterprise_id"],
+            enterprise_slug=data["other_enterprise_slug"],
+        ),
+    }
+    holder["principal"] = principals["owner"]
+    app.dependency_overrides[get_current_principal] = lambda: holder["principal"]
+
+    def act(role: str) -> None:
+        holder["principal"] = principals[role]
+
+    enterprise_id = data["enterprise_id"]
+    suffix = data["suffix"]
+    self_key = f"runtime-self-{suffix}"
+    team_key = f"runtime-team-{suffix}"
+    self_payload = {"owner_type": "user", "owner_id": data["owner_id"]}
+    try:
+        with TestClient(app) as client:
+            act("owner")
+            team_response = client.post(
+                f"/api/v1/enterprises/{enterprise_id}/teams",
+                headers={"Idempotency-Key": f"runtime-team-create-{suffix}"},
+                json={"name": "Runtime Team", "slug": f"runtime-{suffix}"},
+            )
+            assert team_response.status_code == 201, team_response.text
+            team_id = team_response.json()["id"]
+            team_payload = {"owner_type": "team", "owner_id": team_id}
+
+            created = client.post(
+                f"/api/v1/enterprises/{enterprise_id}/runtime-registration-tokens",
+                headers={"Idempotency-Key": self_key},
+                json=self_payload,
+            )
+            assert created.status_code == 201, created.text
+            _assert_schema("RuntimeRegistrationToken", created.json())
+            token = created.json()["token"]
+            token_id = created.json()["id"]
+            assert token.startswith("kfrt_")
+            assert created.json()["token_type"] == "Bearer"
+            assert created.json()["owner_id"] == data["owner_id"]
+
+            replay = client.post(
+                f"/api/v1/enterprises/{enterprise_id}/runtime-registration-tokens",
+                headers={"Idempotency-Key": self_key},
+                json=self_payload,
+            )
+            assert replay.status_code == 201
+            assert replay.json() == created.json()
+
+            conflict = client.post(
+                f"/api/v1/enterprises/{enterprise_id}/runtime-registration-tokens",
+                headers={"Idempotency-Key": self_key},
+                json=team_payload,
+            )
+            assert conflict.status_code == 409
+            assert conflict.json()["error"]["code"] == "idempotency_conflict"
+
+            other_user = client.post(
+                f"/api/v1/enterprises/{enterprise_id}/runtime-registration-tokens",
+                headers={"Idempotency-Key": f"runtime-other-{suffix}"},
+                json={"owner_type": "user", "owner_id": data["member_id"]},
+            )
+            assert other_user.status_code == 403
+
+            missing_user = client.post(
+                f"/api/v1/enterprises/{enterprise_id}/runtime-registration-tokens",
+                headers={"Idempotency-Key": f"runtime-missing-{suffix}"},
+                json={"owner_type": "user", "owner_id": new_id()},
+            )
+            assert missing_user.status_code == 404
+
+            owner_team = client.post(
+                f"/api/v1/enterprises/{enterprise_id}/runtime-registration-tokens",
+                headers={"Idempotency-Key": f"runtime-owner-team-{suffix}"},
+                json=team_payload,
+            )
+            assert owner_team.status_code == 201, owner_team.text
+
+            act("member")
+            denied = client.post(
+                f"/api/v1/enterprises/{enterprise_id}/runtime-registration-tokens",
+                headers={"Idempotency-Key": f"runtime-denied-{suffix}"},
+                json=team_payload,
+            )
+            assert denied.status_code == 403
+
+            act("owner")
+            added = client.post(
+                f"/api/v1/teams/{team_id}/members",
+                headers={"Idempotency-Key": f"runtime-add-admin-{suffix}"},
+                json={"user_id": data["member_id"], "role": "admin"},
+            )
+            assert added.status_code == 201, added.text
+
+            act("member")
+            team_created = client.post(
+                f"/api/v1/enterprises/{enterprise_id}/runtime-registration-tokens",
+                headers={"Idempotency-Key": team_key},
+                json=team_payload,
+            )
+            assert team_created.status_code == 201, team_created.text
+            team_token = team_created.json()["token"]
+
+            act("outsider")
+            hidden = client.post(
+                f"/api/v1/enterprises/{enterprise_id}/runtime-registration-tokens",
+                headers={"Idempotency-Key": f"runtime-hidden-{suffix}"},
+                json=team_payload,
+            )
+            assert hidden.status_code == 404
+
+        async def consume() -> None:
+            database = create_database(settings)
+            try:
+                async with database.session_factory() as session:
+                    record = await session.get(RuntimeRegistrationToken, token_id)
+                    assert record is not None
+                    assert record.token_hash == hash_token(token)
+                    assert token not in record.token_hash
+                    idem = await session.scalar(
+                        select(IdempotencyKey).where(
+                            IdempotencyKey.enterprise_id == enterprise_id,
+                            IdempotencyKey.actor_id == data["owner_id"],
+                            IdempotencyKey.scope
+                            == f"enterprise.runtime-registration-tokens.create:{enterprise_id}",
+                            IdempotencyKey.key == self_key,
+                        )
+                    )
+                    assert idem is not None
+                    assert idem.response_body is not None
+                    assert idem.response_body["token"] == ""
+                    assert token not in json.dumps(idem.response_body)
+
+                    consumed = await consume_runtime_registration_token(session, token)
+                    assert consumed.id == token_id
+                    await session.commit()
+                    with pytest.raises(InvalidServiceCredentialError):
+                        await consume_runtime_registration_token(session, token)
+
+                    team_record = await session.scalar(
+                        select(RuntimeRegistrationToken).where(
+                            RuntimeRegistrationToken.token_hash == hash_token(team_token)
+                        )
+                    )
+                    assert team_record is not None
+                    with pytest.raises(InvalidServiceCredentialError):
+                        await consume_runtime_registration_token(
+                            session,
+                            team_token,
+                            now=team_record.expires_at + timedelta(seconds=1),
+                        )
+            finally:
+                await database.dispose()
+
+        asyncio.run(consume())
+    finally:
+        _cleanup(settings, data)
