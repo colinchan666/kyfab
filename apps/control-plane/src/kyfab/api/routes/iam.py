@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from kyfab.api.dependencies import get_current_principal, get_db_session
 from kyfab.api.errors import AppError
+from kyfab.api.pagination import cursor_offset, next_cursor
 from kyfab.api.routes.me import UserProfile
 from kyfab.core.ids import new_id
 from kyfab.modules.iam.authorization import AuthorizationService
@@ -175,22 +176,6 @@ def _not_found() -> AppError:
 
 def _utcnow() -> datetime:
     return datetime.now(UTC)
-
-
-def _cursor_offset(cursor: str | None) -> int:
-    if cursor is None:
-        return 0
-    try:
-        offset = int(cursor)
-    except ValueError as exc:
-        raise AppError("validation_failed", "Invalid cursor", status_code=400) from exc
-    if offset < 0:
-        raise AppError("validation_failed", "Invalid cursor", status_code=400)
-    return offset
-
-
-def _next_cursor(offset: int, limit: int, row_count: int) -> str | None:
-    return str(offset + limit) if row_count > limit else None
 
 
 async def _get_enterprise(
@@ -415,7 +400,7 @@ async def list_enterprise_users(
 
     enterprise = await _get_enterprise(session, principal, enterprise_id)
     AuthorizationService(session).require_enterprise(principal, enterprise, "enterprise.read")
-    offset = _cursor_offset(cursor)
+    offset = cursor_offset(cursor)
     rows = list(
         await session.scalars(
             select(User)
@@ -428,7 +413,7 @@ async def list_enterprise_users(
     items = [_enterprise_user_response(user) for user in rows[:limit]]
     return EnterpriseUserListResponse(
         items=items,
-        next_cursor=_next_cursor(offset, limit, len(rows)),
+        next_cursor=next_cursor(offset, limit, len(rows)),
     )
 
 
@@ -523,7 +508,7 @@ async def list_teams(
 
     enterprise = await _get_enterprise(session, principal, enterprise_id)
     AuthorizationService(session).require_enterprise(principal, enterprise, "enterprise.read")
-    offset = _cursor_offset(cursor)
+    offset = cursor_offset(cursor)
     rows = list(
         await session.scalars(
             select(Team)
@@ -536,7 +521,7 @@ async def list_teams(
     items = [TeamResponse.model_validate(team) for team in rows[:limit]]
     return TeamListResponse(
         items=items,
-        next_cursor=_next_cursor(offset, limit, len(rows)),
+        next_cursor=next_cursor(offset, limit, len(rows)),
     )
 
 
@@ -680,7 +665,7 @@ async def list_team_members(
     await AuthorizationService(session).require(
         principal, action="team.member.read", resource_type="team", resource_id=team.id
     )
-    offset = _cursor_offset(cursor)
+    offset = cursor_offset(cursor)
     rows = list(
         await session.execute(
             select(TeamMembership, User)
@@ -694,7 +679,7 @@ async def list_team_members(
     items = [_team_member_response(membership, user) for membership, user in rows[:limit]]
     return TeamMemberListResponse(
         items=items,
-        next_cursor=_next_cursor(offset, limit, len(rows)),
+        next_cursor=next_cursor(offset, limit, len(rows)),
     )
 
 
@@ -888,7 +873,7 @@ async def list_audit_events(
 
     enterprise = await _get_enterprise(session, principal, enterprise_id)
     AuthorizationService(session).require_enterprise(principal, enterprise, "enterprise.audit.read")
-    offset = _cursor_offset(cursor)
+    offset = cursor_offset(cursor)
     rows = list(
         await session.scalars(
             select(AuditEvent)
@@ -901,5 +886,5 @@ async def list_audit_events(
     items = [_audit_event_response(event) for event in rows[:limit]]
     return AuditEventListResponse(
         items=items,
-        next_cursor=_next_cursor(offset, limit, len(rows)),
+        next_cursor=next_cursor(offset, limit, len(rows)),
     )

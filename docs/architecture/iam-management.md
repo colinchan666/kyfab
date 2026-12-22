@@ -49,7 +49,7 @@ A-04 写接口必须带 `Idempotency-Key`（1–255 字符）：
 - 幂等记录与业务变更、审计写入处于同一数据库事务；幂等记录的保留 TTL 暂为 24 小时；
 - 未成功的请求不会留下可重放的幂等结果。
 
-scope 包含资源路径（例如 `team.members.update:{team_id}:{user_id}`），因此不同端点的同名字符串是独立幂等域。本轮新增的写接口使用 `enterprise.users.update:{enterprise_id}:{user_id}` 和 `team.update:{team_id}` scope。此实现为 A-04 的最小数据库幂等层，A-08 负责后续的通用化、清理和保留策略。
+scope 包含资源路径（例如 `team.members.update:{team_id}:{user_id}`），因此不同端点的同名字符串是独立幂等域。本轮新增的写接口使用 `enterprise.users.update:{enterprise_id}:{user_id}` 和 `team.update:{team_id}` scope。A-08 已提供通用的过期幂等记录清理和 outbox/审计基础，见[平台公共基础](platform-common.md)。
 
 ## 分页
 
@@ -84,6 +84,6 @@ A-04 写操作在同一事务内向 `platform.audit_events` 追加记录，`resu
 - 更丰富的团队设置（当前 `PATCH /teams/{team_id}` 只支持 name/status）
 - 团队删除 API（通过状态字段归档）
 - 最后一名团队 owner 保护的进一步策略（企业 active owner 保护已实现）
-- 通用 `outbox_events`、通知与配额
+- 通知与配额
 
 这些需要与 B/C/D 消费方先补 X-01 契约，再进入后续 A-04/A-14 工作。

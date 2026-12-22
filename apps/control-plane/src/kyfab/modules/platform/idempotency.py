@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 from pydantic import BaseModel
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -49,6 +49,7 @@ async def claim_idempotency(
     scope: str,
     key: str,
     request_hash: str,
+    actor_type: str = _ACTOR_TYPE,
     ttl_seconds: int = DEFAULT_IDEMPOTENCY_TTL_SECONDS,
 ) -> IdempotencyClaim:
     """Claim a key inside the current transaction, or return its stored result."""
@@ -59,7 +60,7 @@ async def claim_idempotency(
         .values(
             id=new_id(),
             enterprise_id=enterprise_id,
-            actor_type=_ACTOR_TYPE,
+            actor_type=actor_type,
             actor_id=actor_id,
             scope=scope,
             key=key,
@@ -80,7 +81,7 @@ async def claim_idempotency(
     existing = await session.scalar(
         select(IdempotencyKey).where(
             IdempotencyKey.enterprise_id == enterprise_id,
-            IdempotencyKey.actor_type == _ACTOR_TYPE,
+            IdempotencyKey.actor_type == actor_type,
             IdempotencyKey.actor_id == actor_id,
             IdempotencyKey.scope == scope,
             IdempotencyKey.key == key,
@@ -123,3 +124,17 @@ async def store_idempotency_result(
         .where(IdempotencyKey.id == claim.record.id)
         .values(response_status=status_code, response_body=body)
     )
+
+
+async def purge_expired_idempotency_keys(
+    session: AsyncSession,
+    *,
+    now: datetime | None = None,
+) -> int:
+    """Delete expired stored results; callers own the maintenance transaction."""
+
+    cutoff = now or _utcnow()
+    result = await session.execute(
+        delete(IdempotencyKey).where(IdempotencyKey.expires_at <= cutoff)
+    )
+    return int(getattr(result, "rowcount", 0) or 0)

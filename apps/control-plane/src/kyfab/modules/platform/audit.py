@@ -1,10 +1,12 @@
 """Append-only audit-event helpers for A-owned mutations."""
 
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kyfab.modules.platform.models import AuditEvent
+
+AuditActorType = Literal["user", "agent", "system"]
 
 
 def append_audit_event(
@@ -12,6 +14,7 @@ def append_audit_event(
     *,
     enterprise_id: str,
     actor_id: str,
+    actor_type: AuditActorType = "user",
     action: str,
     resource_type: str,
     resource_id: str,
@@ -26,7 +29,7 @@ def append_audit_event(
         enterprise_id=enterprise_id,
         team_id=team_id,
         project_id=project_id,
-        actor_type="user",
+        actor_type=actor_type,
         actor_id=actor_id,
         action=action,
         resource_type=resource_type,

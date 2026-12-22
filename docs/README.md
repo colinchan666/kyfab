@@ -22,6 +22,7 @@ This directory contains the Phase 1 product, architecture, and engineering basel
 - [服务身份、节点凭据与 Run Token（A-06）](architecture/service-credentials.md)
 - [配额策略与原子执行（A-07）](architecture/quota-policies.md)
 - [通知与收件箱（A-09）](architecture/notifications.md)
+- [平台公共基础（A-08）](architecture/platform-common.md)
 - [企业、团队与成员治理 API（A-04）](architecture/iam-management.md)
 - [Interface contracts](architecture/interface-contracts.md)
 - [ADR 0001: DSH baseline](adr/0001-dsh-baseline-v0.3.0-rc.4.md)
