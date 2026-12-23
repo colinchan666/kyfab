@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/c/0.1.0-w2-draft/ProjectSettings.schema.json",
+  "title": "ProjectSettings",
+  "$defs": {
+    "ProjectSettings": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "offer_ttl_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Offer expiry for newly created offers."
+        },
+        "execution_authorization_ttl_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Decision window for pending execution authorizations."
+        },
+        "max_active_worker_runs": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Active worker Run cap; the product rule is 1 per task."
+        },
+        "auto_accept_allowed": {
+          "type": "boolean",
+          "description": "Whether worker Agent bindings may auto-accept offers."
+        },
+        "tool_approval_ttl_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Decision window for high-risk tool approvals."
+        }
+      }
+    }
+  },
+  "$ref": "#/$defs/ProjectSettings"
+}

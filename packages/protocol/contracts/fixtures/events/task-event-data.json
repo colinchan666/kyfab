@@ -1,0 +1,13 @@
+{
+  "task_id": "0193f60f-0600-7400-8000-000000000001",
+  "project_id": "0193f60f-0600-7100-8000-000000000001",
+  "from_state": "pending_authorization",
+  "to_state": "authorized",
+  "state_version": 4,
+  "acceptance_id": "0193f60f-0600-7500-8000-000000000001",
+  "authorization_id": "0193f60f-0600-7600-8000-000000000002",
+  "assignee_type": "agent",
+  "assignee_id": "0193f60f-0600-7200-8000-000000000003",
+  "decision": "approve",
+  "reason": null
+}

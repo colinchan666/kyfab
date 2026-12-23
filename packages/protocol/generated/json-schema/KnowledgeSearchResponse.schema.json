@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/c/0.1.0-w2-draft/KnowledgeSearchResponse.schema.json",
+  "title": "KnowledgeSearchResponse",
+  "$defs": {
+    "KnowledgeSearchResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "items",
+        "total"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/KnowledgeSearchResult"
+          }
+        },
+        "total": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Total matched results before top_k truncation."
+        }
+      }
+    },
+    "KnowledgeSearchResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "document_id",
+        "revision_id",
+        "collection_id",
+        "score",
+        "snippet"
+      ],
+      "properties": {
+        "document_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "revision_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "collection_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "document_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "document_version": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "score": {
+          "type": "number",
+          "description": "Similarity/relevance score; higher is better."
+        },
+        "snippet": {
+          "type": "string",
+          "maxLength": 1000
+        }
+      }
+    }
+  },
+  "$ref": "#/$defs/KnowledgeSearchResponse"
+}

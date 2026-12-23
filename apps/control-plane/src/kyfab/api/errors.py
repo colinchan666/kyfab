@@ -44,6 +44,7 @@ DOMAIN_ERROR_STATUS_CODES: dict[str, int] = {
     "not_found": 404,
     "enterprise_not_found": 404,
     "idempotency_conflict": 409,
+    "state_conflict": 409,
     "quota_exceeded": 409,
     "rate_limited": 429,
     "oidc_configuration_invalid": 500,

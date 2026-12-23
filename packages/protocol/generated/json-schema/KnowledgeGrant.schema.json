@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/c/0.1.0-w2-draft/KnowledgeGrant.schema.json",
+  "title": "KnowledgeGrant",
+  "$defs": {
+    "KnowledgeGrant": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "enterprise_id",
+        "collection_id",
+        "grantee_type",
+        "grantee_id",
+        "granted_by_user_id",
+        "created_at"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "enterprise_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "collection_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "grantee_type": {
+          "$ref": "#/$defs/KnowledgeGranteeType"
+        },
+        "grantee_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "granted_by_user_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "KnowledgeGranteeType": {
+      "type": "string",
+      "enum": [
+        "user",
+        "agent"
+      ]
+    }
+  },
+  "$ref": "#/$defs/KnowledgeGrant"
+}

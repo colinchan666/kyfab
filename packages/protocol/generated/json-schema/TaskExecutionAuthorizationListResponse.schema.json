@@ -1,0 +1,179 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/c/0.1.0-w2-draft/TaskExecutionAuthorizationListResponse.schema.json",
+  "title": "TaskExecutionAuthorizationListResponse",
+  "$defs": {
+    "AuthorizationScope": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The execution scope snapshot copied to the authorization on\napproval. Run Tokens never carry a permission absent here.\n",
+      "properties": {
+        "repositories": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Allowed repository refs, for example org/repo:branch."
+        },
+        "knowledge_collection_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "allowed_tool_categories": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "max_wall_time_seconds": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "TaskAuthorizationStatus": {
+      "type": "string",
+      "description": "Worker execution authorization lifecycle.",
+      "enum": [
+        "pending",
+        "approved",
+        "rejected",
+        "expired",
+        "revoked",
+        "consumed"
+      ]
+    },
+    "TaskExecutionAuthorization": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "enterprise_id",
+        "project_id",
+        "task_id",
+        "acceptance_id",
+        "worker_agent_id",
+        "status",
+        "state_version",
+        "scope",
+        "budget",
+        "created_at"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "enterprise_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "project_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "task_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "acceptance_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "worker_agent_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "agent_version_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "status": {
+          "$ref": "#/$defs/TaskAuthorizationStatus"
+        },
+        "state_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "scope": {
+          "$ref": "#/$defs/AuthorizationScope"
+        },
+        "budget": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "expires_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "decided_by_user_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid",
+          "description": "Always a human; Agents never decide authorizations."
+        },
+        "decided_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "consumed_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "revoked_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "TaskExecutionAuthorizationListResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "items",
+        "next_cursor"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TaskExecutionAuthorization"
+          }
+        },
+        "next_cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    }
+  },
+  "$ref": "#/$defs/TaskExecutionAuthorizationListResponse"
+}

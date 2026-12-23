@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/c/0.1.0-w2-draft/AcceptanceMode.schema.json",
+  "title": "AcceptanceMode",
+  "$defs": {
+    "AcceptanceMode": {
+      "type": "string",
+      "enum": [
+        "auto",
+        "manual"
+      ]
+    }
+  },
+  "$ref": "#/$defs/AcceptanceMode"
+}

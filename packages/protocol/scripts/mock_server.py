@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stateful X-01 mock server for the A-owned contract slice.
+"""Stateful X-01 mock server for the A and C contract slices.
 
 Run with the control-plane development environment:
 
@@ -9,8 +9,17 @@ Run with the control-plane development environment:
 The mock implements the happy path and representative failure responses for
 OIDC login, enterprise/team/user/member APIs, audit-event reads, the A-05
 permission-query decision contract, A-06 runtime registration credentials,
-A-07 quota policies, and A-09 inbox notifications. B/C slices will be added
-alongside this file as their contracts arrive.
+A-07 quota policies, A-09 inbox notifications, and the C-16 work slice:
+projects, project membership, the in-memory task state machine (offers,
+acceptance, human execution authorization, review, cancel), acceptance and
+authorization history, comments, knowledge mounts, spaces, collections, and
+project-scoped knowledge search.
+
+The task transitions import the same policy table as the C-01 control-plane
+implementation. The mock stops the Agent path at authorized: starting and
+finishing worker Runs is owned by the B slice and enters through X-02.
+Domain events emitted by task transitions are recorded in memory only.
+B slices will be added alongside this file as their contracts arrive.
 """
 
 from __future__ import annotations
@@ -37,6 +46,10 @@ from kyfab.modules.iam.authorization import (
     enterprise_manager_allows_team_action,
     enterprise_role_allows,
     team_role_allows,
+)
+from kyfab.modules.work.state_machine import (
+    EVENT_TARGET_STATE,
+    TASK_COMMAND_POLICIES,
 )
 
 PROTOCOL_ROOT = Path(__file__).resolve().parents[1]
@@ -181,6 +194,160 @@ class QuotaPolicyUpsert(BaseModel):
     value: int = Field(ge=0)
 
 
+class ProjectCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=200)
+    description: str | None = Field(default=None, max_length=2000)
+    manager_agent_id: str
+    manager_agent_version_id: str
+    settings: dict | None = None
+
+
+class ProjectUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = Field(default=None, max_length=2000)
+    status: Literal["active", "archived"] | None = None
+    settings: dict | None = None
+
+    def require_change(self) -> ProjectUpdate:
+        no_text_change = self.name is None and self.description is None and self.status is None
+        if no_text_change and (self.settings is None or not self.settings):
+            raise MockError(400, "validation_failed", "At least one field is required")
+        return self
+
+
+class ProjectMemberCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    user_id: str
+    role: Literal["owner", "admin", "member", "viewer"] = "member"
+
+
+class ProjectMemberUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    role: Literal["owner", "admin", "member", "viewer"]
+
+
+class TaskCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    parent_task_id: str | None = None
+    human_owner_id: str | None = None
+    title: str = Field(min_length=1, max_length=300)
+    description: str | None = Field(default=None, max_length=10000)
+
+
+class TaskOfferCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_version: int = Field(ge=1)
+    assignee_type: Literal["user", "agent"]
+    assignee_id: str
+
+
+class TaskCommand(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_version: int = Field(ge=1)
+
+
+class TaskDeclineCommand(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_version: int = Field(ge=1)
+    reason: str | None = Field(default=None, max_length=500)
+
+
+class TaskSubmitCommand(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_version: int = Field(ge=1)
+    summary: str | None = Field(default=None, max_length=1000)
+
+
+class TaskReviewCommand(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_version: int = Field(ge=1)
+    decision: Literal["approve", "return"]
+    reason: str | None = Field(default=None, max_length=500)
+
+
+class TaskCancelCommand(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_version: int = Field(ge=1)
+    reason: str | None = Field(default=None, max_length=500)
+
+
+class AuthorizationDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_version: int = Field(ge=1)
+    decision: Literal["approve", "reject"]
+    scope: dict | None = None
+    budget: dict | None = None
+
+
+class TaskCommentCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    body: str = Field(min_length=1, max_length=5000)
+    parent_id: str | None = None
+
+
+class KnowledgeMountCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    collection_id: str
+    version_mode: Literal["latest", "pinned"]
+    snapshot_id: str | None = None
+
+
+class KnowledgeMountUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version_mode: Literal["latest", "pinned"] | None = None
+    snapshot_id: str | None = None
+
+    def require_change(self) -> KnowledgeMountUpdate:
+        if self.version_mode is None and self.snapshot_id is None:
+            raise MockError(400, "validation_failed", "At least one field is required")
+        return self
+
+
+class KnowledgeCollectionCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=200)
+    description: str | None = Field(default=None, max_length=2000)
+    restricted: bool = False
+
+
+class KnowledgeSearchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    query: str = Field(min_length=1, max_length=500)
+    top_k: int = Field(default=10, ge=1, le=50)
+    collection_ids: list[str] | None = None
+
+
+# Task transitions reuse the C-01 policy tables (TASK_COMMAND_POLICIES,
+# EVENT_TARGET_STATE imported above from kyfab.modules.work.state_machine)
+# so the mock and the control-plane implementation agree by construction;
+# see docs/architecture/state-machines.md section 1.
+#
+# The shared table stays pure; mock-only guard flags layer on top of it
+# here instead of being copied into the table.
+MOCK_COMMAND_GUARDS: dict[str, str | None] = {
+    "start": "human_assignee",
+}
+
+
 @dataclass(slots=True)
 class MockSession:
     access_token: str
@@ -212,6 +379,37 @@ class MockState:
     audit_events: list[dict] = field(
         default_factory=lambda: copy.deepcopy(_fixture("audit/audit-events.json")["items"])
     )
+    projects: list[dict] = field(default_factory=lambda: [_fixture("work/project.json")])
+    project_members: list[dict] = field(
+        default_factory=lambda: copy.deepcopy(_fixture("work/project-members.json")["items"])
+    )
+    tasks: list[dict] = field(
+        default_factory=lambda: copy.deepcopy(_fixture("work/tasks.json")["items"])
+    )
+    task_acceptances: list[dict] = field(
+        default_factory=lambda: copy.deepcopy(_fixture("work/task-acceptances.json")["items"])
+    )
+    task_authorizations: list[dict] = field(
+        default_factory=lambda: copy.deepcopy(
+            _fixture("work/task-execution-authorizations.json")["items"]
+        )
+    )
+    task_comments: list[dict] = field(
+        default_factory=lambda: copy.deepcopy(_fixture("work/task-comments.json")["items"])
+    )
+    knowledge_spaces: list[dict] = field(
+        default_factory=lambda: copy.deepcopy(_fixture("knowledge/spaces.json")["items"])
+    )
+    knowledge_collections: list[dict] = field(
+        default_factory=lambda: [_fixture("knowledge/collection.json")]
+    )
+    knowledge_mounts: list[dict] = field(
+        default_factory=lambda: [_fixture("work/knowledge-mount.json")]
+    )
+    knowledge_search_results: list[dict] = field(
+        default_factory=lambda: copy.deepcopy(_fixture("knowledge/search-response.json")["items"])
+    )
+    domain_events: list[dict] = field(default_factory=list)
     transactions: dict[str, dict] = field(default_factory=dict)
     tickets: dict[str, dict] = field(default_factory=dict)
     sessions: dict[str, MockSession] = field(default_factory=dict)
@@ -253,11 +451,12 @@ def create_mock_app() -> FastAPI:
 
     mock_state = MockState()
     app = FastAPI(
-        title="Kyfab A-slice mock server",
+        title="Kyfab A/C-slice mock server",
         version="0.1.0",
         docs_url="/mock/docs",
         openapi_url="/mock/openapi.json",
     )
+    app.state.mock_state = mock_state
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
@@ -1097,6 +1296,1075 @@ def create_mock_app() -> FastAPI:
     async def query_permission(payload: PermissionQuery, request: Request) -> dict:
         session = _require_session(request)
         return _permission_decision(session, payload)
+
+    # --- C-owned work and knowledge slice (C-16) ---------------------------
+
+    def _require_project(project_id: str) -> dict:
+        project = next((item for item in mock_state.projects if item["id"] == project_id), None)
+        if project is None:
+            raise MockError(404, "not_found", "Project not found")
+        return project
+
+    def _project_role(project_id: str, user_id: str) -> str | None:
+        return next(
+            (
+                member["role"]
+                for member in mock_state.project_members
+                if member["project_id"] == project_id and member["user_id"] == user_id
+            ),
+            None,
+        )
+
+    def _require_project_member(project_id: str, session: MockSession) -> None:
+        if _project_role(project_id, session.user_id) is None:
+            raise MockError(404, "not_found", "Project not found")
+
+    def _require_project_admin(project_id: str, session: MockSession) -> None:
+        if _project_role(project_id, session.user_id) not in ("owner", "admin"):
+            raise MockError(403, "forbidden", "Project admin rights required")
+
+    def _require_task(project_id: str, task_id: str) -> dict:
+        task = next(
+            (
+                item
+                for item in mock_state.tasks
+                if item["id"] == task_id and item["project_id"] == project_id
+            ),
+            None,
+        )
+        if task is None:
+            raise MockError(404, "not_found", "Task not found")
+        return task
+
+    def _current_acceptance(task_id: str) -> dict | None:
+        return next(
+            (
+                item
+                for item in mock_state.task_acceptances
+                if item["task_id"] == task_id and item["status"] in ("offered", "accepted")
+            ),
+            None,
+        )
+
+    def _current_authorization(task_id: str) -> dict | None:
+        return next(
+            (
+                item
+                for item in mock_state.task_authorizations
+                if item["task_id"] == task_id and item["status"] in ("pending", "approved")
+            ),
+            None,
+        )
+
+    def _emit_task_event(
+        task: dict,
+        event_type: str,
+        *,
+        actor_type: str = "user",
+        actor_id: str | None = None,
+        data: dict,
+    ) -> None:
+        mock_state.domain_events.append(
+            {
+                "event_id": new_id(),
+                "type": event_type,
+                "version": 1,
+                "occurred_at": _iso(_utcnow()),
+                "enterprise_id": task["enterprise_id"],
+                "project_id": task["project_id"],
+                "actor": {"type": actor_type, "id": actor_id or new_id()},
+                "subject": {"type": "task", "id": task["id"]},
+                "correlation_id": None,
+                "causation_id": None,
+                "data": data,
+            }
+        )
+
+    def _transition_task(
+        task: dict,
+        event_types: tuple[str, ...],
+        *,
+        actor_id: str,
+        data: dict,
+    ) -> None:
+        for event_type in event_types:
+            from_state = task["status"]
+            to_state = EVENT_TARGET_STATE[event_type]
+            task["state_version"] += 1
+            task["status"] = to_state
+            task["updated_at"] = _iso(_utcnow())
+            event_data = {
+                "task_id": task["id"],
+                "project_id": task["project_id"],
+                "from_state": from_state,
+                "to_state": to_state,
+                "state_version": task["state_version"],
+            }
+            event_data.update(data)
+            _emit_task_event(task, event_type, actor_id=actor_id, data=event_data)
+
+    def _check_expected_version(task: dict, expected_version: int) -> None:
+        if task["state_version"] != expected_version:
+            raise MockError(
+                409,
+                "state_conflict",
+                "expected_version does not match current state_version",
+                details={"expected_version": expected_version, "current": task["state_version"]},
+            )
+
+    def _apply_task_policy(
+        policy_key: str,
+        task: dict,
+        session: MockSession,
+        *,
+        data: dict | None = None,
+    ) -> dict:
+        policy = TASK_COMMAND_POLICIES[policy_key]
+        if task["status"] not in policy.allowed_from:
+            raise MockError(
+                409,
+                "state_conflict",
+                f"Command is not allowed from status {task['status']}",
+            )
+        if (
+            MOCK_COMMAND_GUARDS.get(policy_key) == "human_assignee"
+            and task["assignee_type"] != "user"
+        ):
+            raise MockError(
+                403,
+                "forbidden",
+                "Only the human assignee may start work; Agent-path tasks never use start",
+            )
+        _transition_task(
+            task,
+            policy.events,
+            actor_id=session.user_id,
+            data=data or {},
+        )
+        return copy.deepcopy(task)
+
+    @app.post("/api/v1/teams/{team_id}/projects", status_code=201)
+    async def create_project(
+        team_id: str,
+        payload: ProjectCreate,
+        request: Request,
+        idempotency_key: IdempotencyKey,
+    ) -> Response:
+        session = _require_session(request)
+        fingerprint = _fingerprint(payload)
+        scope = f"projects.create:{team_id}"
+        replay = _idempotency_replay(session, scope, idempotency_key, fingerprint)
+        if replay is not None:
+            return _idempotent_result(replay)
+        team = _require_team(team_id)
+        now = _iso(_utcnow())
+        project = {
+            "id": new_id(),
+            "enterprise_id": team["enterprise_id"],
+            "team_id": team_id,
+            "name": payload.name,
+            "description": payload.description,
+            "status": "active",
+            "settings": payload.settings or {},
+            "created_by_user_id": session.user_id,
+            "created_at": now,
+            "updated_at": now,
+        }
+        mock_state.projects.append(project)
+        creator = next(
+            (user for user in mock_state.enterprise_users if user["id"] == session.user_id),
+            None,
+        )
+        profile = _user_profile(creator) if creator else {}
+        membership = {
+            "id": new_id(),
+            "enterprise_id": team["enterprise_id"],
+            "project_id": project["id"],
+            "user_id": session.user_id,
+            "role": "owner",
+            "created_at": now,
+            "user": profile,
+        }
+        mock_state.project_members.append(membership)
+        body = {
+            "project": copy.deepcopy(project),
+            "manager_binding_id": new_id(),
+            "membership": copy.deepcopy(membership),
+        }
+        _remember_idempotency(session, scope, idempotency_key, fingerprint, 201, body)
+        return JSONResponse(status_code=201, content=body)
+
+    @app.get("/api/v1/projects/{project_id}")
+    async def get_project(project_id: str, request: Request) -> dict:
+        session = _require_session(request)
+        _require_project_member(project_id, session)
+        return copy.deepcopy(_require_project(project_id))
+
+    @app.patch("/api/v1/projects/{project_id}")
+    async def update_project(
+        project_id: str,
+        payload: ProjectUpdate,
+        request: Request,
+        idempotency_key: IdempotencyKey,
+    ) -> Response:
+        session = _require_session(request)
+        payload.require_change()
+        fingerprint = _fingerprint(payload)
+        scope = f"projects.update:{project_id}"
+        replay = _idempotency_replay(session, scope, idempotency_key, fingerprint)
+        if replay is not None:
+            return _idempotent_result(replay)
+        project = _require_project(project_id)
+        _require_project_admin(project_id, session)
+        if payload.name is not None:
+            project["name"] = payload.name
+        if payload.description is not None:
+            project["description"] = payload.description
+        if payload.status is not None:
+            project["status"] = payload.status
+        if payload.settings is not None:
+            project["settings"] = payload.settings
+        project["updated_at"] = _iso(_utcnow())
+        body = copy.deepcopy(project)
+        _remember_idempotency(session, scope, idempotency_key, fingerprint, 200, body)
+        return JSONResponse(status_code=200, content=body)
+
+    @app.get("/api/v1/projects/{project_id}/members")
+    async def list_project_members(
+        project_id: str,
+        request: Request,
+        limit: int = Query(default=50, ge=1, le=200),
+        cursor: str | None = None,
+    ) -> dict:
+        session = _require_session(request)
+        _require_project_member(project_id, session)
+        items = [
+            member for member in mock_state.project_members if member["project_id"] == project_id
+        ]
+        page, next_cursor = _paginate(items, cursor, limit)
+        return {"items": copy.deepcopy(page), "next_cursor": next_cursor}
+
+    @app.post("/api/v1/projects/{project_id}/members", status_code=201)
+    async def add_project_member(
+        project_id: str,
+        payload: ProjectMemberCreate,
+        request: Request,
+        idempotency_key: IdempotencyKey,
+    ) -> Response:
+        session = _require_session(request)
+        fingerprint = _fingerprint(payload)
+        scope = f"projects.members.create:{project_id}"
+        replay = _idempotency_replay(session, scope, idempotency_key, fingerprint)
+        if replay is not None:
+            return _idempotent_result(replay)
+        project = _require_project(project_id)
+        _require_project_admin(project_id, session)
+        if _project_role(project_id, payload.user_id) is not None:
+            raise MockError(409, "conflict", "User is already a project member")
+        enterprise_user = next(
+            (
+                candidate
+                for candidate in mock_state.enterprise_users
+                if candidate["id"] == payload.user_id
+                and candidate["enterprise_id"] == project["enterprise_id"]
+                and candidate["status"] == "active"
+            ),
+            None,
+        )
+        if enterprise_user is None:
+            raise MockError(404, "not_found", "Enterprise user not found")
+        member = {
+            "id": new_id(),
+            "enterprise_id": project["enterprise_id"],
+            "project_id": project_id,
+            "user_id": payload.user_id,
+            "role": payload.role,
+            "created_at": _iso(_utcnow()),
+            "user": _user_profile(enterprise_user),
+        }
+        mock_state.project_members.append(member)
+        body = copy.deepcopy(member)
+        _remember_idempotency(session, scope, idempotency_key, fingerprint, 201, body)
+        return JSONResponse(status_code=201, content=body)
+
+    @app.patch("/api/v1/projects/{project_id}/members/{user_id}")
+    async def update_project_member(
+        project_id: str,
+        user_id: str,
+        payload: ProjectMemberUpdate,
+        request: Request,
+        idempotency_key: IdempotencyKey,
+    ) -> Response:
+        session = _require_session(request)
+        fingerprint = _fingerprint(payload)
+        scope = f"projects.members.update:{project_id}:{user_id}"
+        replay = _idempotency_replay(session, scope, idempotency_key, fingerprint)
+        if replay is not None:
+            return _idempotent_result(replay)
+        _require_project(project_id)
+        _require_project_admin(project_id, session)
+        member = next(
+            (
+                member
+                for member in mock_state.project_members
+                if member["project_id"] == project_id and member["user_id"] == user_id
+            ),
+            None,
+        )
+        if member is None:
+            raise MockError(404, "not_found", "Project member not found")
+        if member["role"] in ("owner", "admin") and payload.role not in ("owner", "admin"):
+            admins_left = sum(
+                1
+                for candidate in mock_state.project_members
+                if candidate["project_id"] == project_id
+                and candidate["user_id"] != user_id
+                and candidate["role"] in ("owner", "admin")
+            )
+            if admins_left == 0:
+                raise MockError(
+                    409,
+                    "state_conflict",
+                    "A project must retain at least one active owner/admin",
+                )
+        member["role"] = payload.role
+        body = copy.deepcopy(member)
+        _remember_idempotency(session, scope, idempotency_key, fingerprint, 200, body)
+        return JSONResponse(status_code=200, content=body)
+
+    @app.delete("/api/v1/projects/{project_id}/members/{user_id}", status_code=204)
+    async def remove_project_member(
+        project_id: str,
+        user_id: str,
+        request: Request,
+        idempotency_key: IdempotencyKey,
+    ) -> Response:
+        session = _require_session(request)
+        fingerprint = _fingerprint(None)
+        scope = f"projects.members.delete:{project_id}:{user_id}"
+        replay = _idempotency_replay(session, scope, idempotency_key, fingerprint)
+        if replay is not None:
+            return _idempotent_result(replay)
+        _require_project(project_id)
+        _require_project_admin(project_id, session)
+        index = next(
+            (
+                index
+                for index, member in enumerate(mock_state.project_members)
+                if member["project_id"] == project_id and member["user_id"] == user_id
+            ),
+            None,
+        )
+        if index is None:
+            raise MockError(404, "not_found", "Project member not found")
+        removed = mock_state.project_members[index]
+        if removed["role"] in ("owner", "admin"):
+            admins_left = sum(
+                1
+                for candidate in mock_state.project_members
+                if candidate["project_id"] == project_id
+                and candidate["user_id"] != user_id
+                and candidate["role"] in ("owner", "admin")
+            )
+            if admins_left == 0:
+                raise MockError(
+                    409,
+                    "state_conflict",
+                    "A project must retain at least one active owner/admin",
+                )
+        mock_state.project_members.pop(index)
+        _remember_idempotency(session, scope, idempotency_key, fingerprint, 204, None)
+        return Response(status_code=204)
+
+    @app.get("/api/v1/projects/{project_id}/audit-events")
+    async def list_project_audit_events(
+        project_id: str,
+        request: Request,
+        limit: int = Query(default=50, ge=1, le=200),
+        cursor: str | None = None,
+    ) -> dict:
+        session = _require_session(request)
+        _require_project_admin(project_id, session)
+        items = [
+            event for event in mock_state.audit_events if event.get("project_id") == project_id
+        ]
+        page, next_cursor = _paginate(items, cursor, limit)
+        return {"items": copy.deepcopy(page), "next_cursor": next_cursor}
+
+    @app.post("/api/v1/projects/{project_id}/tasks", status_code=201)
+    async def create_task(
+        project_id: str,
+        payload: TaskCreate,
+        request: Request,
+        idempotency_key: IdempotencyKey,
+    ) -> Response:
+        session = _require_session(request)
+        fingerprint = _fingerprint(payload)
+        scope = f"tasks.create:{project_id}"
+        replay = _idempotency_replay(session, scope, idempotency_key, fingerprint)
+        if replay is not None:
+            return _idempotent_result(replay)
+        project = _require_project(project_id)
+        _require_project_member(project_id, session)
+        human_owner_id = payload.human_owner_id or session.user_id
+        if _project_role(project_id, human_owner_id) is None:
+            raise MockError(404, "not_found", "Human owner must be a project member")
+        now = _iso(_utcnow())
+        task = {
+            "id": new_id(),
+            "enterprise_id": project["enterprise_id"],
+            "project_id": project_id,
+            "parent_task_id": payload.parent_task_id,
+            "human_owner_id": human_owner_id,
+            "created_by": {"type": "user", "id": session.user_id},
+            "assignee_type": None,
+            "assignee_id": None,
+            "title": payload.title,
+            "description": payload.description,
+            "status": "open",
+            "state_version": 1,
+            "offer_expires_at": None,
+            "created_at": now,
+            "updated_at": now,
+        }
+        mock_state.tasks.append(task)
+        body = copy.deepcopy(task)
+        _remember_idempotency(session, scope, idempotency_key, fingerprint, 201, body)
+        return JSONResponse(status_code=201, content=body)
+
+    @app.get("/api/v1/projects/{project_id}/tasks")
+    async def list_tasks(
+        project_id: str,
+        request: Request,
+        limit: int = Query(default=50, ge=1, le=200),
+        cursor: str | None = None,
+        status: str | None = None,
+        assignee_id: str | None = None,
+        q: str | None = None,
+    ) -> dict:
+        session = _require_session(request)
+        _require_project_member(project_id, session)
+        items = [
+            task
+            for task in mock_state.tasks
+            if task["project_id"] == project_id
+            and (status is None or task["status"] == status)
+            and (assignee_id is None or task["assignee_id"] == assignee_id)
+            and (q is None or q.lower() in task["title"].lower())
+        ]
+        page, next_cursor = _paginate(items, cursor, limit)
+        return {"items": copy.deepcopy(page), "next_cursor": next_cursor}
+
+    @app.get("/api/v1/projects/{project_id}/tasks/{task_id}")
+    async def get_task(project_id: str, task_id: str, request: Request) -> dict:
+        session = _require_session(request)
+        _require_project_member(project_id, session)
+        task = _require_task(project_id, task_id)
+        detail = copy.deepcopy(task)
+        acceptance = _current_acceptance(task_id)
+        authorization = _current_authorization(task_id)
+        detail["current_acceptance"] = copy.deepcopy(acceptance)
+        detail["current_authorization"] = copy.deepcopy(authorization)
+        detail["active_run_id"] = None
+        return detail
+
+    @app.post("/api/v1/projects/{project_id}/tasks/{task_id}/offers")
+    async def offer_task(
+        project_id: str,
+        task_id: str,
+        payload: TaskOfferCreate,
+        request: Request,
+        idempotency_key: IdempotencyKey,
+    ) -> Response:
+        session = _require_session(request)
+        task = _require_task(project_id, task_id)
+        _check_expected_version(task, payload.expected_version)
+        fingerprint = _fingerprint(payload)
+        scope = f"tasks.offer:{project_id}:{task_id}"
+        replay = _idempotency_replay(session, scope, idempotency_key, fingerprint)
+        if replay is not None:
+            return _idempotent_result(replay)
+        project = _require_project(project_id)
+        assignee_not_member = (
+            payload.assignee_type == "user"
+            and _project_role(project_id, payload.assignee_id) is None
+        )
+        if assignee_not_member:
+            raise MockError(404, "not_found", "Assignee is not a project member")
+        offer_ttl = int(project["settings"].get("offer_ttl_seconds", 3600))
+        expires_at = _iso(_utcnow() + timedelta(seconds=offer_ttl))
+        acceptance = {
+            "id": new_id(),
+            "enterprise_id": task["enterprise_id"],
+            "project_id": project_id,
+            "task_id": task_id,
+            "actor_type": payload.assignee_type,
+            "actor_id": payload.assignee_id,
+            "mode": "manual",
+            "status": "offered",
+            "offered_at": _iso(_utcnow()),
+            "expires_at": expires_at,
+            "accepted_at": None,
+            "declined_at": None,
+            "reason": None,
+            "created_at": _iso(_utcnow()),
+            "updated_at": _iso(_utcnow()),
+        }
+        mock_state.task_acceptances.append(acceptance)
+        task["assignee_type"] = payload.assignee_type
+        task["assignee_id"] = payload.assignee_id
+        task["offer_expires_at"] = expires_at
+        body = _apply_task_policy(
+            "offer",
+            task,
+            session,
+            data={
+                "acceptance_id": acceptance["id"],
+                "assignee_type": payload.assignee_type,
+                "assignee_id": payload.assignee_id,
+            },
+        )
+        _remember_idempotency(session, scope, idempotency_key, fingerprint, 200, body)
+        return JSONResponse(status_code=200, content=body)
+
+    def _task_command_response(
+        session: MockSession,
+        scope: str,
+        idempotency_key: IdempotencyKey,
+        fingerprint: str,
+        body: dict,
+    ) -> Response:
+        _remember_idempotency(session, scope, idempotency_key, fingerprint, 200, body)
+        return JSONResponse(status_code=200, content=body)
+
+    @app.post("/api/v1/projects/{project_id}/tasks/{task_id}/accept")
+    async def accept_task(
+        project_id: str,
+        task_id: str,
+        payload: TaskCommand,
+        request: Request,
+        idempotency_key: IdempotencyKey,
+    ) -> Response:
+        session = _require_session(request)
+        task = _require_task(project_id, task_id)
+        _check_expected_version(task, payload.expected_version)
+        fingerprint = _fingerprint(payload)
+        scope = f"tasks.accept:{project_id}:{task_id}"
+        replay = _idempotency_replay(session, scope, idempotency_key, fingerprint)
+        if replay is not None:
+            return _idempotent_result(replay)
+        acceptance = _current_acceptance(task_id)
+        if acceptance is None or acceptance["status"] != "offered":
+            raise MockError(409, "state_conflict", "No current offer to accept")
+        acceptance["status"] = "accepted"
+        acceptance["accepted_at"] = _iso(_utcnow())
+        acceptance["updated_at"] = _iso(_utcnow())
+        data: dict = {"acceptance_id": acceptance["id"]}
+        authorization = None
+        if acceptance["actor_type"] == "agent":
+            authorization = {
+                "id": new_id(),
+                "enterprise_id": task["enterprise_id"],
+                "project_id": project_id,
+                "task_id": task_id,
+                "acceptance_id": acceptance["id"],
+                "worker_agent_id": acceptance["actor_id"],
+                "agent_version_id": None,
+                "status": "pending",
+                "state_version": 1,
+                "scope": {},
+                "budget": {},
+                "expires_at": None,
+                "decided_by_user_id": None,
+                "decided_at": None,
+                "consumed_at": None,
+                "revoked_at": None,
+                "created_at": _iso(_utcnow()),
+            }
+            mock_state.task_authorizations.append(authorization)
+            data["authorization_id"] = authorization["id"]
+        policy_key = "accept_agent" if acceptance["actor_type"] == "agent" else "accept_user"
+        body = _apply_task_policy(policy_key, task, session, data=data)
+        return _task_command_response(session, scope, idempotency_key, fingerprint, body)
+
+    @app.post("/api/v1/projects/{project_id}/tasks/{task_id}/decline")
+    async def decline_task(
+        project_id: str,
+        task_id: str,
+        payload: TaskDeclineCommand,
+        request: Request,
+        idempotency_key: IdempotencyKey,
+    ) -> Response:
+        session = _require_session(request)
+        task = _require_task(project_id, task_id)
+        _check_expected_version(task, payload.expected_version)
+        fingerprint = _fingerprint(payload)
+        scope = f"tasks.decline:{project_id}:{task_id}"
+        replay = _idempotency_replay(session, scope, idempotency_key, fingerprint)
+        if replay is not None:
+            return _idempotent_result(replay)
+        acceptance = _current_acceptance(task_id)
+        if acceptance is None or acceptance["status"] != "offered":
+            raise MockError(409, "state_conflict", "No current offer to decline")
+        acceptance["status"] = "declined"
+        acceptance["declined_at"] = _iso(_utcnow())
+        acceptance["reason"] = payload.reason
+        acceptance["updated_at"] = _iso(_utcnow())
+        task["assignee_type"] = None
+        task["assignee_id"] = None
+        task["offer_expires_at"] = None
+        body = _apply_task_policy(
+            "decline",
+            task,
+            session,
+            data={"acceptance_id": acceptance["id"], "reason": payload.reason},
+        )
+        return _task_command_response(session, scope, idempotency_key, fingerprint, body)
+
+    @app.post("/api/v1/projects/{project_id}/tasks/{task_id}/start")
+    async def start_task(
+        project_id: str,
+        task_id: str,
+        payload: TaskCommand,
+        request: Request,
+        idempotency_key: IdempotencyKey,
+    ) -> Response:
+        session = _require_session(request)
+        task = _require_task(project_id, task_id)
+        _check_expected_version(task, payload.expected_version)
+        fingerprint = _fingerprint(payload)
+        scope = f"tasks.start:{project_id}:{task_id}"
+        replay = _idempotency_replay(session, scope, idempotency_key, fingerprint)
+        if replay is not None:
+            return _idempotent_result(replay)
+        if task["assignee_type"] == "user" and task["assignee_id"] != session.user_id:
+            raise MockError(403, "forbidden", "Only the current human assignee may start work")
+        body = _apply_task_policy("start", task, session)
+        return _task_command_response(session, scope, idempotency_key, fingerprint, body)
+
+    @app.post("/api/v1/projects/{project_id}/tasks/{task_id}/submit")
+    async def submit_task(
+        project_id: str,
+        task_id: str,
+        payload: TaskSubmitCommand,
+        request: Request,
+        idempotency_key: IdempotencyKey,
+    ) -> Response:
+        session = _require_session(request)
+        task = _require_task(project_id, task_id)
+        _check_expected_version(task, payload.expected_version)
+        fingerprint = _fingerprint(payload)
+        scope = f"tasks.submit:{project_id}:{task_id}"
+        replay = _idempotency_replay(session, scope, idempotency_key, fingerprint)
+        if replay is not None:
+            return _idempotent_result(replay)
+        body = _apply_task_policy("submit", task, session)
+        return _task_command_response(session, scope, idempotency_key, fingerprint, body)
+
+    @app.post("/api/v1/projects/{project_id}/tasks/{task_id}/review")
+    async def review_task(
+        project_id: str,
+        task_id: str,
+        payload: TaskReviewCommand,
+        request: Request,
+        idempotency_key: IdempotencyKey,
+    ) -> Response:
+        session = _require_session(request)
+        task = _require_task(project_id, task_id)
+        _check_expected_version(task, payload.expected_version)
+        fingerprint = _fingerprint(payload)
+        scope = f"tasks.review:{project_id}:{task_id}"
+        replay = _idempotency_replay(session, scope, idempotency_key, fingerprint)
+        if replay is not None:
+            return _idempotent_result(replay)
+        if task["human_owner_id"] != session.user_id:
+            _require_project_admin(project_id, session)
+        policy_key = "review_approve" if payload.decision == "approve" else "review_return"
+        data = {"decision": payload.decision, "reason": payload.reason}
+        if payload.decision == "return":
+            acceptance = _current_acceptance(task_id)
+            if acceptance is not None:
+                acceptance["status"] = "superseded"
+                acceptance["updated_at"] = _iso(_utcnow())
+                data["acceptance_id"] = acceptance["id"]
+            task["assignee_type"] = None
+            task["assignee_id"] = None
+        body = _apply_task_policy(policy_key, task, session, data=data)
+        return _task_command_response(session, scope, idempotency_key, fingerprint, body)
+
+    @app.post("/api/v1/projects/{project_id}/tasks/{task_id}/cancel")
+    async def cancel_task(
+        project_id: str,
+        task_id: str,
+        payload: TaskCancelCommand,
+        request: Request,
+        idempotency_key: IdempotencyKey,
+    ) -> Response:
+        session = _require_session(request)
+        task = _require_task(project_id, task_id)
+        _check_expected_version(task, payload.expected_version)
+        fingerprint = _fingerprint(payload)
+        scope = f"tasks.cancel:{project_id}:{task_id}"
+        replay = _idempotency_replay(session, scope, idempotency_key, fingerprint)
+        if replay is not None:
+            return _idempotent_result(replay)
+        if task["human_owner_id"] != session.user_id:
+            _require_project_admin(project_id, session)
+        data: dict = {"reason": payload.reason}
+        acceptance = _current_acceptance(task_id)
+        if acceptance is not None:
+            acceptance["status"] = "superseded"
+            acceptance["updated_at"] = _iso(_utcnow())
+            data["acceptance_id"] = acceptance["id"]
+        authorization = _current_authorization(task_id)
+        if authorization is not None:
+            authorization["status"] = "revoked"
+            authorization["revoked_at"] = _iso(_utcnow())
+            data["authorization_id"] = authorization["id"]
+        task["assignee_type"] = None
+        task["assignee_id"] = None
+        task["offer_expires_at"] = None
+        body = _apply_task_policy("cancel", task, session, data=data)
+        return _task_command_response(session, scope, idempotency_key, fingerprint, body)
+
+    @app.get("/api/v1/projects/{project_id}/tasks/{task_id}/acceptances")
+    async def list_task_acceptances(
+        project_id: str,
+        task_id: str,
+        request: Request,
+        limit: int = Query(default=50, ge=1, le=200),
+        cursor: str | None = None,
+    ) -> dict:
+        session = _require_session(request)
+        _require_project_member(project_id, session)
+        _require_task(project_id, task_id)
+        items = [
+            acceptance
+            for acceptance in mock_state.task_acceptances
+            if acceptance["task_id"] == task_id
+        ]
+        page, next_cursor = _paginate(items, cursor, limit)
+        return {"items": copy.deepcopy(page), "next_cursor": next_cursor}
+
+    @app.get("/api/v1/projects/{project_id}/tasks/{task_id}/execution-authorizations")
+    async def list_task_authorizations(
+        project_id: str,
+        task_id: str,
+        request: Request,
+        limit: int = Query(default=50, ge=1, le=200),
+        cursor: str | None = None,
+    ) -> dict:
+        session = _require_session(request)
+        _require_project_member(project_id, session)
+        _require_task(project_id, task_id)
+        items = [
+            authorization
+            for authorization in mock_state.task_authorizations
+            if authorization["task_id"] == task_id
+        ]
+        page, next_cursor = _paginate(items, cursor, limit)
+        return {"items": copy.deepcopy(page), "next_cursor": next_cursor}
+
+    @app.post("/api/v1/projects/{project_id}/execution-authorizations/{authorization_id}/decision")
+    async def decide_authorization(
+        project_id: str,
+        authorization_id: str,
+        payload: AuthorizationDecision,
+        request: Request,
+        idempotency_key: IdempotencyKey,
+    ) -> Response:
+        session = _require_session(request)
+        authorization = next(
+            (
+                item
+                for item in mock_state.task_authorizations
+                if item["id"] == authorization_id and item["project_id"] == project_id
+            ),
+            None,
+        )
+        if authorization is None:
+            raise MockError(404, "not_found", "Authorization not found")
+        task = _require_task(project_id, authorization["task_id"])
+        _check_expected_version(task, payload.expected_version)
+        fingerprint = _fingerprint(payload)
+        scope = f"authorizations.decision:{project_id}:{authorization_id}"
+        replay = _idempotency_replay(session, scope, idempotency_key, fingerprint)
+        if replay is not None:
+            return _idempotent_result(replay)
+        if task["human_owner_id"] != session.user_id:
+            _require_project_admin(project_id, session)
+        if authorization["status"] != "pending":
+            raise MockError(
+                409,
+                "state_conflict",
+                f"Authorization is already {authorization['status']}",
+            )
+        authorization["state_version"] += 1
+        authorization["decided_by_user_id"] = session.user_id
+        authorization["decided_at"] = _iso(_utcnow())
+        if payload.decision == "approve":
+            authorization["status"] = "approved"
+            if payload.scope is not None:
+                authorization["scope"] = payload.scope
+            if payload.budget is not None:
+                authorization["budget"] = payload.budget
+            policy_key = "authorization_approve"
+        else:
+            authorization["status"] = "rejected"
+            acceptance = _current_acceptance(task["id"])
+            if acceptance is not None:
+                acceptance["status"] = "superseded"
+                acceptance["updated_at"] = _iso(_utcnow())
+            task["assignee_type"] = None
+            task["assignee_id"] = None
+            policy_key = "authorization_reject"
+        body = _apply_task_policy(
+            policy_key,
+            task,
+            session,
+            data={
+                "authorization_id": authorization["id"],
+                "acceptance_id": authorization["acceptance_id"],
+                "decision": payload.decision,
+            },
+        )
+        return _task_command_response(session, scope, idempotency_key, fingerprint, body)
+
+    @app.get("/api/v1/projects/{project_id}/tasks/{task_id}/comments")
+    async def list_task_comments(
+        project_id: str,
+        task_id: str,
+        request: Request,
+        limit: int = Query(default=50, ge=1, le=200),
+        cursor: str | None = None,
+    ) -> dict:
+        session = _require_session(request)
+        _require_project_member(project_id, session)
+        _require_task(project_id, task_id)
+        items = [comment for comment in mock_state.task_comments if comment["task_id"] == task_id]
+        page, next_cursor = _paginate(items, cursor, limit)
+        return {"items": copy.deepcopy(page), "next_cursor": next_cursor}
+
+    @app.post("/api/v1/projects/{project_id}/tasks/{task_id}/comments", status_code=201)
+    async def create_task_comment(
+        project_id: str,
+        task_id: str,
+        payload: TaskCommentCreate,
+        request: Request,
+        idempotency_key: IdempotencyKey,
+    ) -> Response:
+        session = _require_session(request)
+        fingerprint = _fingerprint(payload)
+        scope = f"tasks.comments.create:{project_id}:{task_id}"
+        replay = _idempotency_replay(session, scope, idempotency_key, fingerprint)
+        if replay is not None:
+            return _idempotent_result(replay)
+        task = _require_task(project_id, task_id)
+        _require_project_member(project_id, session)
+        now = _iso(_utcnow())
+        comment = {
+            "id": new_id(),
+            "enterprise_id": task["enterprise_id"],
+            "project_id": project_id,
+            "task_id": task_id,
+            "author_type": "user",
+            "author_id": session.user_id,
+            "body": payload.body,
+            "parent_id": payload.parent_id,
+            "created_at": now,
+            "updated_at": now,
+        }
+        mock_state.task_comments.append(comment)
+        body = copy.deepcopy(comment)
+        _remember_idempotency(session, scope, idempotency_key, fingerprint, 201, body)
+        return JSONResponse(status_code=201, content=body)
+
+    @app.post("/api/v1/projects/{project_id}/knowledge-mounts", status_code=201)
+    async def create_knowledge_mount(
+        project_id: str,
+        payload: KnowledgeMountCreate,
+        request: Request,
+        idempotency_key: IdempotencyKey,
+    ) -> Response:
+        session = _require_session(request)
+        fingerprint = _fingerprint(payload)
+        scope = f"knowledge.mounts.create:{project_id}"
+        replay = _idempotency_replay(session, scope, idempotency_key, fingerprint)
+        if replay is not None:
+            return _idempotent_result(replay)
+        _require_project(project_id)
+        _require_project_admin(project_id, session)
+        collection = next(
+            (
+                item
+                for item in mock_state.knowledge_collections
+                if item["id"] == payload.collection_id
+            ),
+            None,
+        )
+        if collection is None:
+            raise MockError(404, "not_found", "Knowledge collection not found")
+        if any(
+            mount["project_id"] == project_id
+            and mount["collection_id"] == payload.collection_id
+            and mount["status"] == "active"
+            for mount in mock_state.knowledge_mounts
+        ):
+            raise MockError(409, "conflict", "Collection is already mounted")
+        if payload.version_mode == "pinned" and not payload.snapshot_id:
+            raise MockError(400, "validation_failed", "Pinned mounts require a snapshot_id")
+        mount = {
+            "id": new_id(),
+            "enterprise_id": collection["enterprise_id"],
+            "project_id": project_id,
+            "collection_id": payload.collection_id,
+            "version_mode": payload.version_mode,
+            "snapshot_id": payload.snapshot_id,
+            "status": "active",
+            "created_by_user_id": session.user_id,
+            "created_at": _iso(_utcnow()),
+            "revoked_at": None,
+        }
+        mock_state.knowledge_mounts.append(mount)
+        body = copy.deepcopy(mount)
+        _remember_idempotency(session, scope, idempotency_key, fingerprint, 201, body)
+        return JSONResponse(status_code=201, content=body)
+
+    @app.patch("/api/v1/projects/{project_id}/knowledge-mounts/{mount_id}")
+    async def update_knowledge_mount(
+        project_id: str,
+        mount_id: str,
+        payload: KnowledgeMountUpdate,
+        request: Request,
+        idempotency_key: IdempotencyKey,
+    ) -> Response:
+        session = _require_session(request)
+        payload.require_change()
+        fingerprint = _fingerprint(payload)
+        scope = f"knowledge.mounts.update:{project_id}:{mount_id}"
+        replay = _idempotency_replay(session, scope, idempotency_key, fingerprint)
+        if replay is not None:
+            return _idempotent_result(replay)
+        _require_project(project_id)
+        _require_project_admin(project_id, session)
+        mount = next(
+            (
+                item
+                for item in mock_state.knowledge_mounts
+                if item["id"] == mount_id and item["project_id"] == project_id
+            ),
+            None,
+        )
+        if mount is None:
+            raise MockError(404, "not_found", "Knowledge mount not found")
+        if payload.version_mode is not None:
+            mount["version_mode"] = payload.version_mode
+        if payload.snapshot_id is not None:
+            mount["snapshot_id"] = payload.snapshot_id
+        if mount["version_mode"] == "pinned" and not mount["snapshot_id"]:
+            raise MockError(
+                400,
+                "validation_failed",
+                "Pinned mounts require a snapshot_id",
+            )
+        body = copy.deepcopy(mount)
+        _remember_idempotency(session, scope, idempotency_key, fingerprint, 200, body)
+        return JSONResponse(status_code=200, content=body)
+
+    @app.delete("/api/v1/projects/{project_id}/knowledge-mounts/{mount_id}", status_code=204)
+    async def revoke_knowledge_mount(
+        project_id: str,
+        mount_id: str,
+        request: Request,
+        idempotency_key: IdempotencyKey,
+    ) -> Response:
+        session = _require_session(request)
+        fingerprint = _fingerprint(None)
+        scope = f"knowledge.mounts.delete:{project_id}:{mount_id}"
+        replay = _idempotency_replay(session, scope, idempotency_key, fingerprint)
+        if replay is not None:
+            return _idempotent_result(replay)
+        _require_project(project_id)
+        _require_project_admin(project_id, session)
+        mount = next(
+            (
+                item
+                for item in mock_state.knowledge_mounts
+                if item["id"] == mount_id and item["project_id"] == project_id
+            ),
+            None,
+        )
+        if mount is None:
+            raise MockError(404, "not_found", "Knowledge mount not found")
+        mock_state.knowledge_mounts.remove(mount)
+        _remember_idempotency(session, scope, idempotency_key, fingerprint, 204, None)
+        return Response(status_code=204)
+
+    @app.get("/api/v1/knowledge/spaces")
+    async def list_knowledge_spaces(request: Request) -> dict:
+        _require_session(request)
+        items = copy.deepcopy(mock_state.knowledge_spaces)
+        return {"items": items, "next_cursor": None}
+
+    @app.post("/api/v1/knowledge/spaces/{space_id}/collections", status_code=201)
+    async def create_knowledge_collection(
+        space_id: str,
+        payload: KnowledgeCollectionCreate,
+        request: Request,
+        idempotency_key: IdempotencyKey,
+    ) -> Response:
+        session = _require_session(request)
+        fingerprint = _fingerprint(payload)
+        scope = f"knowledge.collections.create:{space_id}"
+        replay = _idempotency_replay(session, scope, idempotency_key, fingerprint)
+        if replay is not None:
+            return _idempotent_result(replay)
+        space = next((item for item in mock_state.knowledge_spaces if item["id"] == space_id), None)
+        if space is None:
+            raise MockError(404, "not_found", "Knowledge space not found")
+        now = _iso(_utcnow())
+        collection = {
+            "id": new_id(),
+            "enterprise_id": space["enterprise_id"],
+            "space_id": space_id,
+            "name": payload.name,
+            "description": payload.description,
+            "restricted": payload.restricted,
+            "created_at": now,
+            "updated_at": now,
+        }
+        mock_state.knowledge_collections.append(collection)
+        body = copy.deepcopy(collection)
+        _remember_idempotency(session, scope, idempotency_key, fingerprint, 201, body)
+        return JSONResponse(status_code=201, content=body)
+
+    @app.post("/api/v1/projects/{project_id}/knowledge/search")
+    async def search_project_knowledge(
+        project_id: str,
+        payload: KnowledgeSearchRequest,
+        request: Request,
+    ) -> dict:
+        session = _require_session(request)
+        _require_project_member(project_id, session)
+        mounted = {
+            mount["collection_id"]
+            for mount in mock_state.knowledge_mounts
+            if mount["project_id"] == project_id and mount["status"] == "active"
+        }
+        if payload.collection_ids is not None:
+            requested = set(payload.collection_ids)
+            if not requested <= mounted:
+                raise MockError(403, "forbidden", "Collection is not mounted on the project")
+        tokens = payload.query.lower().split()
+        matched = [
+            item
+            for item in mock_state.knowledge_search_results
+            if item["collection_id"] in mounted
+            and any(token in item["snippet"].lower() for token in tokens)
+        ]
+        total = len(matched)
+        items = copy.deepcopy(matched[: payload.top_k])
+        return {"items": items, "total": total}
 
     return app
 

@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/c/0.1.0-w2-draft/TaskReviewCommand.schema.json",
+  "title": "TaskReviewCommand",
+  "$defs": {
+    "TaskReviewCommand": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "expected_version",
+        "decision"
+      ],
+      "properties": {
+        "expected_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "decision": {
+          "$ref": "#/$defs/TaskReviewDecision"
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 500
+        }
+      }
+    },
+    "TaskReviewDecision": {
+      "type": "string",
+      "enum": [
+        "approve",
+        "return"
+      ]
+    }
+  },
+  "$ref": "#/$defs/TaskReviewCommand"
+}

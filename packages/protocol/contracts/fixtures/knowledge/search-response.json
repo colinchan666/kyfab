@@ -1,0 +1,14 @@
+{
+  "items": [
+    {
+      "document_id": "0193f60f-0600-7c00-8000-000000000001",
+      "revision_id": "0193f60f-0600-7d00-8000-000000000001",
+      "collection_id": "0193f60f-0600-7b00-8000-000000000001",
+      "document_name": "acme-payment-provider-contract.md",
+      "document_version": 1,
+      "score": 0.92,
+      "snippet": "The legacy facade retries idempotent charge calls three times with exponential backoff."
+    }
+  ],
+  "total": 1
+}

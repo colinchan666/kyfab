@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/c/0.1.0-w2-draft/KnowledgeSpace.schema.json",
+  "title": "KnowledgeSpace",
+  "$defs": {
+    "KnowledgeSpace": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "enterprise_id",
+        "owner_type",
+        "owner_id",
+        "name",
+        "created_at",
+        "updated_at"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "enterprise_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "owner_type": {
+          "$ref": "#/$defs/KnowledgeSpaceOwnerType"
+        },
+        "owner_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "KnowledgeSpaceOwnerType": {
+      "type": "string",
+      "enum": [
+        "enterprise",
+        "team",
+        "user"
+      ]
+    }
+  },
+  "$ref": "#/$defs/KnowledgeSpace"
+}

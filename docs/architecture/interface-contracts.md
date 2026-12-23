@@ -113,11 +113,11 @@
 |---|---|---|---|
 | `POST` | `/teams/{team_id}/projects` | 创建项目并绑定 manager Agent | 团队内允许创建项目的用户；成为项目 owner/admin |
 | `GET` | `/projects/{project_id}` | 项目详情与设置 | 项目成员 |
-| `PATCH` | `/projects/{project_id}` | 项目名称/设置 | 项目管理员 |
+| `PATCH` | `/projects/{project_id}` | 项目名称/描述/设置；归档置 `archived` | 项目管理员 |
 | `GET` | `/projects/{project_id}/members` | 项目成员 | 项目成员 |
 | `POST` | `/projects/{project_id}/members` | 添加项目成员 | 项目管理员；跨团队成员需显式添加 |
-| `PATCH` | `/projects/{project_id}/members/{user_id}` | 修改项目角色 | 项目管理员 |
-| `DELETE` | `/projects/{project_id}/members/{user_id}` | 移除项目成员 | 项目管理员 |
+| `PATCH` | `/projects/{project_id}/members/{user_id}` | 修改项目角色；须保留至少一名 active owner/admin，manager Agent 所有者在其绑定存续期间必须保持管理员 | 项目管理员 |
+| `DELETE` | `/projects/{project_id}/members/{user_id}` | 移除项目成员；失效其 worker Agent 绑定并按状态机转移/释放其任务责任，不能移除最后一个 owner/admin | 项目管理员 |
 | `GET` | `/projects/{project_id}/audit-events` | 项目动作审计 | 项目管理员 |
 | `POST` | `/projects/{project_id}/knowledge-mounts` | 挂载企业/团队知识集合 | 项目管理员或知识管理员（按目标权限） |
 | `PATCH` | `/projects/{project_id}/knowledge-mounts/{mount_id}` | 切换 latest/pinned 或快照 | 项目管理员/知识管理员 |
@@ -139,18 +139,18 @@
 | `GET` | `/projects/{project_id}/tasks/{task_id}` | 任务详情、当前 acceptance/auth/run 摘要 | 项目成员 |
 | `POST` | `/projects/{project_id}/tasks/{task_id}/offers` | 向 worker Agent 或人工成员发 offer | 项目管理员、任务人工责任人、manager Agent |
 | `POST` | `/projects/{project_id}/tasks/{task_id}/accept` | 受理人工 offer，或 Agent owner 代自己的 Agent 手动受理 | 当前人工 assignee / Agent owner |
-| `POST` | `/projects/{project_id}/tasks/{task_id}/decline` | 拒绝 offer | 当前 assignee 或其所有者 |
+| `POST` | `/projects/{project_id}/tasks/{task_id}/decline` | 拒绝 offer，任务回 open | 当前 assignee 或其所有者 |
 | `POST` | `/projects/{project_id}/tasks/{task_id}/start` | 人工 assignee 开始处理 | 当前人工 assignee |
 | `POST` | `/projects/{project_id}/tasks/{task_id}/submit` | 人工 assignee 提交成果 | 当前人工 assignee |
 | `POST` | `/projects/{project_id}/tasks/{task_id}/review` | 人工验收（approve/return） | 任务人工责任人、项目管理员 |
-| `POST` | `/projects/{project_id}/tasks/{task_id}/cancel` | 取消任务 | 任务人工责任人、项目管理员 |
+| `POST` | `/projects/{project_id}/tasks/{task_id}/cancel` | 取消任务；同时取消当前 offer/受理及待定或已批准的授权，活动 worker Run 走 Run 契约取消 | 任务人工责任人、项目管理员；worker Agent 只能请求取消 |
 | `GET` | `/projects/{project_id}/tasks/{task_id}/acceptances` | 受理历史 | 项目成员 |
 | `GET` | `/projects/{project_id}/tasks/{task_id}/execution-authorizations` | 执行授权历史 | 项目成员 |
 | `POST` | `/projects/{project_id}/execution-authorizations/{authorization_id}/decision` | 人工批准/拒绝工作 Agent 执行 | 任务人工责任人、项目管理员 |
 | `POST` | `/projects/{project_id}/tasks/{task_id}/comments` | 发表评论/人工意见 | 项目成员；Agent 走消息/工具，不冒充用户评论 |
 | `GET` | `/projects/{project_id}/tasks/{task_id}/comments` | 评论列表 | 项目成员 |
 
-所有命令都带 `expected_version`；状态迁移成功后返回最新 Task。仅人工用户能调用审批/验收/取消命令；Agent 通过 A2A 消息表达受理、拒绝或进度，不能调用这些人类命令。
+所有命令都带 `expected_version`；状态迁移成功后返回最新 Task。仅人工用户能调用审批/验收/取消命令；Agent 通过 A2A 消息表达受理、拒绝或进度，不能调用这些人类命令。人工 `submit` 与 worker Run 完成驱动同一服务端状态迁移。Run 与工具审批接口归 B 切片（B-19），C 域只在 Task 状态上记录 Run 引用。
 
 ### 3.5 Run、工具审批和收件箱
 

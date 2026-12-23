@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/c/0.1.0-w2-draft/TaskAcceptanceStatus.schema.json",
+  "title": "TaskAcceptanceStatus",
+  "$defs": {
+    "TaskAcceptanceStatus": {
+      "type": "string",
+      "description": "One offer/acceptance attempt; a task keeps at most one offered/accepted record.",
+      "enum": [
+        "offered",
+        "accepted",
+        "declined",
+        "expired",
+        "superseded"
+      ]
+    }
+  },
+  "$ref": "#/$defs/TaskAcceptanceStatus"
+}

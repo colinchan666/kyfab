@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/c/0.1.0-w2-draft/DocumentPromote.schema.json",
+  "title": "DocumentPromote",
+  "$defs": {
+    "DocumentPromote": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "target_collection_id",
+        "confirm"
+      ],
+      "properties": {
+        "target_collection_id": {
+          "type": "string",
+          "format": "uuid",
+          "description": "Team/enterprise collection; personal collections are not valid targets."
+        },
+        "confirm": {
+          "type": "boolean",
+          "enum": [
+            true
+          ],
+          "description": "Explicit human confirmation is mandatory."
+        }
+      }
+    }
+  },
+  "$ref": "#/$defs/DocumentPromote"
+}

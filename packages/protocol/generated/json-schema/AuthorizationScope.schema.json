@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/c/0.1.0-w2-draft/AuthorizationScope.schema.json",
+  "title": "AuthorizationScope",
+  "$defs": {
+    "AuthorizationScope": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The execution scope snapshot copied to the authorization on\napproval. Run Tokens never carry a permission absent here.\n",
+      "properties": {
+        "repositories": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Allowed repository refs, for example org/repo:branch."
+        },
+        "knowledge_collection_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "allowed_tool_categories": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "max_wall_time_seconds": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    }
+  },
+  "$ref": "#/$defs/AuthorizationScope"
+}

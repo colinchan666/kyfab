@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/c/0.1.0-w2-draft/KnowledgeMountCreate.schema.json",
+  "title": "KnowledgeMountCreate",
+  "$defs": {
+    "KnowledgeMountCreate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "collection_id",
+        "version_mode"
+      ],
+      "properties": {
+        "collection_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "version_mode": {
+          "$ref": "#/$defs/KnowledgeMountVersionMode"
+        },
+        "snapshot_id": {
+          "type": "string",
+          "format": "uuid"
+        }
+      }
+    },
+    "KnowledgeMountVersionMode": {
+      "type": "string",
+      "enum": [
+        "latest",
+        "pinned"
+      ]
+    }
+  },
+  "$ref": "#/$defs/KnowledgeMountCreate"
+}
