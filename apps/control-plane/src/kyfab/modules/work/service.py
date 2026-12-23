@@ -288,6 +288,7 @@ class TaskStateMachineService:
 
         task = await self._require_task(task_id)
         assert_expected_version(task, expected_version)
+        self._require_human(actor, "start")
         if task.assignee_type != "user":
             raise DomainError(
                 "forbidden",
@@ -312,6 +313,7 @@ class TaskStateMachineService:
 
         task = await self._require_task(task_id)
         assert_expected_version(task, expected_version)
+        self._require_human(actor, "submit")
         if not await self._guard.may_submit(task=task, actor=actor):
             raise DomainError("forbidden", "Only the current assignee may submit")
         assert_command_allowed(task, "submit")
@@ -396,8 +398,12 @@ class TaskStateMachineService:
     ) -> Task:
         """Human decision on a pending worker execution authorization."""
 
+        # Lock order is always task row first, then the authorization row:
+        # concurrent commands (cancel, run_started, fail_execution) lock the
+        # task first and only then touch authorizations.
+        task_id = await self._peek_authorization_task_id(authorization_id)
+        task = await self._require_task(task_id)
         authorization = await self._load_authorization(authorization_id)
-        task = await self._require_task(authorization.task_id)
         assert_expected_version(task, expected_version)
         self._require_human(actor, "decide")
         if not await self._guard.may_decide(task=task, actor=actor):
@@ -440,6 +446,9 @@ class TaskStateMachineService:
     async def expire_authorization(self, *, authorization_id: str) -> Task:
         """System transition: a pending authorization passed its TTL."""
 
+        # Same task-first lock order as decide_authorization (see above).
+        task_id = await self._peek_authorization_task_id(authorization_id)
+        task = await self._require_task(task_id)
         authorization = await self._load_authorization(authorization_id)
         if authorization.status != AUTHORIZATION_PENDING:
             raise DomainError(
@@ -448,7 +457,6 @@ class TaskStateMachineService:
             )
         if authorization.expires_at is None or authorization.expires_at > _utcnow():
             raise DomainError("state_conflict", "The authorization has not expired yet")
-        task = await self._require_task(authorization.task_id)
         authorization.status = AUTHORIZATION_EXPIRED
         authorization.state_version += 1
         acceptance = await self._load_current_acceptance(task)
@@ -520,15 +528,24 @@ class TaskStateMachineService:
         """System transition: the worker Run failed or was lost."""
 
         task = await self._require_task(task_id)
-        authorization = await self._load_authorization_for_task(task)
+        # The failure belongs to the current execution cycle: pick the
+        # authorization tied to the current acceptance, never a consumed
+        # one left over from an earlier cycle.
+        acceptance = await self._load_current_acceptance(task)
+        authorization = (
+            await self._load_authorization_for_acceptance(acceptance)
+            if acceptance is not None
+            else None
+        )
         data: dict[str, Any] = {}
         if authorization is not None:
             if authorization.status == AUTHORIZATION_APPROVED:
+                # state_version only bumps on a real status transition; a
+                # consumed authorization is unchanged by this failure.
                 authorization.status = AUTHORIZATION_REVOKED
                 authorization.revoked_at = _utcnow()
-            authorization.state_version += 1
+                authorization.state_version += 1
             data["authorization_id"] = authorization.id
-        acceptance = await self._load_current_acceptance(task)
         if acceptance is not None and supersede_acceptance(acceptance):
             data["acceptance_id"] = acceptance.id
         self._clear_assignee(task)
@@ -563,10 +580,13 @@ class TaskStateMachineService:
             )
         )
 
-    async def _load_authorization_for_task(self, task: Task) -> TaskExecutionAuthorization | None:
+    async def _load_authorization_for_acceptance(
+        self, acceptance: TaskAcceptance
+    ) -> TaskExecutionAuthorization | None:
         return await self._session.scalar(
             select(TaskExecutionAuthorization).where(
-                TaskExecutionAuthorization.task_id == task.id,
+                TaskExecutionAuthorization.task_id == acceptance.task_id,
+                TaskExecutionAuthorization.acceptance_id == acceptance.id,
                 TaskExecutionAuthorization.status.in_(
                     (AUTHORIZATION_PENDING, AUTHORIZATION_APPROVED, AUTHORIZATION_CONSUMED)
                 ),
@@ -582,6 +602,18 @@ class TaskStateMachineService:
         if authorization is None:
             raise DomainError("not_found", "Authorization not found")
         return authorization
+
+    async def _peek_authorization_task_id(self, authorization_id: str) -> str:
+        """Lock-free read used to establish the task-first lock order."""
+
+        task_id = await self._session.scalar(
+            select(TaskExecutionAuthorization.task_id).where(
+                TaskExecutionAuthorization.id == authorization_id
+            )
+        )
+        if task_id is None:
+            raise DomainError("not_found", "Authorization not found")
+        return task_id
 
     @staticmethod
     def _require_human(actor: TaskActor, command: str) -> None:

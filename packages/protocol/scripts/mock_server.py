@@ -15,7 +15,7 @@ acceptance, human execution authorization, review, cancel), acceptance and
 authorization history, comments, knowledge mounts, spaces, collections, and
 project-scoped knowledge search.
 
-The task transitions use the same policy table as the C-01 control-plane
+The task transitions import the same policy table as the C-01 control-plane
 implementation. The mock stops the Agent path at authorized: starting and
 finishing worker Runs is owned by the B slice and enters through X-02.
 Domain events emitted by task transitions are recorded in memory only.
@@ -46,6 +46,10 @@ from kyfab.modules.iam.authorization import (
     enterprise_manager_allows_team_action,
     enterprise_role_allows,
     team_role_allows,
+)
+from kyfab.modules.work.state_machine import (
+    EVENT_TARGET_STATE,
+    TASK_COMMAND_POLICIES,
 )
 
 PROTOCOL_ROOT = Path(__file__).resolve().parents[1]
@@ -332,57 +336,15 @@ class KnowledgeSearchRequest(BaseModel):
     collection_ids: list[str] | None = None
 
 
-# Task transition policy. Mirrors the C-01 policy table so the mock and the
-# control-plane implementation agree by construction; see
-# docs/architecture/state-machines.md section 1.
-TASK_FINAL_STATES = frozenset({"done", "cancelled"})
-
-
-@dataclass(frozen=True)
-class TaskCommandPolicy:
-    allowed_from: tuple[str, ...]
-    events: tuple[str, ...]
-    guard: str | None = None
-
-
-TASK_COMMAND_POLICIES: dict[str, TaskCommandPolicy] = {
-    "offer": TaskCommandPolicy(("open",), ("task.offered",)),
-    "accept_agent": TaskCommandPolicy(
-        ("offered",),
-        ("task.accepted", "task.authorization_requested"),
-    ),
-    "accept_user": TaskCommandPolicy(("offered",), ("task.accepted",)),
-    "decline": TaskCommandPolicy(("offered",), ("task.acceptance_declined",)),
-    "start": TaskCommandPolicy(("accepted",), ("task.started",), guard="human_assignee"),
-    "submit": TaskCommandPolicy(("in_progress",), ("task.submitted",)),
-    "review_approve": TaskCommandPolicy(("in_review",), ("task.review_approved",)),
-    "review_return": TaskCommandPolicy(("in_review",), ("task.review_returned",)),
-    "authorization_approve": TaskCommandPolicy(
-        ("pending_authorization",), ("task.execution_authorized",)
-    ),
-    "authorization_reject": TaskCommandPolicy(
-        ("pending_authorization",), ("task.execution_rejected",)
-    ),
-}
-
-
-# Target state of each task.* event, per docs/architecture/state-machines.md 1.2.
-EVENT_TARGET_STATE: dict[str, str] = {
-    "task.offered": "offered",
-    "task.accepted": "accepted",
-    "task.authorization_requested": "pending_authorization",
-    "task.acceptance_declined": "open",
-    "task.offer_expired": "open",
-    "task.cancelled": "cancelled",
-    "task.started": "in_progress",
-    "task.submitted": "in_review",
-    "task.review_approved": "done",
-    "task.review_returned": "open",
-    "task.execution_authorized": "authorized",
-    "task.execution_rejected": "open",
-    "task.execution_authorization_expired": "open",
-    "task.execution_revoked": "open",
-    "task.execution_failed": "open",
+# Task transitions reuse the C-01 policy tables (TASK_COMMAND_POLICIES,
+# EVENT_TARGET_STATE imported above from kyfab.modules.work.state_machine)
+# so the mock and the control-plane implementation agree by construction;
+# see docs/architecture/state-machines.md section 1.
+#
+# The shared table stays pure; mock-only guard flags layer on top of it
+# here instead of being copied into the table.
+MOCK_COMMAND_GUARDS: dict[str, str | None] = {
+    "start": "human_assignee",
 }
 
 
@@ -1464,7 +1426,10 @@ def create_mock_app() -> FastAPI:
                 "state_conflict",
                 f"Command is not allowed from status {task['status']}",
             )
-        if policy.guard == "human_assignee" and task["assignee_type"] != "user":
+        if (
+            MOCK_COMMAND_GUARDS.get(policy_key) == "human_assignee"
+            and task["assignee_type"] != "user"
+        ):
             raise MockError(
                 403,
                 "forbidden",
@@ -2045,8 +2010,6 @@ def create_mock_app() -> FastAPI:
             return _idempotent_result(replay)
         if task["human_owner_id"] != session.user_id:
             _require_project_admin(project_id, session)
-        if task["status"] in TASK_FINAL_STATES:
-            raise MockError(409, "state_conflict", "Terminal tasks cannot be cancelled")
         data: dict = {"reason": payload.reason}
         acceptance = _current_acceptance(task_id)
         if acceptance is not None:
@@ -2061,13 +2024,7 @@ def create_mock_app() -> FastAPI:
         task["assignee_type"] = None
         task["assignee_id"] = None
         task["offer_expires_at"] = None
-        _transition_task(
-            task,
-            ("task.cancelled",),
-            actor_id=session.user_id,
-            data=data,
-        )
-        body = copy.deepcopy(task)
+        body = _apply_task_policy("cancel", task, session, data=data)
         return _task_command_response(session, scope, idempotency_key, fingerprint, body)
 
     @app.get("/api/v1/projects/{project_id}/tasks/{task_id}/acceptances")

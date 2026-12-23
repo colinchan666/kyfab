@@ -2,8 +2,8 @@
 
 The transition tables mirror docs/architecture/state-machines.md section 1
 and are the single source of truth for task transitions in the control
-plane. The X-01 mock server will import this module once the C-16 slice
-lands on main so mock and implementation agree by construction.
+plane. The X-01 mock server imports this module so mock and implementation
+agree by construction.
 
 This module is pure: it mutates task/acceptance/authorization ORM objects
 and returns the applied transitions; persistence, guards, and events are
