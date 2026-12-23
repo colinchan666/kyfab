@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/c/0.1.0-w2-draft/TaskCommentCreate.schema.json",
+  "title": "TaskCommentCreate",
+  "$defs": {
+    "TaskCommentCreate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "body"
+      ],
+      "properties": {
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 5000
+        },
+        "parent_id": {
+          "type": "string",
+          "format": "uuid"
+        }
+      }
+    }
+  },
+  "$ref": "#/$defs/TaskCommentCreate"
+}

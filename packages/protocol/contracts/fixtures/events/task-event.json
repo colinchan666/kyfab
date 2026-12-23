@@ -1,0 +1,31 @@
+{
+  "event_id": "0193f60f-0600-7f20-8000-000000000001",
+  "type": "task.execution_authorized",
+  "version": 1,
+  "occurred_at": "2026-12-18T08:22:30Z",
+  "enterprise_id": "0193f60f-0600-73ba-8dba-25e5d557e71d",
+  "project_id": "0193f60f-0600-7100-8000-000000000001",
+  "actor": {
+    "type": "user",
+    "id": "0193f60f-0600-782e-a20d-ac88d8caede3"
+  },
+  "subject": {
+    "type": "task",
+    "id": "0193f60f-0600-7400-8000-000000000001"
+  },
+  "correlation_id": "0193f60f-0600-7f20-8000-000000000002",
+  "causation_id": "0193f60f-0600-7f20-8000-000000000003",
+  "data": {
+    "task_id": "0193f60f-0600-7400-8000-000000000001",
+    "project_id": "0193f60f-0600-7100-8000-000000000001",
+    "from_state": "pending_authorization",
+    "to_state": "authorized",
+    "state_version": 4,
+    "acceptance_id": "0193f60f-0600-7500-8000-000000000001",
+    "authorization_id": "0193f60f-0600-7600-8000-000000000002",
+    "assignee_type": "agent",
+    "assignee_id": "0193f60f-0600-7200-8000-000000000003",
+    "decision": "approve",
+    "reason": null
+  }
+}

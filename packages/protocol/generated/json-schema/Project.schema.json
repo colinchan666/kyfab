@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/c/0.1.0-w2-draft/Project.schema.json",
+  "title": "Project",
+  "$defs": {
+    "Project": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "enterprise_id",
+        "team_id",
+        "name",
+        "status",
+        "settings",
+        "created_by_user_id",
+        "created_at",
+        "updated_at"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "enterprise_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "team_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 2000
+        },
+        "status": {
+          "$ref": "#/$defs/ProjectStatus"
+        },
+        "settings": {
+          "$ref": "#/$defs/ProjectSettings"
+        },
+        "created_by_user_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "ProjectSettings": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "offer_ttl_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Offer expiry for newly created offers."
+        },
+        "execution_authorization_ttl_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Decision window for pending execution authorizations."
+        },
+        "max_active_worker_runs": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Active worker Run cap; the product rule is 1 per task."
+        },
+        "auto_accept_allowed": {
+          "type": "boolean",
+          "description": "Whether worker Agent bindings may auto-accept offers."
+        },
+        "tool_approval_ttl_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Decision window for high-risk tool approvals."
+        }
+      }
+    },
+    "ProjectStatus": {
+      "type": "string",
+      "enum": [
+        "active",
+        "archived"
+      ]
+    }
+  },
+  "$ref": "#/$defs/Project"
+}

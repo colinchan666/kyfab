@@ -49,3 +49,34 @@ export interface OutboxEvent {
   attempts?: number;
   last_error?: string | null;
 }
+
+/**
+ * Task lifecycle state per docs/architecture/state-machines.md.
+ */
+export type TaskStatus =
+  | "open"
+  | "offered"
+  | "accepted"
+  | "pending_authorization"
+  | "authorized"
+  | "in_progress"
+  | "in_review"
+  | "done"
+  | "cancelled";
+
+/**
+ * Event-specific data for task.* events on the shared domain-event stream.
+ */
+export interface TaskEventData {
+  task_id: string;
+  project_id: string;
+  from_state: TaskStatus;
+  to_state: TaskStatus;
+  state_version: number;
+  acceptance_id?: string | null;
+  authorization_id?: string | null;
+  assignee_type?: "user" | "agent" | null;
+  assignee_id?: string | null;
+  decision?: "approve" | "reject" | "return" | null;
+  reason?: string | null;
+}

@@ -488,3 +488,441 @@ def test_mock_credentials_quota_policies_and_inbox() -> None:
             headers={**auth, "Idempotency-Key": "mock-read-missing-notification"},
         )
         assert missing.status_code == 404
+
+
+# --- C-16 work and knowledge slice -------------------------------------------
+
+TEAM_ID = "0193f60f-0600-7a57-a6d6-b93353d0694c"
+PROJECT_ID = "0193f60f-0600-7100-8000-000000000001"
+SEEDED_TASK_ID = "0193f60f-0600-7400-8000-000000000001"
+OPEN_TASK_ID = "0193f60f-0600-7400-8000-000000000002"
+WORKER_AGENT_ID = "0193f60f-0600-7200-8000-000000000003"
+USER_ID = "0193f60f-0600-782e-a20d-ac88d8caede3"
+GRACE_ID = "4de1a874-d23b-4a7a-af04-2d5154fe7a52"
+TEAM_SPACE_ID = "0193f60f-0600-7a00-8000-000000000001"
+
+
+def _auth(tokens: dict[str, Any], key: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {tokens['access_token']}", "Idempotency-Key": key}
+
+
+def _create_task(client: TestClient, headers: dict[str, str], title: str) -> str:
+    created = client.post(
+        f"/api/v1/projects/{PROJECT_ID}/tasks",
+        headers=headers,
+        json={"title": title},
+    )
+    assert created.status_code == 201, created.text
+    return created.json()["id"]
+
+
+def test_mock_c_project_and_membership_are_stateful() -> None:
+    with TestClient(create_mock_app()) as client:
+        tokens = _login(client)
+        headers = _auth(tokens, "c-project-1")
+
+        project = client.get(f"/api/v1/projects/{PROJECT_ID}", headers=headers)
+        assert project.status_code == 200, project.text
+        _assert_matches("Project", project.json())
+        assert project.json()["name"] == "Payment Platform"
+
+        created = client.post(
+            f"/api/v1/teams/{TEAM_ID}/projects",
+            headers=headers,
+            json={
+                "name": "Billing Rewrite",
+                "manager_agent_id": "0193f60f-0600-7200-8000-000000000001",
+                "manager_agent_version_id": "0193f60f-0600-7200-8000-000000000002",
+            },
+        )
+        assert created.status_code == 201, created.text
+        _assert_matches("ProjectCreateResponse", created.json())
+        assert created.json()["membership"]["role"] == "owner"
+        new_project_id = created.json()["project"]["id"]
+
+        members = client.get(f"/api/v1/projects/{PROJECT_ID}/members", headers=headers)
+        assert members.status_code == 200
+        _assert_matches("ProjectMemberListResponse", members.json())
+        roles = {item["user_id"]: item["role"] for item in members.json()["items"]}
+        assert roles == {USER_ID: "owner", GRACE_ID: "member"}
+
+        # Last owner/admin protection.
+        demote = client.patch(
+            f"/api/v1/projects/{PROJECT_ID}/members/{USER_ID}",
+            headers=_auth(tokens, "c-project-2"),
+            json={"role": "member"},
+        )
+        assert demote.status_code == 409
+        assert demote.json()["error"]["code"] == "state_conflict"
+
+        removed = client.delete(
+            f"/api/v1/projects/{PROJECT_ID}/members/{GRACE_ID}",
+            headers=_auth(tokens, "c-project-3"),
+        )
+        assert removed.status_code == 204
+        readded = client.post(
+            f"/api/v1/projects/{PROJECT_ID}/members",
+            headers=_auth(tokens, "c-project-4"),
+            json={"user_id": GRACE_ID, "role": "member"},
+        )
+        assert readded.status_code == 201, readded.text
+        _assert_matches("ProjectMember", readded.json())
+
+        audit = client.get(f"/api/v1/projects/{PROJECT_ID}/audit-events", headers=headers)
+        assert audit.status_code == 200
+        assert audit.json()["items"] == []
+
+        missing = client.get(
+            "/api/v1/projects/00000000-0000-4000-8000-000000000000", headers=headers
+        )
+        assert missing.status_code == 404
+
+        new_project = client.get(f"/api/v1/projects/{new_project_id}", headers=headers)
+        assert new_project.status_code == 200
+        assert new_project.json()["name"] == "Billing Rewrite"
+
+
+def test_mock_c_task_human_lifecycle_reaches_done() -> None:
+    with TestClient(create_mock_app()) as client:
+        tokens = _login(client)
+        task_id = _create_task(client, _auth(tokens, "c-task-1"), "Write migration guide")
+
+        offered = client.post(
+            f"/api/v1/projects/{PROJECT_ID}/tasks/{task_id}/offers",
+            headers=_auth(tokens, "c-task-2"),
+            json={"expected_version": 1, "assignee_type": "user", "assignee_id": USER_ID},
+        )
+        assert offered.status_code == 200, offered.text
+        _assert_matches("Task", offered.json())
+        assert offered.json()["status"] == "offered"
+
+        accepted = client.post(
+            f"/api/v1/projects/{PROJECT_ID}/tasks/{task_id}/accept",
+            headers=_auth(tokens, "c-task-3"),
+            json={"expected_version": 2},
+        )
+        assert accepted.status_code == 200, accepted.text
+        assert accepted.json()["status"] == "accepted"
+
+        started = client.post(
+            f"/api/v1/projects/{PROJECT_ID}/tasks/{task_id}/start",
+            headers=_auth(tokens, "c-task-4"),
+            json={"expected_version": 3},
+        )
+        assert started.status_code == 200, started.text
+        assert started.json()["status"] == "in_progress"
+
+        submitted = client.post(
+            f"/api/v1/projects/{PROJECT_ID}/tasks/{task_id}/submit",
+            headers=_auth(tokens, "c-task-5"),
+            json={"expected_version": 4, "summary": "Guide drafted"},
+        )
+        assert submitted.status_code == 200, submitted.text
+        assert submitted.json()["status"] == "in_review"
+
+        reviewed = client.post(
+            f"/api/v1/projects/{PROJECT_ID}/tasks/{task_id}/review",
+            headers=_auth(tokens, "c-task-6"),
+            json={"expected_version": 5, "decision": "approve"},
+        )
+        assert reviewed.status_code == 200, reviewed.text
+        assert reviewed.json()["status"] == "done"
+        assert reviewed.json()["state_version"] == 6
+
+        events = client.app.state.mock_state.domain_events
+        task_events = [event for event in events if event["subject"]["id"] == task_id]
+        assert [event["type"] for event in task_events] == [
+            "task.offered",
+            "task.accepted",
+            "task.started",
+            "task.submitted",
+            "task.review_approved",
+        ]
+        for event in task_events:
+            _assert_matches("DomainEventEnvelope", event)
+            _assert_matches("TaskEventData", event["data"])
+
+
+def test_mock_c_task_agent_authorization_lifecycle() -> None:
+    with TestClient(create_mock_app()) as client:
+        tokens = _login(client)
+        read_headers = {"Authorization": f"Bearer {tokens['access_token']}"}
+
+        offered = client.post(
+            f"/api/v1/projects/{PROJECT_ID}/tasks/{OPEN_TASK_ID}/offers",
+            headers=_auth(tokens, "c-authz-1"),
+            json={
+                "expected_version": 1,
+                "assignee_type": "agent",
+                "assignee_id": WORKER_AGENT_ID,
+            },
+        )
+        assert offered.status_code == 200, offered.text
+        assert offered.json()["status"] == "offered"
+
+        accepted = client.post(
+            f"/api/v1/projects/{PROJECT_ID}/tasks/{OPEN_TASK_ID}/accept",
+            headers=_auth(tokens, "c-authz-2"),
+            json={"expected_version": 2},
+        )
+        assert accepted.status_code == 200, accepted.text
+        assert accepted.json()["status"] == "pending_authorization"
+
+        authorizations = client.get(
+            f"/api/v1/projects/{PROJECT_ID}/tasks/{OPEN_TASK_ID}/execution-authorizations",
+            headers=read_headers,
+        )
+        assert authorizations.status_code == 200
+        _assert_matches("TaskExecutionAuthorizationListResponse", authorizations.json())
+        pending = authorizations.json()["items"][-1]
+        assert pending["status"] == "pending"
+        assert pending["worker_agent_id"] == WORKER_AGENT_ID
+
+        approved = client.post(
+            f"/api/v1/projects/{PROJECT_ID}/execution-authorizations/{pending['id']}/decision",
+            headers=_auth(tokens, "c-authz-3"),
+            json={
+                "expected_version": 4,
+                "decision": "approve",
+                "scope": {"repositories": ["acme/payment-facade"]},
+                "budget": {"max_cost_units": 300},
+            },
+        )
+        assert approved.status_code == 200, approved.text
+        assert approved.json()["status"] == "authorized"
+
+        detail = client.get(
+            f"/api/v1/projects/{PROJECT_ID}/tasks/{OPEN_TASK_ID}",
+            headers=read_headers,
+        )
+        _assert_matches("TaskDetail", detail.json())
+        assert detail.json()["current_authorization"]["status"] == "approved"
+        assert detail.json()["current_authorization"]["scope"] == {
+            "repositories": ["acme/payment-facade"]
+        }
+
+        # The mock stops the Agent path at authorized; Run start is B-owned
+        # and the human start command is not applicable from authorized.
+        started = client.post(
+            f"/api/v1/projects/{PROJECT_ID}/tasks/{OPEN_TASK_ID}/start",
+            headers=_auth(tokens, "c-authz-4"),
+            json={"expected_version": 5},
+        )
+        assert started.status_code == 409
+        assert started.json()["error"]["code"] == "state_conflict"
+
+
+def test_mock_c_task_authorization_rejection_returns_to_open() -> None:
+    with TestClient(create_mock_app()) as client:
+        tokens = _login(client)
+        read_headers = {"Authorization": f"Bearer {tokens['access_token']}"}
+
+        client.post(
+            f"/api/v1/projects/{PROJECT_ID}/tasks/{OPEN_TASK_ID}/offers",
+            headers=_auth(tokens, "c-rej-1"),
+            json={
+                "expected_version": 1,
+                "assignee_type": "agent",
+                "assignee_id": WORKER_AGENT_ID,
+            },
+        )
+        client.post(
+            f"/api/v1/projects/{PROJECT_ID}/tasks/{OPEN_TASK_ID}/accept",
+            headers=_auth(tokens, "c-rej-2"),
+            json={"expected_version": 2},
+        )
+        authorizations = client.get(
+            f"/api/v1/projects/{PROJECT_ID}/tasks/{OPEN_TASK_ID}/execution-authorizations",
+            headers=read_headers,
+        )
+        pending = authorizations.json()["items"][-1]
+
+        rejected = client.post(
+            f"/api/v1/projects/{PROJECT_ID}/execution-authorizations/{pending['id']}/decision",
+            headers=_auth(tokens, "c-rej-3"),
+            json={"expected_version": 4, "decision": "reject"},
+        )
+        assert rejected.status_code == 200, rejected.text
+        assert rejected.json()["status"] == "open"
+        assert rejected.json()["assignee_id"] is None
+
+        acceptances = client.get(
+            f"/api/v1/projects/{PROJECT_ID}/tasks/{OPEN_TASK_ID}/acceptances",
+            headers=read_headers,
+        )
+        _assert_matches("TaskAcceptanceListResponse", acceptances.json())
+        statuses = [item["status"] for item in acceptances.json()["items"]]
+        assert "superseded" in statuses
+
+
+def test_mock_c_task_cancel_revokes_pending_authorization() -> None:
+    with TestClient(create_mock_app()) as client:
+        tokens = _login(client)
+        read_headers = {"Authorization": f"Bearer {tokens['access_token']}"}
+
+        client.post(
+            f"/api/v1/projects/{PROJECT_ID}/tasks/{OPEN_TASK_ID}/offers",
+            headers=_auth(tokens, "c-cancel-1"),
+            json={
+                "expected_version": 1,
+                "assignee_type": "agent",
+                "assignee_id": WORKER_AGENT_ID,
+            },
+        )
+        client.post(
+            f"/api/v1/projects/{PROJECT_ID}/tasks/{OPEN_TASK_ID}/accept",
+            headers=_auth(tokens, "c-cancel-2"),
+            json={"expected_version": 2},
+        )
+        authorizations = client.get(
+            f"/api/v1/projects/{PROJECT_ID}/tasks/{OPEN_TASK_ID}/execution-authorizations",
+            headers=read_headers,
+        )
+        pending = authorizations.json()["items"][-1]
+
+        cancelled = client.post(
+            f"/api/v1/projects/{PROJECT_ID}/tasks/{OPEN_TASK_ID}/cancel",
+            headers=_auth(tokens, "c-cancel-3"),
+            json={"expected_version": 4, "reason": "Superseded by human work"},
+        )
+        assert cancelled.status_code == 200, cancelled.text
+        assert cancelled.json()["status"] == "cancelled"
+
+        revoked = next(
+            item
+            for item in client.app.state.mock_state.task_authorizations
+            if item["id"] == pending["id"]
+        )
+        assert revoked["status"] == "revoked"
+
+
+def test_mock_c_task_commands_reject_version_and_state_conflicts() -> None:
+    with TestClient(create_mock_app()) as client:
+        tokens = _login(client)
+        read_headers = {"Authorization": f"Bearer {tokens['access_token']}"}
+
+        stale = client.post(
+            f"/api/v1/projects/{PROJECT_ID}/tasks/{OPEN_TASK_ID}/offers",
+            headers=_auth(tokens, "c-conflict-1"),
+            json={
+                "expected_version": 99,
+                "assignee_type": "user",
+                "assignee_id": USER_ID,
+            },
+        )
+        assert stale.status_code == 409
+        assert stale.json()["error"]["code"] == "state_conflict"
+
+        # The seeded task is in_progress: accepting without an offer conflicts.
+        conflict = client.post(
+            f"/api/v1/projects/{PROJECT_ID}/tasks/{SEEDED_TASK_ID}/accept",
+            headers=_auth(tokens, "c-conflict-2"),
+            json={"expected_version": 4},
+        )
+        assert conflict.status_code == 409
+        assert conflict.json()["error"]["code"] == "state_conflict"
+
+        detail = client.get(
+            f"/api/v1/projects/{PROJECT_ID}/tasks/{SEEDED_TASK_ID}",
+            headers=read_headers,
+        )
+        assert detail.status_code == 200
+        _assert_matches("TaskDetail", detail.json())
+        assert detail.json()["status"] == "in_progress"
+        assert detail.json()["current_acceptance"]["status"] == "accepted"
+
+        missing = client.get(
+            f"/api/v1/projects/{PROJECT_ID}/tasks/00000000-0000-4000-8000-000000000000",
+            headers=read_headers,
+        )
+        assert missing.status_code == 404
+
+
+def test_mock_c_task_comments() -> None:
+    with TestClient(create_mock_app()) as client:
+        tokens = _login(client)
+        read_headers = {"Authorization": f"Bearer {tokens['access_token']}"}
+
+        created = client.post(
+            f"/api/v1/projects/{PROJECT_ID}/tasks/{SEEDED_TASK_ID}/comments",
+            headers=_auth(tokens, "c-comment-1"),
+            json={"body": "Please flag fee schedule changes for review."},
+        )
+        assert created.status_code == 201, created.text
+        _assert_matches("TaskComment", created.json())
+
+        listed = client.get(
+            f"/api/v1/projects/{PROJECT_ID}/tasks/{SEEDED_TASK_ID}/comments",
+            headers=read_headers,
+        )
+        assert listed.status_code == 200
+        _assert_matches("TaskCommentListResponse", listed.json())
+        assert len(listed.json()["items"]) == 3
+
+
+def test_mock_c_knowledge_spaces_mounts_and_search() -> None:
+    with TestClient(create_mock_app()) as client:
+        tokens = _login(client)
+        read_headers = {"Authorization": f"Bearer {tokens['access_token']}"}
+
+        spaces = client.get("/api/v1/knowledge/spaces", headers=read_headers)
+        assert spaces.status_code == 200
+        _assert_matches("KnowledgeSpaceListResponse", spaces.json())
+        assert len(spaces.json()["items"]) == 2
+
+        collection = client.post(
+            "/api/v1/knowledge/spaces/" + TEAM_SPACE_ID + "/collections",
+            headers=_auth(tokens, "c-knowledge-1"),
+            json={"name": "On-call runbooks"},
+        )
+        assert collection.status_code == 201, collection.text
+        _assert_matches("KnowledgeCollection", collection.json())
+
+        pinned = client.post(
+            f"/api/v1/projects/{PROJECT_ID}/knowledge-mounts",
+            headers=_auth(tokens, "c-knowledge-2"),
+            json={"collection_id": collection.json()["id"], "version_mode": "pinned"},
+        )
+        assert pinned.status_code == 400
+        assert pinned.json()["error"]["code"] == "validation_failed"
+
+        mount = client.post(
+            f"/api/v1/projects/{PROJECT_ID}/knowledge-mounts",
+            headers=_auth(tokens, "c-knowledge-3"),
+            json={"collection_id": collection.json()["id"], "version_mode": "latest"},
+        )
+        assert mount.status_code == 201, mount.text
+        _assert_matches("ProjectKnowledgeMount", mount.json())
+
+        updated = client.patch(
+            f"/api/v1/projects/{PROJECT_ID}/knowledge-mounts/{mount.json()['id']}",
+            headers=_auth(tokens, "c-knowledge-4"),
+            json={
+                "version_mode": "pinned",
+                "snapshot_id": "0193f60f-0600-7f00-8000-000000000001",
+            },
+        )
+        assert updated.status_code == 200, updated.text
+        assert updated.json()["version_mode"] == "pinned"
+
+        revoked = client.delete(
+            f"/api/v1/projects/{PROJECT_ID}/knowledge-mounts/{mount.json()['id']}",
+            headers=_auth(tokens, "c-knowledge-5"),
+        )
+        assert revoked.status_code == 204
+
+        results = client.post(
+            f"/api/v1/projects/{PROJECT_ID}/knowledge/search",
+            headers=read_headers,
+            json={"query": "idempotent charge"},
+        )
+        assert results.status_code == 200, results.text
+        _assert_matches("KnowledgeSearchResponse", results.json())
+        assert results.json()["total"] == 1
+
+        unmounted = client.post(
+            f"/api/v1/projects/{PROJECT_ID}/knowledge/search",
+            headers=read_headers,
+            json={"query": "idempotent", "collection_ids": [collection.json()["id"]]},
+        )
+        assert unmounted.status_code == 403

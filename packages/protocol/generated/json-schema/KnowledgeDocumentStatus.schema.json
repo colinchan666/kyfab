@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/c/0.1.0-w2-draft/KnowledgeDocumentStatus.schema.json",
+  "title": "KnowledgeDocumentStatus",
+  "$defs": {
+    "KnowledgeDocumentStatus": {
+      "type": "string",
+      "description": "Document indexing state; ready documents are searchable.",
+      "enum": [
+        "draft",
+        "processing",
+        "ready",
+        "failed"
+      ]
+    }
+  },
+  "$ref": "#/$defs/KnowledgeDocumentStatus"
+}

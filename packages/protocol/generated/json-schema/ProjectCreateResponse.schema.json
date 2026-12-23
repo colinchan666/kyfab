@@ -1,0 +1,215 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/c/0.1.0-w2-draft/ProjectCreateResponse.schema.json",
+  "title": "ProjectCreateResponse",
+  "$defs": {
+    "EnterpriseRole": {
+      "type": "string",
+      "enum": [
+        "owner",
+        "admin",
+        "member"
+      ]
+    },
+    "Project": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "enterprise_id",
+        "team_id",
+        "name",
+        "status",
+        "settings",
+        "created_by_user_id",
+        "created_at",
+        "updated_at"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "enterprise_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "team_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 2000
+        },
+        "status": {
+          "$ref": "#/$defs/ProjectStatus"
+        },
+        "settings": {
+          "$ref": "#/$defs/ProjectSettings"
+        },
+        "created_by_user_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "ProjectCreateResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "project",
+        "manager_binding_id",
+        "membership"
+      ],
+      "properties": {
+        "project": {
+          "$ref": "#/$defs/Project"
+        },
+        "manager_binding_id": {
+          "type": "string",
+          "format": "uuid",
+          "description": "Identifier of the manager binding created in the same transaction; the full binding schema is owned by the B slice."
+        },
+        "membership": {
+          "$ref": "#/$defs/ProjectMember"
+        }
+      }
+    },
+    "ProjectMember": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "enterprise_id",
+        "project_id",
+        "user_id",
+        "role",
+        "created_at",
+        "user"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "enterprise_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "project_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "user_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "role": {
+          "$ref": "#/$defs/ProjectRole"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "user": {
+          "$ref": "#/$defs/UserProfile"
+        }
+      }
+    },
+    "ProjectRole": {
+      "type": "string",
+      "enum": [
+        "owner",
+        "admin",
+        "member",
+        "viewer"
+      ]
+    },
+    "ProjectSettings": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "offer_ttl_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Offer expiry for newly created offers."
+        },
+        "execution_authorization_ttl_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Decision window for pending execution authorizations."
+        },
+        "max_active_worker_runs": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Active worker Run cap; the product rule is 1 per task."
+        },
+        "auto_accept_allowed": {
+          "type": "boolean",
+          "description": "Whether worker Agent bindings may auto-accept offers."
+        },
+        "tool_approval_ttl_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Decision window for high-risk tool approvals."
+        }
+      }
+    },
+    "ProjectStatus": {
+      "type": "string",
+      "enum": [
+        "active",
+        "archived"
+      ]
+    },
+    "UserProfile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "enterprise_id",
+        "email",
+        "display_name",
+        "enterprise_role"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "enterprise_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "email": {
+          "type": "string",
+          "format": "email"
+        },
+        "display_name": {
+          "type": "string"
+        },
+        "enterprise_role": {
+          "$ref": "#/$defs/EnterpriseRole"
+        }
+      }
+    }
+  },
+  "$ref": "#/$defs/ProjectCreateResponse"
+}

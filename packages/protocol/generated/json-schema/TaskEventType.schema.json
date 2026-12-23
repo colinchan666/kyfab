@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/c/0.1.0-w2-draft/TaskEventType.schema.json",
+  "title": "TaskEventType",
+  "$defs": {
+    "TaskEventType": {
+      "type": "string",
+      "description": "Task domain event types carried by the shared DomainEventEnvelope\n(packages/protocol/contracts/asyncapi/platform-events.yaml). The\npayload for each type matches TaskEventData; consumers re-read the\ntask by subject instead of trusting the event as state.\n",
+      "enum": [
+        "task.offered",
+        "task.accepted",
+        "task.acceptance_declined",
+        "task.offer_expired",
+        "task.cancelled",
+        "task.authorization_requested",
+        "task.execution_authorized",
+        "task.execution_rejected",
+        "task.execution_authorization_expired",
+        "task.started",
+        "task.execution_revoked",
+        "task.execution_failed",
+        "task.submitted",
+        "task.review_approved",
+        "task.review_returned"
+      ]
+    }
+  },
+  "$ref": "#/$defs/TaskEventType"
+}

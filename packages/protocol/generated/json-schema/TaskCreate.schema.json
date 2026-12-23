@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/c/0.1.0-w2-draft/TaskCreate.schema.json",
+  "title": "TaskCreate",
+  "$defs": {
+    "TaskCreate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "title"
+      ],
+      "properties": {
+        "parent_task_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "human_owner_id": {
+          "type": "string",
+          "format": "uuid",
+          "description": "Defaults to the creating user (human path) or a project admin (Agent path)."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 10000
+        }
+      }
+    }
+  },
+  "$ref": "#/$defs/TaskCreate"
+}

@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/c/0.1.0-w2-draft/AuthorizationDecision.schema.json",
+  "title": "AuthorizationDecision",
+  "$defs": {
+    "AuthorizationDecision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "expected_version",
+        "decision"
+      ],
+      "properties": {
+        "expected_version": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "The observed Task state_version in pending_authorization."
+        },
+        "decision": {
+          "$ref": "#/$defs/AuthorizationDecisionValue"
+        },
+        "scope": {
+          "$ref": "#/$defs/AuthorizationScope"
+        },
+        "budget": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Human-approved budget snapshot; widening after approval is never allowed."
+        }
+      }
+    },
+    "AuthorizationDecisionValue": {
+      "type": "string",
+      "enum": [
+        "approve",
+        "reject"
+      ]
+    },
+    "AuthorizationScope": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The execution scope snapshot copied to the authorization on\napproval. Run Tokens never carry a permission absent here.\n",
+      "properties": {
+        "repositories": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Allowed repository refs, for example org/repo:branch."
+        },
+        "knowledge_collection_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "allowed_tool_categories": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "max_wall_time_seconds": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    }
+  },
+  "$ref": "#/$defs/AuthorizationDecision"
+}

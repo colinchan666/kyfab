@@ -1,0 +1,437 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/c/0.1.0-w2-draft/TaskDetail.schema.json",
+  "title": "TaskDetail",
+  "$defs": {
+    "AcceptanceMode": {
+      "type": "string",
+      "enum": [
+        "auto",
+        "manual"
+      ]
+    },
+    "Actor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "id"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "user",
+            "agent",
+            "system"
+          ]
+        },
+        "id": {
+          "type": "string"
+        }
+      }
+    },
+    "AuthorizationScope": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The execution scope snapshot copied to the authorization on\napproval. Run Tokens never carry a permission absent here.\n",
+      "properties": {
+        "repositories": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Allowed repository refs, for example org/repo:branch."
+        },
+        "knowledge_collection_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "allowed_tool_categories": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "max_wall_time_seconds": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "TaskAcceptance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "enterprise_id",
+        "project_id",
+        "task_id",
+        "actor_type",
+        "actor_id",
+        "mode",
+        "status",
+        "offered_at",
+        "created_at",
+        "updated_at"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "enterprise_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "project_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "task_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "actor_type": {
+          "$ref": "#/$defs/TaskAssigneeType"
+        },
+        "actor_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "mode": {
+          "$ref": "#/$defs/AcceptanceMode"
+        },
+        "status": {
+          "$ref": "#/$defs/TaskAcceptanceStatus"
+        },
+        "offered_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "expires_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "accepted_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "declined_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 500
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "TaskAcceptanceStatus": {
+      "type": "string",
+      "description": "One offer/acceptance attempt; a task keeps at most one offered/accepted record.",
+      "enum": [
+        "offered",
+        "accepted",
+        "declined",
+        "expired",
+        "superseded"
+      ]
+    },
+    "TaskAssigneeType": {
+      "type": "string",
+      "enum": [
+        "user",
+        "agent"
+      ]
+    },
+    "TaskAuthorizationStatus": {
+      "type": "string",
+      "description": "Worker execution authorization lifecycle.",
+      "enum": [
+        "pending",
+        "approved",
+        "rejected",
+        "expired",
+        "revoked",
+        "consumed"
+      ]
+    },
+    "TaskDetail": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Task plus the current acceptance/authorization and run reference.",
+      "required": [
+        "id",
+        "enterprise_id",
+        "project_id",
+        "human_owner_id",
+        "title",
+        "status",
+        "state_version",
+        "created_at",
+        "updated_at",
+        "current_acceptance",
+        "current_authorization",
+        "active_run_id"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "enterprise_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "project_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "parent_task_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "human_owner_id": {
+          "type": "string",
+          "format": "uuid",
+          "description": "Human responsible member; always a project member."
+        },
+        "created_by": {
+          "$ref": "#/$defs/Actor"
+        },
+        "assignee_type": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "user",
+            "agent",
+            null
+          ]
+        },
+        "assignee_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 10000
+        },
+        "status": {
+          "$ref": "#/$defs/TaskStatus"
+        },
+        "state_version": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Incremented on every transition; commands must echo the observed value."
+        },
+        "offer_expires_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "current_acceptance": {
+          "description": "The offered/accepted record when one is active.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskAcceptance"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "current_authorization": {
+          "description": "The pending/approved authorization when one is active.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskExecutionAuthorization"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "active_run_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid",
+          "description": "The active worker Run reference; run lifecycle is owned by the B slice."
+        }
+      }
+    },
+    "TaskExecutionAuthorization": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "enterprise_id",
+        "project_id",
+        "task_id",
+        "acceptance_id",
+        "worker_agent_id",
+        "status",
+        "state_version",
+        "scope",
+        "budget",
+        "created_at"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "enterprise_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "project_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "task_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "acceptance_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "worker_agent_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "agent_version_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "status": {
+          "$ref": "#/$defs/TaskAuthorizationStatus"
+        },
+        "state_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "scope": {
+          "$ref": "#/$defs/AuthorizationScope"
+        },
+        "budget": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "expires_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "decided_by_user_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid",
+          "description": "Always a human; Agents never decide authorizations."
+        },
+        "decided_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "consumed_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "revoked_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "TaskStatus": {
+      "type": "string",
+      "description": "Task lifecycle state per docs/architecture/state-machines.md.",
+      "enum": [
+        "open",
+        "offered",
+        "accepted",
+        "pending_authorization",
+        "authorized",
+        "in_progress",
+        "in_review",
+        "done",
+        "cancelled"
+      ]
+    }
+  },
+  "$ref": "#/$defs/TaskDetail"
+}

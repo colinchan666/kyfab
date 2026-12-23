@@ -27,13 +27,21 @@ const TS_BANNER = [
 ].join("\n");
 
 async function buildTypeScript() {
-  const openapiPath = path.join(GENERATED, "openapi", "a-control-plane.openapi.json");
-  const openapi = JSON.parse(await fs.readFile(openapiPath, "utf8"));
-  const openapiAst = await openapiTS(openapi);
-  const openapiTypes = astToString(openapiAst);
+  // One .d.ts per OpenAPI bundle; the bundle list comes from the build step
+  // so new slices (B-19, ...) are picked up without editing this script.
+  const manifest = JSON.parse(await fs.readFile(path.join(GENERATED, "manifest.json"), "utf8"));
+  const bundles = manifest.slices.map((slice) => slice.bundle);
+  const openapiTypes = {};
+  for (const bundle of bundles) {
+    const openapi = JSON.parse(await fs.readFile(path.join(PROTOCOL_ROOT, bundle), "utf8"));
+    const openapiAst = await openapiTS(openapi);
+    openapiTypes[`${path.basename(bundle, ".openapi.json")}.d.ts`] = `${TS_BANNER}${astToString(openapiAst)}`;
+  }
 
+  // Event payload types compiled from the generated JSON Schemas; the
+  // manifest names which schemas are part of the event surface.
   const eventTypes = [];
-  for (const name of ["DomainEventEnvelope", "OutboxEvent"]) {
+  for (const name of manifest.typescript_event_schemas) {
     const schemaPath = path.join(GENERATED, "json-schema", `${name}.schema.json`);
     const schema = JSON.parse(await fs.readFile(schemaPath, "utf8"));
     const generated = await compile(schema, name, { bannerComment: "" });
@@ -41,7 +49,7 @@ async function buildTypeScript() {
   }
 
   return {
-    "a-control-plane.d.ts": `${TS_BANNER}${openapiTypes}`,
+    ...openapiTypes,
     "platform-events.d.ts": `${TS_BANNER}${eventTypes.join("\n\n")}\n`,
   };
 }
@@ -85,8 +93,19 @@ async function main() {
       }
       if (existing !== content) stale.push(name);
     }
-    if (stale.length > 0) {
-      console.error(`generated TypeScript is not current: ${stale.join(", ")}`);
+    const missing = [];
+    for (const entry of await fs.readdir(TYPESCRIPT, { withFileTypes: true })) {
+      if (entry.isFile() && entry.name.endsWith(".d.ts") && !(entry.name in files)) {
+        missing.push(entry.name);
+      }
+    }
+    if (stale.length > 0 || missing.length > 0) {
+      if (stale.length > 0) {
+        console.error(`generated TypeScript is not current: ${stale.join(", ")}`);
+      }
+      if (missing.length > 0) {
+        console.error(`generated TypeScript contains stale files: ${missing.join(", ")}`);
+      }
       return 1;
     }
     console.log(`generated TypeScript is current (${Object.keys(files).length} files)`);
@@ -96,6 +115,11 @@ async function main() {
   await fs.mkdir(TYPESCRIPT, { recursive: true });
   for (const [name, content] of Object.entries(files)) {
     await fs.writeFile(path.join(TYPESCRIPT, name), content, "utf8");
+  }
+  for (const entry of await fs.readdir(TYPESCRIPT, { withFileTypes: true })) {
+    if (entry.isFile() && entry.name.endsWith(".d.ts") && !(entry.name in files)) {
+      await fs.rm(path.join(TYPESCRIPT, entry.name));
+    }
   }
   console.log(`wrote ${Object.keys(files).length} TypeScript protocol files`);
   return 0;

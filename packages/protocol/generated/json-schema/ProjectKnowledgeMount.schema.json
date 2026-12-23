@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/c/0.1.0-w2-draft/ProjectKnowledgeMount.schema.json",
+  "title": "ProjectKnowledgeMount",
+  "$defs": {
+    "KnowledgeMountStatus": {
+      "type": "string",
+      "enum": [
+        "active",
+        "revoked"
+      ]
+    },
+    "KnowledgeMountVersionMode": {
+      "type": "string",
+      "enum": [
+        "latest",
+        "pinned"
+      ]
+    },
+    "ProjectKnowledgeMount": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "enterprise_id",
+        "project_id",
+        "collection_id",
+        "version_mode",
+        "status",
+        "created_by_user_id",
+        "created_at"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "enterprise_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "project_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "collection_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "version_mode": {
+          "$ref": "#/$defs/KnowledgeMountVersionMode"
+        },
+        "snapshot_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid",
+          "description": "Required for pinned mounts."
+        },
+        "status": {
+          "$ref": "#/$defs/KnowledgeMountStatus"
+        },
+        "created_by_user_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "revoked_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        }
+      }
+    }
+  },
+  "$ref": "#/$defs/ProjectKnowledgeMount"
+}
