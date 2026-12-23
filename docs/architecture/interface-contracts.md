@@ -152,8 +152,6 @@
 
 所有命令都带 `expected_version`；状态迁移成功后返回最新 Task。仅人工用户能调用审批/验收/取消命令；Agent 通过 A2A 消息表达受理、拒绝或进度，不能调用这些人类命令。
 
-Task/Acceptance/Authorization/评论/产物结构和 `task.*` 领域事件 payload 定义在 [`c-work.yaml`](../../packages/protocol/contracts/openapi/c-work.yaml)（C 契约切片，W2 草案）。
-
 ### 3.5 Run、工具审批和收件箱
 
 | Method | Path | 作用 | 主要 actor |
@@ -181,8 +179,6 @@ Task/Acceptance/Authorization/评论/产物结构和 `task.*` 领域事件 paylo
 | `POST` | `/projects/{project_id}/knowledge/search` | 项目内知识检索（带权限过滤） | 项目成员或带 Run Token 的 Agent |
 
 知识接口不允许 Agent 直接写团队/企业空间；Agent 的个人草案写入走 MCP 工具，默认只有所有者可见。项目知识挂载不复制文档。
-
-本节接口的结构定义在 [`c-work.yaml`](../../packages/protocol/contracts/openapi/c-work.yaml)（C 契约切片，W2 草案）。
 
 ### 3.7 权限 Query 与 Guard（A-05 首切片）
 
@@ -224,6 +220,51 @@ Node credential，MCP/知识接口使用 Run Token，均不能作为用户 token
 和已读语义见[通知与收件箱](notifications.md)。通知从领域事件至少一次投递并按事件幂等去重；它只是
 摘要和导航引用，不能携带敏感 token/完整 prompt/模型输出/工具参数，也不是任务、授权或 Run 状态的
 权威来源。
+
+### 3.11 C 契约切片接口清单（C-16 W2 草案）
+
+C 域在 W2 contract cut 交付的完整接口清单。所有命令类接口要求 `Idempotency-Key`；Task 状态命令
+带 `expected_version`。公共组件（错误信封、Actor、分页、幂等）沿用 A 切片，C 不重复定义。
+
+| Method | Path | 作用 | 主要 actor |
+|---|---|---|---|
+| `POST` | `/teams/{team_id}/projects` | 创建项目并绑定 manager Agent | 团队内允许创建项目的用户；成为项目 owner |
+| `GET` | `/projects/{project_id}` | 项目详情与设置 | 项目成员 |
+| `PATCH` | `/projects/{project_id}` | 项目名称/描述/设置/归档 | 项目管理员 |
+| `GET` | `/projects/{project_id}/members` | 项目成员列表 | 项目成员 |
+| `POST` | `/projects/{project_id}/members` | 添加项目成员 | 项目管理员；跨团队成员需显式添加 |
+| `PATCH` | `/projects/{project_id}/members/{user_id}` | 修改项目角色 | 项目管理员 |
+| `DELETE` | `/projects/{project_id}/members/{user_id}` | 移除项目成员 | 项目管理员；不能移除最后一个 owner/admin |
+| `GET` | `/projects/{project_id}/audit-events` | 项目动作审计 | 项目管理员 |
+| `POST` | `/projects/{project_id}/tasks` | 创建任务（open） | 项目成员；调度 Agent 经 MCP；必须有人工责任人 |
+| `GET` | `/projects/{project_id}/tasks` | 任务列表/筛选（状态、assignee、搜索） | 项目成员 |
+| `GET` | `/projects/{project_id}/tasks/{task_id}` | 任务详情（当前 acceptance/授权/Run 摘要） | 项目成员 |
+| `POST` | `/projects/{project_id}/tasks/{task_id}/offers` | 向 worker Agent 或人工成员发 offer | 项目管理员、任务人工责任人、manager Agent |
+| `POST` | `/projects/{project_id}/tasks/{task_id}/accept` | 受理当前 offer | 当前 assignee / Agent owner 代自己的 Agent |
+| `POST` | `/projects/{project_id}/tasks/{task_id}/decline` | 拒绝当前 offer，任务回 open | 当前 assignee 或其所有者 |
+| `POST` | `/projects/{project_id}/tasks/{task_id}/start` | 人工 assignee 开始处理 | 当前人工 assignee；Agent 路径不可用 |
+| `POST` | `/projects/{project_id}/tasks/{task_id}/submit` | 提交成果进入待验收 | 当前人工 assignee |
+| `POST` | `/projects/{project_id}/tasks/{task_id}/review` | 人工验收（approve/return） | 任务人工责任人、项目管理员 |
+| `POST` | `/projects/{project_id}/tasks/{task_id}/cancel` | 取消任务 | 任务人工责任人、项目管理员；Agent 只能请求 |
+| `GET` | `/projects/{project_id}/tasks/{task_id}/acceptances` | 受理历史（只追加） | 项目成员 |
+| `GET` | `/projects/{project_id}/tasks/{task_id}/execution-authorizations` | 执行授权历史（只追加） | 项目成员 |
+| `POST` | `/projects/{project_id}/execution-authorizations/{authorization_id}/decision` | 人工批准/拒绝工作 Agent 执行 | 任务人工责任人、项目管理员；不得为 Agent |
+| `GET` | `/projects/{project_id}/tasks/{task_id}/comments` | 评论列表 | 项目成员 |
+| `POST` | `/projects/{project_id}/tasks/{task_id}/comments` | 发表评论/人工意见 | 项目成员；Agent 走消息/工具 |
+| `POST` | `/projects/{project_id}/knowledge-mounts` | 挂载企业/团队知识集合 | 项目管理员或知识管理员（按目标权限） |
+| `PATCH` | `/projects/{project_id}/knowledge-mounts/{mount_id}` | 切换 latest/pinned 或快照 | 项目管理员/知识管理员 |
+| `DELETE` | `/projects/{project_id}/knowledge-mounts/{mount_id}` | 撤销知识挂载 | 项目管理员/知识管理员 |
+| `GET` | `/knowledge/spaces` | 当前用户可访问的空间 | 用户；按所有权和团队过滤 |
+| `POST` | `/knowledge/spaces/{space_id}/collections` | 创建知识集合 | 空间所有者或知识管理员；个人空间归一 |
+| `POST` | `/knowledge/collections/{collection_id}/documents` | 上传文档（multipart） | 集合写入权限；个人草案仅本人 |
+| `POST` | `/knowledge/documents/{document_id}/revisions` | 新版本/重新索引 | 文档写权限 |
+| `POST` | `/knowledge/collections/{collection_id}/snapshots` | 创建集合快照 | 集合/空间知识管理员 |
+| `POST` | `/knowledge/collections/{collection_id}/grants` | 受限集合的显式授权 | 空间/集合知识管理员 |
+| `POST` | `/knowledge/documents/{document_id}/promote` | 个人草案/文档晋升到团队/企业集合 | 源文档所有者 + 目标集合写权限 |
+| `POST` | `/projects/{project_id}/knowledge/search` | 项目内知识检索（权限过滤） | 项目成员或带 Run Token 的 Agent |
+
+`task.*` 领域事件 payload 随本切片交付（见 5 节事件契约与 `TaskEventData`）；Run 与工具审批接口归 B
+切片（B-19），C 只在 Task 状态上记录 Run 引用。
 
 ## 4. 核心请求和响应
 
