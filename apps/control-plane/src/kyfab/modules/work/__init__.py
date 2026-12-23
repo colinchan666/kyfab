@@ -1,1 +1,1 @@
-"""Projects, tasks, acceptance, execution authorization, and artifacts (owner: C)."""
+"""C-owned work domain: tasks, acceptance, and human execution authorization."""

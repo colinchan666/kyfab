@@ -13,6 +13,10 @@
 
 ## 1. Task 任务状态机
 
+> 实现位置：`apps/control-plane/src/kyfab/modules/work/state_machine.py`（迁移策略表为唯一事实来源，
+> 单元测试逐条覆盖本节全部迁移与禁止迁移）；用例编排在
+> `kyfab/modules/work/service.py`。
+
 ### 1.1 状态
 
 | 状态 | 中文 | 说明 |

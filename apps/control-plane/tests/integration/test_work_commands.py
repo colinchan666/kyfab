@@ -1,0 +1,432 @@
+"""Integration tests for the task state machine service (C-01).
+
+Runs against the local development PostgreSQL when
+KYFAB_RUN_INTEGRATION=1; the guard is a permissive fake because project
+roles land with C-02 (the real adapter wires A-05).
+"""
+
+import asyncio
+import os
+import uuid
+
+import pytest
+from sqlalchemy import delete, select
+
+from kyfab.core.config import Settings
+from kyfab.core.database import create_database
+from kyfab.core.errors import DomainError
+from kyfab.core.ids import new_id
+from kyfab.modules.iam.models import Enterprise
+from kyfab.modules.platform.models import OutboxEvent
+from kyfab.modules.work.models import Task, TaskAcceptance, TaskExecutionAuthorization
+from kyfab.modules.work.service import TaskActor, TaskStateMachineService
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.skipif(
+        os.getenv("KYFAB_RUN_INTEGRATION") != "1",
+        reason="requires the local development services",
+    ),
+]
+
+
+class PermissiveGuard:
+    """Fake authorization port: allows every documented actor."""
+
+    async def may_offer(self, *, task: Task, actor: TaskActor) -> bool:
+        return True
+
+    async def assignee_is_eligible(
+        self,
+        *,
+        project_id: str,
+        assignee_type: str,
+        assignee_id: str,
+    ) -> bool:
+        return True
+
+    async def may_accept(self, *, task: Task, actor: TaskActor) -> bool:
+        return True
+
+    async def may_start(self, *, task: Task, actor: TaskActor) -> bool:
+        return True
+
+    async def may_submit(self, *, task: Task, actor: TaskActor) -> bool:
+        return True
+
+    async def may_review(self, *, task: Task, actor: TaskActor) -> bool:
+        return True
+
+    async def may_cancel(self, *, task: Task, actor: TaskActor) -> bool:
+        return True
+
+    async def may_decide(self, *, task: Task, actor: TaskActor) -> bool:
+        return True
+
+
+async def _seed_enterprise() -> tuple[Settings, str, str]:
+    settings = Settings(environment="test", _env_file=None)
+    database = create_database(settings)
+    suffix = uuid.uuid4().hex[:10]
+    enterprise_id = new_id()
+    owner_id = new_id()
+    async with database.session_factory() as session:
+        session.add(
+            Enterprise(
+                id=enterprise_id,
+                name=f"Acme {suffix}",
+                slug=f"acme-{suffix}",
+                status="active",
+                settings={},
+            )
+        )
+        await session.commit()
+    await database.dispose()
+    return settings, enterprise_id, owner_id
+
+
+def test_task_human_lifecycle_persists_state_and_events() -> None:
+    settings, enterprise_id, owner_id = _prepare()
+    asyncio.run(_run_human_lifecycle(settings, enterprise_id, owner_id))
+
+
+async def _prepare() -> tuple[Settings, str, str]:
+    return await _seed_enterprise()
+
+
+async def _run_human_lifecycle(settings: Settings, enterprise_id: str, owner_id: str) -> None:
+    database = create_database(settings)
+    project_id = new_id()
+    assignee_id = new_id()
+    human = TaskActor(type="user", id=owner_id)
+    assignee = TaskActor(type="user", id=assignee_id)
+    try:
+        async with database.session_factory() as session:
+            service = TaskStateMachineService(session, PermissiveGuard())
+            task = await service.create_task(
+                enterprise_id=enterprise_id,
+                project_id=project_id,
+                title="Consolidate payment providers",
+                human_owner_id=owner_id,
+                created_by=human,
+            )
+            await session.commit()
+            task_id = task.id
+
+        async with database.session_factory() as session:
+            service = TaskStateMachineService(session, PermissiveGuard())
+            task = await service.offer_task(
+                task_id=task_id,
+                expected_version=1,
+                actor=human,
+                assignee_type="user",
+                assignee_id=assignee_id,
+            )
+            await session.commit()
+        assert task.status == "offered"
+        assert task.state_version == 2
+
+        async with database.session_factory() as session:
+            service = TaskStateMachineService(session, PermissiveGuard())
+            task = await service.accept_task(task_id=task_id, expected_version=2, actor=assignee)
+            await session.commit()
+        assert task.status == "accepted"
+        assert task.state_version == 3
+
+        async with database.session_factory() as session:
+            service = TaskStateMachineService(session, PermissiveGuard())
+            task = await service.start_task(task_id=task_id, expected_version=3, actor=assignee)
+            await session.commit()
+        assert task.status == "in_progress"
+
+        async with database.session_factory() as session:
+            service = TaskStateMachineService(session, PermissiveGuard())
+            task = await service.submit_task(
+                task_id=task_id,
+                expected_version=4,
+                actor=assignee,
+                summary="Facade drafted",
+            )
+            await session.commit()
+        assert task.status == "in_review"
+
+        async with database.session_factory() as session:
+            service = TaskStateMachineService(session, PermissiveGuard())
+            task = await service.review_task(
+                task_id=task_id,
+                expected_version=5,
+                actor=human,
+                decision="approve",
+            )
+            await session.commit()
+        assert task.status == "done"
+        assert task.state_version == 6
+
+        async with database.session_factory() as session:
+            events = list(
+                await session.scalars(
+                    select(OutboxEvent)
+                    .where(OutboxEvent.aggregate_id == task_id)
+                    .order_by(OutboxEvent.occurred_at)
+                )
+            )
+            assert [event.type for event in events] == [
+                "task.offered",
+                "task.accepted",
+                "task.started",
+                "task.submitted",
+                "task.review_approved",
+            ]
+            offered_payload = events[0].payload
+            assert offered_payload["from_state"] == "open"
+            assert offered_payload["to_state"] == "offered"
+            assert offered_payload["state_version"] == 2
+            acceptances = list(
+                await session.scalars(
+                    select(TaskAcceptance).where(TaskAcceptance.task_id == task_id)
+                )
+            )
+            assert [record.status for record in acceptances] == ["accepted"]
+            assert acceptances[0].mode == "manual"
+            authorizations = list(
+                await session.scalars(
+                    select(TaskExecutionAuthorization).where(
+                        TaskExecutionAuthorization.task_id == task_id
+                    )
+                )
+            )
+            assert authorizations == []
+    finally:
+        await _cleanup(database, enterprise_id)
+
+
+def test_task_agent_path_requires_human_authorization() -> None:
+    settings, enterprise_id, owner_id = asyncio.run(_seed_enterprise())
+    asyncio.run(_run_agent_lifecycle(settings, enterprise_id, owner_id))
+
+
+async def _run_agent_lifecycle(settings: Settings, enterprise_id: str, owner_id: str) -> None:
+    database = create_database(settings)
+    project_id = new_id()
+    worker_agent_id = new_id()
+    human = TaskActor(type="user", id=owner_id)
+    agent = TaskActor(type="agent", id=worker_agent_id)
+    try:
+        async with database.session_factory() as session:
+            service = TaskStateMachineService(session, PermissiveGuard())
+            task = await service.create_task(
+                enterprise_id=enterprise_id,
+                project_id=project_id,
+                title="Draft provider comparison",
+                human_owner_id=owner_id,
+                created_by=human,
+            )
+            await session.commit()
+            task_id = task.id
+
+        async with database.session_factory() as session:
+            service = TaskStateMachineService(session, PermissiveGuard())
+            task = await service.offer_task(
+                task_id=task_id,
+                expected_version=1,
+                actor=human,
+                assignee_type="agent",
+                assignee_id=worker_agent_id,
+            )
+            await session.commit()
+
+        async with database.session_factory() as session:
+            service = TaskStateMachineService(session, PermissiveGuard())
+            task = await service.accept_task(task_id=task_id, expected_version=2, actor=agent)
+            await session.commit()
+        assert task.status == "pending_authorization"
+        assert task.state_version == 4
+
+        async with database.session_factory() as session:
+            service = TaskStateMachineService(session, PermissiveGuard())
+            authorization = await service.get_current_authorization(task_id)
+            assert authorization is not None
+            assert authorization.status == "pending"
+            # Agent can never decide.
+            with pytest.raises(DomainError) as error:
+                await service.decide_authorization(
+                    authorization_id=authorization.id,
+                    expected_version=4,
+                    actor=agent,
+                    decision="approve",
+                )
+            assert error.value.code == "forbidden"
+            await session.rollback()
+
+        async with database.session_factory() as session:
+            service = TaskStateMachineService(session, PermissiveGuard())
+            authorization = await service.get_current_authorization(task_id)
+            assert authorization is not None
+            task = await service.decide_authorization(
+                authorization_id=authorization.id,
+                expected_version=4,
+                actor=human,
+                decision="approve",
+                scope={"repositories": ["acme/payment-facade"]},
+                budget={"max_cost_units": 300},
+            )
+            await session.commit()
+        assert task.status == "authorized"
+        assert task.state_version == 5
+
+        async with database.session_factory() as session:
+            service = TaskStateMachineService(session, PermissiveGuard())
+            # A Run can only start against the approved authorization.
+            task = await service.run_started(task_id=task_id)
+            await session.commit()
+        assert task.status == "in_progress"
+        async with database.session_factory() as session:
+            authorization = await TaskStateMachineService(
+                session, PermissiveGuard()
+            ).get_current_authorization(task_id)
+            assert authorization is None  # consumed is no longer current
+            row = await session.scalar(
+                select(TaskExecutionAuthorization).where(
+                    TaskExecutionAuthorization.task_id == task_id
+                )
+            )
+            assert row is not None
+            assert row.status == "consumed"
+            assert row.scope == {"repositories": ["acme/payment-facade"]}
+
+        async with database.session_factory() as session:
+            service = TaskStateMachineService(session, PermissiveGuard())
+            task = await service.run_submitted(task_id=task_id)
+            await session.commit()
+        assert task.status == "in_review"
+
+        async with database.session_factory() as session:
+            service = TaskStateMachineService(session, PermissiveGuard())
+            task = await service.review_task(
+                task_id=task_id,
+                expected_version=task.state_version,
+                actor=human,
+                decision="approve",
+            )
+            await session.commit()
+        assert task.status == "done"
+    finally:
+        await _cleanup(database, enterprise_id)
+
+
+def test_version_conflicts_and_agent_task_guards() -> None:
+    settings, enterprise_id, owner_id = asyncio.run(_seed_enterprise())
+    asyncio.run(_run_conflicts(settings, enterprise_id, owner_id))
+
+
+async def _run_conflicts(settings: Settings, enterprise_id: str, owner_id: str) -> None:
+    database = create_database(settings)
+    project_id = new_id()
+    worker_agent_id = new_id()
+    human = TaskActor(type="user", id=owner_id)
+    agent = TaskActor(type="agent", id=worker_agent_id)
+    try:
+        async with database.session_factory() as session:
+            service = TaskStateMachineService(session, PermissiveGuard())
+            task = await service.create_task(
+                enterprise_id=enterprise_id,
+                project_id=project_id,
+                title="Version guard task",
+                human_owner_id=owner_id,
+                created_by=human,
+            )
+            await session.commit()
+            task_id = task.id
+
+        async with database.session_factory() as session:
+            service = TaskStateMachineService(session, PermissiveGuard())
+            with pytest.raises(DomainError) as error:
+                await service.offer_task(
+                    task_id=task_id,
+                    expected_version=99,
+                    actor=human,
+                    assignee_type="user",
+                    assignee_id=owner_id,
+                )
+            await session.rollback()
+            assert error.value.code == "state_conflict"
+
+        # Agent-created tasks need an explicit human owner.
+        async with database.session_factory() as session:
+            service = TaskStateMachineService(session, PermissiveGuard())
+            with pytest.raises(DomainError) as error:
+                await service.create_task(
+                    enterprise_id=enterprise_id,
+                    project_id=project_id,
+                    title="Agent task without owner",
+                    human_owner_id=owner_id,
+                    created_by=agent,
+                )
+            await session.rollback()
+            assert error.value.code == "forbidden"
+
+        # An agent offer accepted puts the task into pending_authorization;
+        # the human start command is not applicable there.
+        async with database.session_factory() as session:
+            service = TaskStateMachineService(session, PermissiveGuard())
+            task = await service.offer_task(
+                task_id=task_id,
+                expected_version=1,
+                actor=human,
+                assignee_type="agent",
+                assignee_id=worker_agent_id,
+            )
+            await session.commit()
+        async with database.session_factory() as session:
+            service = TaskStateMachineService(session, PermissiveGuard())
+            task = await service.accept_task(task_id=task_id, expected_version=2, actor=agent)
+            await session.commit()
+        async with database.session_factory() as session:
+            service = TaskStateMachineService(session, PermissiveGuard())
+            with pytest.raises(DomainError):
+                await service.start_task(task_id=task_id, expected_version=4, actor=human)
+            await session.rollback()
+
+        # Cancelling revokes the pending authorization and closes the cycle.
+        async with database.session_factory() as session:
+            service = TaskStateMachineService(session, PermissiveGuard())
+            task = await service.cancel_task(
+                task_id=task_id,
+                expected_version=4,
+                actor=human,
+                reason="Superseded",
+            )
+            await session.commit()
+        assert task.status == "cancelled"
+        async with database.session_factory() as session:
+            row = await session.scalar(
+                select(TaskExecutionAuthorization).where(
+                    TaskExecutionAuthorization.task_id == task_id
+                )
+            )
+            assert row is not None
+            assert row.status == "revoked"
+            acceptance = await session.scalar(
+                select(TaskAcceptance).where(TaskAcceptance.task_id == task_id)
+            )
+            assert acceptance is not None
+            assert acceptance.status == "superseded"
+    finally:
+        await _cleanup(database, enterprise_id)
+
+
+async def _cleanup(database, enterprise_id: str) -> None:
+    async with database.session_factory() as session:
+        await session.execute(delete(OutboxEvent).where(OutboxEvent.enterprise_id == enterprise_id))
+        await session.execute(
+            delete(TaskExecutionAuthorization).where(
+                TaskExecutionAuthorization.enterprise_id == enterprise_id
+            )
+        )
+        await session.execute(
+            delete(TaskAcceptance).where(TaskAcceptance.enterprise_id == enterprise_id)
+        )
+        await session.execute(delete(Task).where(Task.enterprise_id == enterprise_id))
+        await session.execute(delete(Enterprise).where(Enterprise.id == enterprise_id))
+        await session.commit()
+    await database.dispose()
