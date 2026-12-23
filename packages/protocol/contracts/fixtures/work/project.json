@@ -1,0 +1,18 @@
+{
+  "id": "0193f60f-0600-7100-8000-000000000001",
+  "enterprise_id": "0193f60f-0600-73ba-8dba-25e5d557e71d",
+  "team_id": "0193f60f-0600-7a57-a6d6-b93353d0694c",
+  "name": "Payment Platform",
+  "description": "Payment service consolidation",
+  "status": "active",
+  "settings": {
+    "offer_ttl_seconds": 3600,
+    "execution_authorization_ttl_seconds": 86400,
+    "max_active_worker_runs": 1,
+    "auto_accept_allowed": false,
+    "tool_approval_ttl_seconds": 600
+  },
+  "created_by_user_id": "0193f60f-0600-782e-a20d-ac88d8caede3",
+  "created_at": "2026-12-18T08:10:00Z",
+  "updated_at": "2026-12-18T08:10:00Z"
+}

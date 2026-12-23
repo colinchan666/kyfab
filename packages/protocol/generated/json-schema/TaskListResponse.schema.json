@@ -1,0 +1,163 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/c/0.1.0-w2-draft/TaskListResponse.schema.json",
+  "title": "TaskListResponse",
+  "$defs": {
+    "Actor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "id"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "user",
+            "agent",
+            "system"
+          ]
+        },
+        "id": {
+          "type": "string"
+        }
+      }
+    },
+    "Task": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "enterprise_id",
+        "project_id",
+        "human_owner_id",
+        "title",
+        "status",
+        "state_version",
+        "created_at",
+        "updated_at"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "enterprise_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "project_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "parent_task_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "human_owner_id": {
+          "type": "string",
+          "format": "uuid",
+          "description": "Human responsible member; always a project member."
+        },
+        "created_by": {
+          "$ref": "#/$defs/Actor"
+        },
+        "assignee_type": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "user",
+            "agent",
+            null
+          ]
+        },
+        "assignee_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 10000
+        },
+        "status": {
+          "$ref": "#/$defs/TaskStatus"
+        },
+        "state_version": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Incremented on every transition; commands must echo the observed value."
+        },
+        "offer_expires_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "TaskListResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "items",
+        "next_cursor"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Task"
+          }
+        },
+        "next_cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "TaskStatus": {
+      "type": "string",
+      "description": "Task lifecycle state per docs/architecture/state-machines.md.",
+      "enum": [
+        "open",
+        "offered",
+        "accepted",
+        "pending_authorization",
+        "authorized",
+        "in_progress",
+        "in_review",
+        "done",
+        "cancelled"
+      ]
+    }
+  },
+  "$ref": "#/$defs/TaskListResponse"
+}

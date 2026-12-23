@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import json
 import sys
@@ -18,11 +19,19 @@ from openapi_spec_validator import validate as validate_openapi
 PROTOCOL_ROOT = Path(__file__).resolve().parents[1]
 CONTRACTS = PROTOCOL_ROOT / "contracts"
 GENERATED = PROTOCOL_ROOT / "generated"
-OPENAPI_SOURCE = CONTRACTS / "openapi" / "a-control-plane.yaml"
+# OpenAPI sources in slice order; each file declares its own x-contract-owner.
+# Shared components (envelopes, actors, error responses, parameters) live in
+# the slice that owns them; other slices reference them with plain
+# #/components/... refs and the build resolves them across sources.
+OPENAPI_SOURCES = [
+    CONTRACTS / "openapi" / "a-control-plane.yaml",
+    CONTRACTS / "openapi" / "c-work.yaml",
+]
 ASYNCAPI_SOURCE = CONTRACTS / "asyncapi" / "platform-events.yaml"
 FIXTURE_INDEX = CONTRACTS / "fixtures" / "index.json"
 
-SCHEMA_BASE_URI = "https://contracts.kyfab.dev/a/"
+SCHEMA_BASE_URI = "https://contracts.kyfab.dev/"
+COMPONENT_KINDS = ("schemas", "responses", "parameters", "securitySchemes")
 
 
 def _dump_json(value: Any) -> str:
@@ -40,8 +49,17 @@ def _load_yaml(path: Path) -> dict[str, Any]:
     return loaded
 
 
-def _all_schemas(openapi: dict[str, Any], asyncapi: dict[str, Any]) -> dict[str, Any]:
-    schemas = dict(openapi.get("components", {}).get("schemas", {}))
+def _all_schemas(
+    openapi_sources: list[tuple[Path, dict[str, Any]]],
+    asyncapi: dict[str, Any],
+) -> dict[str, Any]:
+    schemas: dict[str, Any] = {}
+    for _, doc in openapi_sources:
+        doc_schemas = doc.get("components", {}).get("schemas", {})
+        overlap = set(schemas).intersection(doc_schemas)
+        if overlap:
+            raise ValueError(f"duplicate component schema names: {sorted(overlap)}")
+        schemas.update(doc_schemas)
     async_schemas = asyncapi.get("components", {}).get("schemas", {})
     overlap = set(schemas).intersection(async_schemas)
     if overlap:
@@ -80,10 +98,104 @@ def _rewrite_refs(node: Any) -> Any:
     return node
 
 
+def _collect_component_refs(node: Any) -> set[str]:
+    refs: set[str] = set()
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == "$ref" and isinstance(value, str) and value.startswith("#/components/"):
+                refs.add(value)
+            else:
+                refs.update(_collect_component_refs(value))
+    elif isinstance(node, list):
+        for item in node:
+            refs.update(_collect_component_refs(item))
+    return refs
+
+
+def _owner_of(doc: dict[str, Any]) -> str:
+    owner = str(doc.get("info", {}).get("x-contract-owner", "")).strip()
+    if not owner:
+        raise ValueError("every OpenAPI source must declare info.x-contract-owner")
+    return owner
+
+
+def _owner_uri_segment(owner: str) -> str:
+    return owner.lower()
+
+
+def _load_openapi_sources() -> tuple[
+    list[tuple[Path, dict[str, Any]]], list[tuple[Path, dict[str, Any]]]
+]:
+    """Load OpenAPI sources and resolve cross-slice component references.
+
+    A slice referencing a component owned by another slice uses a plain
+    #/components/... ref. This step injects the owning definition into the
+    referencing document so every bundle is self-contained and
+    standalone-valid; slices never redefine shared components themselves.
+
+    Returns (raw_sources, resolved_sources): the raw documents define the
+    per-slice schema pool (shared components belong only to their owner),
+    while the resolved documents are validated and emitted as bundles.
+    """
+
+    raw = [(path, _load_yaml(path)) for path in OPENAPI_SOURCES]
+    pool: dict[tuple[str, str], dict[str, Any]] = {}
+    owners: dict[tuple[str, str], str] = {}
+    for path, doc in raw:
+        components = doc.get("components", {})
+        for kind in COMPONENT_KINDS:
+            for name, definition in (components.get(kind) or {}).items():
+                key = (kind, name)
+                if key in pool:
+                    raise ValueError(
+                        f"duplicate component {kind}/{name} in {path.name}; "
+                        "shared components must be defined once in their owning slice"
+                    )
+                pool[key] = definition
+                owners[key] = _owner_of(doc)
+
+    resolved: list[tuple[Path, dict[str, Any]]] = []
+    for path, doc in raw:
+        doc = copy.deepcopy(doc)
+        local = doc.setdefault("components", {})
+        # Inject cross-slice components to a fixpoint: an injected component
+        # may itself reference further shared components (for example
+        # UserProfile -> EnterpriseRole).
+        for _ in range(len(pool) + 1):
+            missing: set[tuple[str, str]] = set()
+            for ref in _collect_component_refs(doc):
+                parts = ref.split("/")
+                if len(parts) != 4 or parts[1] != "components":
+                    continue
+                kind, name = parts[2], parts[3]
+                if kind not in COMPONENT_KINDS:
+                    continue
+                if name not in (local.get(kind) or {}):
+                    if (kind, name) not in pool:
+                        raise ValueError(f"unresolved component reference in {path.name}: {ref}")
+                    missing.add((kind, name))
+            # Top-level security requirements reference security schemes by
+            # name (no $ref); treat them as implicit references to shared
+            # schemes.
+            for requirement in doc.get("security", []) or []:
+                for name in requirement:
+                    if name not in (local.get("securitySchemes") or {}):
+                        if ("securitySchemes", name) not in pool:
+                            raise ValueError(f"unresolved security scheme in {path.name}: {name}")
+                        missing.add(("securitySchemes", name))
+            if not missing:
+                break
+            for kind, name in sorted(missing):
+                local.setdefault(kind, {})[name] = copy.deepcopy(pool[(kind, name)])
+        resolved.append((path, doc))
+    return raw, resolved
+
+
 def _extract_schema(
     name: str,
     all_schemas: dict[str, Any],
     version: str,
+    base_uri: str,
 ) -> dict[str, Any]:
     queue: deque[str] = deque([name])
     visited: set[str] = set()
@@ -103,7 +215,7 @@ def _extract_schema(
 
     root = {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "$id": f"{SCHEMA_BASE_URI}{version}/{name}.schema.json",
+        "$id": f"{base_uri}{version}/{name}.schema.json",
         "title": name,
         "$defs": {
             schema_name: _rewrite_refs(all_schemas[schema_name]) for schema_name in sorted(visited)
@@ -144,52 +256,86 @@ def _validate_fixture(
 def build() -> dict[str, str]:
     """Return generated artifacts keyed by path relative to the protocol package."""
 
-    openapi = _load_yaml(OPENAPI_SOURCE)
-    validate_openapi(openapi)
+    raw_sources, resolved_sources = _load_openapi_sources()
+    for _, doc in resolved_sources:
+        validate_openapi(doc)
     asyncapi = _load_yaml(ASYNCAPI_SOURCE)
     if asyncapi.get("asyncapi") != "3.1.0":
         raise ValueError("AsyncAPI source must use version 3.1.0")
-    version = str(openapi["info"]["version"])
-    all_schemas = _all_schemas(openapi, asyncapi)
-    schemas = {name: _extract_schema(name, all_schemas, version) for name in all_schemas}
+
+    versions = {str(doc["info"]["version"]) for _, doc in raw_sources}
+    if len(versions) != 1:
+        raise ValueError(f"OpenAPI sources must share one version: {sorted(versions)}")
+    version = versions.pop()
+
+    all_schemas = _all_schemas(raw_sources, asyncapi)
+    schema_owners: dict[str, str] = {}
+    for _, doc in raw_sources:
+        owner = _owner_of(doc)
+        for name in doc.get("components", {}).get("schemas", {}):
+            schema_owners[name] = owner
+    for name in asyncapi.get("components", {}).get("schemas", {}):
+        schema_owners.setdefault(name, _owner_of(asyncapi))
+
+    schemas = {
+        name: _extract_schema(
+            name,
+            all_schemas,
+            version,
+            f"{SCHEMA_BASE_URI}{_owner_uri_segment(schema_owners[name])}/",
+        )
+        for name in all_schemas
+    }
 
     fixtures = _fixtures()
     for fixture in fixtures:
         _validate_fixture(fixture, schemas)
 
-    openapi_json = _dump_json(openapi)
     asyncapi_json = _dump_json(asyncapi)
     artifacts: dict[str, str] = {
-        "generated/openapi/a-control-plane.openapi.json": openapi_json,
         "generated/asyncapi/platform-events.asyncapi.json": asyncapi_json,
     }
+    slices: list[dict[str, Any]] = []
+    for path, doc in resolved_sources:
+        relative = path.relative_to(PROTOCOL_ROOT).as_posix()
+        artifacts[f"generated/openapi/{path.stem}.openapi.json"] = _dump_json(doc)
+        slices.append(
+            {
+                "owner": _owner_of(doc),
+                "version": version,
+                "status": doc["info"].get("x-contract-status", "draft"),
+                "source": relative,
+                "source_sha256": _sha256(path.read_text(encoding="utf-8")),
+                "bundle": f"generated/openapi/{path.stem}.openapi.json",
+            }
+        )
     for name, schema in sorted(schemas.items()):
         artifacts[f"generated/json-schema/{name}.schema.json"] = _dump_json(schema)
 
     manifest = {
-        "contract": "kyfab-a-owner-slice",
-        "owner": "A",
+        "contract": "kyfab-protocol",
         "version": version,
-        "status": openapi["info"].get("x-contract-status", "draft"),
+        "slices": slices,
         "sources": {
-            "openapi": OPENAPI_SOURCE.relative_to(PROTOCOL_ROOT).as_posix(),
+            "openapi": [path.relative_to(PROTOCOL_ROOT).as_posix() for path, _ in raw_sources],
             "asyncapi": ASYNCAPI_SOURCE.relative_to(PROTOCOL_ROOT).as_posix(),
             "fixtures": FIXTURE_INDEX.relative_to(PROTOCOL_ROOT).as_posix(),
         },
         "source_sha256": {
-            OPENAPI_SOURCE.relative_to(PROTOCOL_ROOT).as_posix(): _sha256(
-                OPENAPI_SOURCE.read_text(encoding="utf-8")
-            ),
             ASYNCAPI_SOURCE.relative_to(PROTOCOL_ROOT).as_posix(): _sha256(
                 ASYNCAPI_SOURCE.read_text(encoding="utf-8")
             ),
         },
         "artifacts": [*artifacts],
         "schemas": sorted(schemas),
+        "typescript_event_schemas": ["DomainEventEnvelope", "OutboxEvent", "TaskEventData"],
         "fixtures": fixtures,
         "notes": [
             "TypeScript outputs are generated by scripts/generate.mjs after this build.",
-            "X-01 contract cut is incomplete until B-19 and C-16 slices are merged.",
+            "Cross-slice component references are resolved into each bundle by this build; "
+            "slices never redefine shared components.",
+            "X-01 contract cut is complete once every declared slice has merged; B-19 is "
+            "still pending at this revision.",
         ],
     }
     artifacts["generated/manifest.json"] = _dump_json(manifest)

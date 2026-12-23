@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/c/0.1.0-w2-draft/TaskCancelCommand.schema.json",
+  "title": "TaskCancelCommand",
+  "$defs": {
+    "TaskCancelCommand": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "expected_version"
+      ],
+      "properties": {
+        "expected_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 500
+        }
+      }
+    }
+  },
+  "$ref": "#/$defs/TaskCancelCommand"
+}

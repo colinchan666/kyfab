@@ -1,0 +1,31 @@
+{
+  "items": [
+    {
+      "id": "0193f60f-0600-7600-8000-000000000001",
+      "enterprise_id": "0193f60f-0600-73ba-8dba-25e5d557e71d",
+      "project_id": "0193f60f-0600-7100-8000-000000000001",
+      "task_id": "0193f60f-0600-7400-8000-000000000001",
+      "acceptance_id": "0193f60f-0600-7500-8000-000000000001",
+      "worker_agent_id": "0193f60f-0600-7200-8000-000000000003",
+      "agent_version_id": "0193f60f-0600-7200-8000-000000000004",
+      "status": "rejected",
+      "state_version": 2,
+      "scope": {
+        "repositories": ["acme/payment-facade"],
+        "knowledge_collection_ids": [],
+        "allowed_tool_categories": ["read", "edit"],
+        "max_wall_time_seconds": 7200
+      },
+      "budget": {
+        "max_cost_units": 500
+      },
+      "expires_at": "2026-12-19T08:21:00Z",
+      "decided_by_user_id": "0193f60f-0600-782e-a20d-ac88d8caede3",
+      "decided_at": "2026-12-18T08:22:00Z",
+      "consumed_at": null,
+      "revoked_at": null,
+      "created_at": "2026-12-18T08:21:30Z"
+    }
+  ],
+  "next_cursor": null
+}

@@ -1,23 +1,49 @@
 {
-  "contract": "kyfab-a-owner-slice",
-  "owner": "A",
+  "contract": "kyfab-protocol",
   "version": "0.1.0-w2-draft",
-  "status": "w2-draft",
+  "slices": [
+    {
+      "owner": "A",
+      "version": "0.1.0-w2-draft",
+      "status": "w2-draft",
+      "source": "contracts/openapi/a-control-plane.yaml",
+      "source_sha256": "4261222898dce8f67fe18ca1b746e4b1312ec4cbbc862593e78584a043777efc",
+      "bundle": "generated/openapi/a-control-plane.openapi.json"
+    },
+    {
+      "owner": "C",
+      "version": "0.1.0-w2-draft",
+      "status": "w2-draft",
+      "source": "contracts/openapi/c-work.yaml",
+      "source_sha256": "053abe521fba9608eda030d5e1a903159d51da24eefcde1b3102527d3138733c",
+      "bundle": "generated/openapi/c-work.openapi.json"
+    }
+  ],
   "sources": {
-    "openapi": "contracts/openapi/a-control-plane.yaml",
+    "openapi": [
+      "contracts/openapi/a-control-plane.yaml",
+      "contracts/openapi/c-work.yaml"
+    ],
     "asyncapi": "contracts/asyncapi/platform-events.yaml",
     "fixtures": "contracts/fixtures/index.json"
   },
   "source_sha256": {
-    "contracts/openapi/a-control-plane.yaml": "4261222898dce8f67fe18ca1b746e4b1312ec4cbbc862593e78584a043777efc",
     "contracts/asyncapi/platform-events.yaml": "384b63ad6ace1effe640a3db77141fd1a6cd83da747662bd3b6f870c5a25064d"
   },
   "artifacts": [
-    "generated/openapi/a-control-plane.openapi.json",
     "generated/asyncapi/platform-events.asyncapi.json",
+    "generated/openapi/a-control-plane.openapi.json",
+    "generated/openapi/c-work.openapi.json",
+    "generated/json-schema/AcceptanceMode.schema.json",
     "generated/json-schema/Actor.schema.json",
+    "generated/json-schema/Artifact.schema.json",
+    "generated/json-schema/ArtifactListResponse.schema.json",
     "generated/json-schema/AuditEvent.schema.json",
     "generated/json-schema/AuditEventListResponse.schema.json",
+    "generated/json-schema/AuthorizationDecision.schema.json",
+    "generated/json-schema/AuthorizationDecisionValue.schema.json",
+    "generated/json-schema/AuthorizationScope.schema.json",
+    "generated/json-schema/DocumentPromote.schema.json",
     "generated/json-schema/DomainEventEnvelope.schema.json",
     "generated/json-schema/Enterprise.schema.json",
     "generated/json-schema/EnterpriseProfile.schema.json",
@@ -31,6 +57,25 @@
     "generated/json-schema/ErrorEnvelope.schema.json",
     "generated/json-schema/EventActor.schema.json",
     "generated/json-schema/EventSubject.schema.json",
+    "generated/json-schema/KnowledgeCollection.schema.json",
+    "generated/json-schema/KnowledgeCollectionCreate.schema.json",
+    "generated/json-schema/KnowledgeDocument.schema.json",
+    "generated/json-schema/KnowledgeDocumentRevision.schema.json",
+    "generated/json-schema/KnowledgeDocumentStatus.schema.json",
+    "generated/json-schema/KnowledgeGrant.schema.json",
+    "generated/json-schema/KnowledgeGrantCreate.schema.json",
+    "generated/json-schema/KnowledgeGranteeType.schema.json",
+    "generated/json-schema/KnowledgeMountCreate.schema.json",
+    "generated/json-schema/KnowledgeMountStatus.schema.json",
+    "generated/json-schema/KnowledgeMountUpdate.schema.json",
+    "generated/json-schema/KnowledgeMountVersionMode.schema.json",
+    "generated/json-schema/KnowledgeSearchRequest.schema.json",
+    "generated/json-schema/KnowledgeSearchResponse.schema.json",
+    "generated/json-schema/KnowledgeSearchResult.schema.json",
+    "generated/json-schema/KnowledgeSnapshot.schema.json",
+    "generated/json-schema/KnowledgeSpace.schema.json",
+    "generated/json-schema/KnowledgeSpaceListResponse.schema.json",
+    "generated/json-schema/KnowledgeSpaceOwnerType.schema.json",
     "generated/json-schema/MeProjectSummary.schema.json",
     "generated/json-schema/MeResponse.schema.json",
     "generated/json-schema/MeTeamSummary.schema.json",
@@ -45,7 +90,18 @@
     "generated/json-schema/PermissionDecision.schema.json",
     "generated/json-schema/PermissionQuery.schema.json",
     "generated/json-schema/PermissionResource.schema.json",
+    "generated/json-schema/Project.schema.json",
+    "generated/json-schema/ProjectCreate.schema.json",
+    "generated/json-schema/ProjectCreateResponse.schema.json",
+    "generated/json-schema/ProjectKnowledgeMount.schema.json",
+    "generated/json-schema/ProjectMember.schema.json",
+    "generated/json-schema/ProjectMemberCreate.schema.json",
+    "generated/json-schema/ProjectMemberListResponse.schema.json",
+    "generated/json-schema/ProjectMemberUpdate.schema.json",
     "generated/json-schema/ProjectRole.schema.json",
+    "generated/json-schema/ProjectSettings.schema.json",
+    "generated/json-schema/ProjectStatus.schema.json",
+    "generated/json-schema/ProjectUpdate.schema.json",
     "generated/json-schema/QuotaExceededDetails.schema.json",
     "generated/json-schema/QuotaPolicy.schema.json",
     "generated/json-schema/QuotaPolicyKey.schema.json",
@@ -59,6 +115,30 @@
     "generated/json-schema/RuntimeRegistrationTokenCreate.schema.json",
     "generated/json-schema/SessionExchangeRequest.schema.json",
     "generated/json-schema/SessionRefreshRequest.schema.json",
+    "generated/json-schema/Task.schema.json",
+    "generated/json-schema/TaskAcceptance.schema.json",
+    "generated/json-schema/TaskAcceptanceListResponse.schema.json",
+    "generated/json-schema/TaskAcceptanceStatus.schema.json",
+    "generated/json-schema/TaskAssigneeType.schema.json",
+    "generated/json-schema/TaskAuthorizationStatus.schema.json",
+    "generated/json-schema/TaskCancelCommand.schema.json",
+    "generated/json-schema/TaskCommand.schema.json",
+    "generated/json-schema/TaskComment.schema.json",
+    "generated/json-schema/TaskCommentCreate.schema.json",
+    "generated/json-schema/TaskCommentListResponse.schema.json",
+    "generated/json-schema/TaskCreate.schema.json",
+    "generated/json-schema/TaskDeclineCommand.schema.json",
+    "generated/json-schema/TaskDetail.schema.json",
+    "generated/json-schema/TaskEventData.schema.json",
+    "generated/json-schema/TaskEventType.schema.json",
+    "generated/json-schema/TaskExecutionAuthorization.schema.json",
+    "generated/json-schema/TaskExecutionAuthorizationListResponse.schema.json",
+    "generated/json-schema/TaskListResponse.schema.json",
+    "generated/json-schema/TaskOfferCreate.schema.json",
+    "generated/json-schema/TaskReviewCommand.schema.json",
+    "generated/json-schema/TaskReviewDecision.schema.json",
+    "generated/json-schema/TaskStatus.schema.json",
+    "generated/json-schema/TaskSubmitCommand.schema.json",
     "generated/json-schema/Team.schema.json",
     "generated/json-schema/TeamCreate.schema.json",
     "generated/json-schema/TeamListResponse.schema.json",
@@ -74,9 +154,16 @@
     "generated/json-schema/UserStatus.schema.json"
   ],
   "schemas": [
+    "AcceptanceMode",
     "Actor",
+    "Artifact",
+    "ArtifactListResponse",
     "AuditEvent",
     "AuditEventListResponse",
+    "AuthorizationDecision",
+    "AuthorizationDecisionValue",
+    "AuthorizationScope",
+    "DocumentPromote",
     "DomainEventEnvelope",
     "Enterprise",
     "EnterpriseProfile",
@@ -90,6 +177,25 @@
     "ErrorEnvelope",
     "EventActor",
     "EventSubject",
+    "KnowledgeCollection",
+    "KnowledgeCollectionCreate",
+    "KnowledgeDocument",
+    "KnowledgeDocumentRevision",
+    "KnowledgeDocumentStatus",
+    "KnowledgeGrant",
+    "KnowledgeGrantCreate",
+    "KnowledgeGranteeType",
+    "KnowledgeMountCreate",
+    "KnowledgeMountStatus",
+    "KnowledgeMountUpdate",
+    "KnowledgeMountVersionMode",
+    "KnowledgeSearchRequest",
+    "KnowledgeSearchResponse",
+    "KnowledgeSearchResult",
+    "KnowledgeSnapshot",
+    "KnowledgeSpace",
+    "KnowledgeSpaceListResponse",
+    "KnowledgeSpaceOwnerType",
     "MeProjectSummary",
     "MeResponse",
     "MeTeamSummary",
@@ -104,7 +210,18 @@
     "PermissionDecision",
     "PermissionQuery",
     "PermissionResource",
+    "Project",
+    "ProjectCreate",
+    "ProjectCreateResponse",
+    "ProjectKnowledgeMount",
+    "ProjectMember",
+    "ProjectMemberCreate",
+    "ProjectMemberListResponse",
+    "ProjectMemberUpdate",
     "ProjectRole",
+    "ProjectSettings",
+    "ProjectStatus",
+    "ProjectUpdate",
     "QuotaExceededDetails",
     "QuotaPolicy",
     "QuotaPolicyKey",
@@ -118,6 +235,30 @@
     "RuntimeRegistrationTokenCreate",
     "SessionExchangeRequest",
     "SessionRefreshRequest",
+    "Task",
+    "TaskAcceptance",
+    "TaskAcceptanceListResponse",
+    "TaskAcceptanceStatus",
+    "TaskAssigneeType",
+    "TaskAuthorizationStatus",
+    "TaskCancelCommand",
+    "TaskCommand",
+    "TaskComment",
+    "TaskCommentCreate",
+    "TaskCommentListResponse",
+    "TaskCreate",
+    "TaskDeclineCommand",
+    "TaskDetail",
+    "TaskEventData",
+    "TaskEventType",
+    "TaskExecutionAuthorization",
+    "TaskExecutionAuthorizationListResponse",
+    "TaskListResponse",
+    "TaskOfferCreate",
+    "TaskReviewCommand",
+    "TaskReviewDecision",
+    "TaskStatus",
+    "TaskSubmitCommand",
     "Team",
     "TeamCreate",
     "TeamListResponse",
@@ -131,6 +272,11 @@
     "TokenResponse",
     "UserProfile",
     "UserStatus"
+  ],
+  "typescript_event_schemas": [
+    "DomainEventEnvelope",
+    "OutboxEvent",
+    "TaskEventData"
   ],
   "fixtures": [
     {
@@ -267,10 +413,91 @@
       "name": "inbox",
       "schema": "NotificationListResponse",
       "file": "notifications/inbox.json"
+    },
+    {
+      "name": "project",
+      "schema": "Project",
+      "file": "work/project.json"
+    },
+    {
+      "name": "project-member-list",
+      "schema": "ProjectMemberListResponse",
+      "file": "work/project-members.json"
+    },
+    {
+      "name": "task",
+      "schema": "Task",
+      "file": "work/task.json"
+    },
+    {
+      "name": "task-list",
+      "schema": "TaskListResponse",
+      "file": "work/tasks.json"
+    },
+    {
+      "name": "task-acceptance-list",
+      "schema": "TaskAcceptanceListResponse",
+      "file": "work/task-acceptances.json"
+    },
+    {
+      "name": "task-execution-authorization-list",
+      "schema": "TaskExecutionAuthorizationListResponse",
+      "file": "work/task-execution-authorizations.json"
+    },
+    {
+      "name": "task-comment-list",
+      "schema": "TaskCommentListResponse",
+      "file": "work/task-comments.json"
+    },
+    {
+      "name": "artifact-list",
+      "schema": "ArtifactListResponse",
+      "file": "work/artifacts.json"
+    },
+    {
+      "name": "knowledge-mount",
+      "schema": "ProjectKnowledgeMount",
+      "file": "work/knowledge-mount.json"
+    },
+    {
+      "name": "knowledge-space-list",
+      "schema": "KnowledgeSpaceListResponse",
+      "file": "knowledge/spaces.json"
+    },
+    {
+      "name": "knowledge-collection",
+      "schema": "KnowledgeCollection",
+      "file": "knowledge/collection.json"
+    },
+    {
+      "name": "knowledge-document",
+      "schema": "KnowledgeDocument",
+      "file": "knowledge/document.json"
+    },
+    {
+      "name": "knowledge-document-revision",
+      "schema": "KnowledgeDocumentRevision",
+      "file": "knowledge/document-revision.json"
+    },
+    {
+      "name": "knowledge-search-response",
+      "schema": "KnowledgeSearchResponse",
+      "file": "knowledge/search-response.json"
+    },
+    {
+      "name": "task-event",
+      "schema": "DomainEventEnvelope",
+      "file": "events/task-event.json"
+    },
+    {
+      "name": "task-event-data",
+      "schema": "TaskEventData",
+      "file": "events/task-event-data.json"
     }
   ],
   "notes": [
     "TypeScript outputs are generated by scripts/generate.mjs after this build.",
-    "X-01 contract cut is incomplete until B-19 and C-16 slices are merged."
+    "Cross-slice component references are resolved into each bundle by this build; slices never redefine shared components.",
+    "X-01 contract cut is complete once every declared slice has merged; B-19 is still pending at this revision."
   ]
 }

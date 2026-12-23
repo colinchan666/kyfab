@@ -134,6 +134,86 @@
       "name": "inbox",
       "schema": "NotificationListResponse",
       "file": "notifications/inbox.json"
+    },
+    {
+      "name": "project",
+      "schema": "Project",
+      "file": "work/project.json"
+    },
+    {
+      "name": "project-member-list",
+      "schema": "ProjectMemberListResponse",
+      "file": "work/project-members.json"
+    },
+    {
+      "name": "task",
+      "schema": "Task",
+      "file": "work/task.json"
+    },
+    {
+      "name": "task-list",
+      "schema": "TaskListResponse",
+      "file": "work/tasks.json"
+    },
+    {
+      "name": "task-acceptance-list",
+      "schema": "TaskAcceptanceListResponse",
+      "file": "work/task-acceptances.json"
+    },
+    {
+      "name": "task-execution-authorization-list",
+      "schema": "TaskExecutionAuthorizationListResponse",
+      "file": "work/task-execution-authorizations.json"
+    },
+    {
+      "name": "task-comment-list",
+      "schema": "TaskCommentListResponse",
+      "file": "work/task-comments.json"
+    },
+    {
+      "name": "artifact-list",
+      "schema": "ArtifactListResponse",
+      "file": "work/artifacts.json"
+    },
+    {
+      "name": "knowledge-mount",
+      "schema": "ProjectKnowledgeMount",
+      "file": "work/knowledge-mount.json"
+    },
+    {
+      "name": "knowledge-space-list",
+      "schema": "KnowledgeSpaceListResponse",
+      "file": "knowledge/spaces.json"
+    },
+    {
+      "name": "knowledge-collection",
+      "schema": "KnowledgeCollection",
+      "file": "knowledge/collection.json"
+    },
+    {
+      "name": "knowledge-document",
+      "schema": "KnowledgeDocument",
+      "file": "knowledge/document.json"
+    },
+    {
+      "name": "knowledge-document-revision",
+      "schema": "KnowledgeDocumentRevision",
+      "file": "knowledge/document-revision.json"
+    },
+    {
+      "name": "knowledge-search-response",
+      "schema": "KnowledgeSearchResponse",
+      "file": "knowledge/search-response.json"
+    },
+    {
+      "name": "task-event",
+      "schema": "DomainEventEnvelope",
+      "file": "events/task-event.json"
+    },
+    {
+      "name": "task-event-data",
+      "schema": "TaskEventData",
+      "file": "events/task-event-data.json"
     }
   ]
 }

@@ -1,0 +1,13 @@
+{
+  "id": "0193f60f-0600-7c00-8000-000000000001",
+  "enterprise_id": "0193f60f-0600-73ba-8dba-25e5d557e71d",
+  "collection_id": "0193f60f-0600-7b00-8000-000000000001",
+  "name": "acme-payment-provider-contract.md",
+  "status": "ready",
+  "created_by": {
+    "type": "user",
+    "id": "0193f60f-0600-782e-a20d-ac88d8caede3"
+  },
+  "created_at": "2026-12-18T08:05:00Z",
+  "updated_at": "2026-12-18T08:06:00Z"
+}

@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/c/0.1.0-w2-draft/KnowledgeGrantCreate.schema.json",
+  "title": "KnowledgeGrantCreate",
+  "$defs": {
+    "KnowledgeGrantCreate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "grantee_type",
+        "grantee_id"
+      ],
+      "properties": {
+        "grantee_type": {
+          "$ref": "#/$defs/KnowledgeGranteeType"
+        },
+        "grantee_id": {
+          "type": "string",
+          "format": "uuid"
+        }
+      }
+    },
+    "KnowledgeGranteeType": {
+      "type": "string",
+      "enum": [
+        "user",
+        "agent"
+      ]
+    }
+  },
+  "$ref": "#/$defs/KnowledgeGrantCreate"
+}

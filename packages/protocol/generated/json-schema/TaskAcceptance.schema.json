@@ -1,0 +1,121 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/c/0.1.0-w2-draft/TaskAcceptance.schema.json",
+  "title": "TaskAcceptance",
+  "$defs": {
+    "AcceptanceMode": {
+      "type": "string",
+      "enum": [
+        "auto",
+        "manual"
+      ]
+    },
+    "TaskAcceptance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "enterprise_id",
+        "project_id",
+        "task_id",
+        "actor_type",
+        "actor_id",
+        "mode",
+        "status",
+        "offered_at",
+        "created_at",
+        "updated_at"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "enterprise_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "project_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "task_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "actor_type": {
+          "$ref": "#/$defs/TaskAssigneeType"
+        },
+        "actor_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "mode": {
+          "$ref": "#/$defs/AcceptanceMode"
+        },
+        "status": {
+          "$ref": "#/$defs/TaskAcceptanceStatus"
+        },
+        "offered_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "expires_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "accepted_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "declined_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 500
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "TaskAcceptanceStatus": {
+      "type": "string",
+      "description": "One offer/acceptance attempt; a task keeps at most one offered/accepted record.",
+      "enum": [
+        "offered",
+        "accepted",
+        "declined",
+        "expired",
+        "superseded"
+      ]
+    },
+    "TaskAssigneeType": {
+      "type": "string",
+      "enum": [
+        "user",
+        "agent"
+      ]
+    }
+  },
+  "$ref": "#/$defs/TaskAcceptance"
+}

@@ -152,6 +152,8 @@
 
 所有命令都带 `expected_version`；状态迁移成功后返回最新 Task。仅人工用户能调用审批/验收/取消命令；Agent 通过 A2A 消息表达受理、拒绝或进度，不能调用这些人类命令。
 
+Task/Acceptance/Authorization/评论/产物结构和 `task.*` 领域事件 payload 定义在 [`c-work.yaml`](../../packages/protocol/contracts/openapi/c-work.yaml)（C 契约切片，W2 草案）。
+
 ### 3.5 Run、工具审批和收件箱
 
 | Method | Path | 作用 | 主要 actor |
@@ -179,6 +181,8 @@
 | `POST` | `/projects/{project_id}/knowledge/search` | 项目内知识检索（带权限过滤） | 项目成员或带 Run Token 的 Agent |
 
 知识接口不允许 Agent 直接写团队/企业空间；Agent 的个人草案写入走 MCP 工具，默认只有所有者可见。项目知识挂载不复制文档。
+
+本节接口的结构定义在 [`c-work.yaml`](../../packages/protocol/contracts/openapi/c-work.yaml)（C 契约切片，W2 草案）。
 
 ### 3.7 权限 Query 与 Guard（A-05 首切片）
 

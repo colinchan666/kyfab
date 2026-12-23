@@ -255,3 +255,98 @@ def test_implemented_a06_runtime_registration_route_is_published() -> None:
         actual["paths"][path]["post"]["operationId"]
         == contract["paths"][path]["post"]["operationId"]
     )
+
+
+def test_c_contract_covers_the_work_and_knowledge_surface() -> None:
+    contract = json.loads(
+        (PROTOCOL_ROOT / "generated" / "openapi" / "c-work.openapi.json").read_text()
+    )
+    paths = contract["paths"]
+
+    assert contract["info"]["x-contract-owner"] == "C"
+    assert "/api/v1/teams/{team_id}/projects" in paths
+    assert "/api/v1/projects/{project_id}" in paths
+    assert "/api/v1/projects/{project_id}/members" in paths
+    assert "/api/v1/projects/{project_id}/members/{user_id}" in paths
+    assert "/api/v1/projects/{project_id}/audit-events" in paths
+    assert "/api/v1/projects/{project_id}/tasks" in paths
+    assert "/api/v1/projects/{project_id}/tasks/{task_id}" in paths
+    assert "/api/v1/projects/{project_id}/tasks/{task_id}/offers" in paths
+    assert "/api/v1/projects/{project_id}/tasks/{task_id}/accept" in paths
+    assert "/api/v1/projects/{project_id}/tasks/{task_id}/decline" in paths
+    assert "/api/v1/projects/{project_id}/tasks/{task_id}/start" in paths
+    assert "/api/v1/projects/{project_id}/tasks/{task_id}/submit" in paths
+    assert "/api/v1/projects/{project_id}/tasks/{task_id}/review" in paths
+    assert "/api/v1/projects/{project_id}/tasks/{task_id}/cancel" in paths
+    assert "/api/v1/projects/{project_id}/tasks/{task_id}/acceptances" in paths
+    assert "/api/v1/projects/{project_id}/tasks/{task_id}/execution-authorizations" in paths
+    decision = "/api/v1/projects/{project_id}/execution-authorizations/{authorization_id}/decision"
+    assert decision in paths
+    assert "/api/v1/projects/{project_id}/tasks/{task_id}/comments" in paths
+    assert "/api/v1/projects/{project_id}/knowledge-mounts" in paths
+    assert "/api/v1/projects/{project_id}/knowledge-mounts/{mount_id}" in paths
+    assert "/api/v1/knowledge/spaces" in paths
+    assert "/api/v1/knowledge/spaces/{space_id}/collections" in paths
+    assert "/api/v1/knowledge/collections/{collection_id}/documents" in paths
+    assert "/api/v1/knowledge/collections/{collection_id}/snapshots" in paths
+    assert "/api/v1/knowledge/collections/{collection_id}/grants" in paths
+    assert "/api/v1/knowledge/documents/{document_id}/revisions" in paths
+    assert "/api/v1/knowledge/documents/{document_id}/promote" in paths
+    assert "/api/v1/projects/{project_id}/knowledge/search" in paths
+
+
+def test_contract_slices_never_redefine_shared_components() -> None:
+    import yaml
+
+    a_source = yaml.safe_load(
+        (PROTOCOL_ROOT / "contracts" / "openapi" / "a-control-plane.yaml").read_text()
+    )
+    c_source = yaml.safe_load((PROTOCOL_ROOT / "contracts" / "openapi" / "c-work.yaml").read_text())
+    a_schemas = set(a_source["components"]["schemas"])
+    c_schemas = set(c_source["components"]["schemas"])
+    # Shared schemas stay owned by A; C only references them.
+    assert not a_schemas & c_schemas
+
+    # The resolved bundle injects shared components so it is standalone-valid;
+    # injection is need-based, so only the components C references appear.
+    bundle = json.loads(
+        (PROTOCOL_ROOT / "generated" / "openapi" / "c-work.openapi.json").read_text()
+    )
+    bundle_schemas = set(bundle["components"]["schemas"])
+    assert c_schemas <= bundle_schemas
+    assert bundle_schemas - c_schemas <= a_schemas
+    assert {"ErrorEnvelope", "ErrorDetail", "Actor", "ProjectRole", "UserProfile"} <= (
+        bundle_schemas - c_schemas
+    )
+
+
+def test_manifest_lists_every_slice_and_event_schema() -> None:
+    manifest = json.loads((PROTOCOL_ROOT / "generated" / "manifest.json").read_text())
+    owners = {slice["owner"] for slice in manifest["slices"]}
+    assert owners == {"A", "C"}
+    assert "TaskEventData" in manifest["typescript_event_schemas"]
+
+
+def test_task_event_data_covers_every_documented_transition() -> None:
+    schema = json.loads(
+        (PROTOCOL_ROOT / "generated" / "json-schema" / "TaskEventType.schema.json").read_text()
+    )
+    event_types = set(schema["$defs"]["TaskEventType"]["enum"])
+    # docs/architecture/state-machines.md section 1.2 transition events.
+    assert event_types == {
+        "task.offered",
+        "task.accepted",
+        "task.acceptance_declined",
+        "task.offer_expired",
+        "task.cancelled",
+        "task.authorization_requested",
+        "task.execution_authorized",
+        "task.execution_rejected",
+        "task.execution_authorization_expired",
+        "task.started",
+        "task.execution_revoked",
+        "task.execution_failed",
+        "task.submitted",
+        "task.review_approved",
+        "task.review_returned",
+    }

@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/c/0.1.0-w2-draft/TaskEventData.schema.json",
+  "title": "TaskEventData",
+  "$defs": {
+    "TaskEventData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "task_id",
+        "project_id",
+        "from_state",
+        "to_state",
+        "state_version"
+      ],
+      "description": "Event-specific data for task.* events on the shared domain-event stream.",
+      "properties": {
+        "task_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "project_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "from_state": {
+          "$ref": "#/$defs/TaskStatus"
+        },
+        "to_state": {
+          "$ref": "#/$defs/TaskStatus"
+        },
+        "state_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "acceptance_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "authorization_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "assignee_type": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "user",
+            "agent",
+            null
+          ]
+        },
+        "assignee_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "decision": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "approve",
+            "reject",
+            "return",
+            null
+          ]
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 500
+        }
+      }
+    },
+    "TaskStatus": {
+      "type": "string",
+      "description": "Task lifecycle state per docs/architecture/state-machines.md.",
+      "enum": [
+        "open",
+        "offered",
+        "accepted",
+        "pending_authorization",
+        "authorized",
+        "in_progress",
+        "in_review",
+        "done",
+        "cancelled"
+      ]
+    }
+  },
+  "$ref": "#/$defs/TaskEventData"
+}
