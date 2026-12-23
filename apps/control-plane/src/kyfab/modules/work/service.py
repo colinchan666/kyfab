@@ -540,9 +540,11 @@ class TaskStateMachineService:
         data: dict[str, Any] = {}
         if authorization is not None:
             if authorization.status == AUTHORIZATION_APPROVED:
+                # state_version only bumps on a real status transition; a
+                # consumed authorization is unchanged by this failure.
                 authorization.status = AUTHORIZATION_REVOKED
                 authorization.revoked_at = _utcnow()
-            authorization.state_version += 1
+                authorization.state_version += 1
             data["authorization_id"] = authorization.id
         if acceptance is not None and supersede_acceptance(acceptance):
             data["acceptance_id"] = acceptance.id

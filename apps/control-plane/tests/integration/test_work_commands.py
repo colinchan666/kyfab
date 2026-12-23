@@ -602,7 +602,9 @@ async def _run_two_execution_cycles(settings: Settings, enterprise_id: str, owne
                 select(TaskExecutionAuthorization).where(TaskExecutionAuthorization.id == second.id)
             )
             assert row is not None
-            assert row.state_version == 3  # created(1) + consumed(2) + failed(3)
+            assert row.state_version == 3
+            # created(1) + approved(2) + consumed(3); a consumed row is not
+            # bumped again by the failure, so it stays at 3.
             old = await session.scalar(
                 select(TaskExecutionAuthorization).where(TaskExecutionAuthorization.id == first.id)
             )
