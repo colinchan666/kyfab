@@ -926,3 +926,21 @@ def test_mock_c_knowledge_spaces_mounts_and_search() -> None:
             json={"query": "idempotent", "collection_ids": [collection.json()["id"]]},
         )
         assert unmounted.status_code == 403
+
+
+def test_mock_task_policy_is_a_subset_of_the_c01_tables() -> None:
+    """The mock must not keep a second copy of the C-01 policy tables.
+
+    The mock imports TASK_COMMAND_POLICIES / EVENT_TARGET_STATE from
+    kyfab.modules.work.state_machine; this guard fails loudly if anyone
+    reintroduces a hand-copied table or a mock-only event that the control
+    plane does not emit.
+    """
+
+    from kyfab.modules.work import state_machine as c01
+
+    assert mock_server.TASK_COMMAND_POLICIES is c01.TASK_COMMAND_POLICIES
+    assert mock_server.EVENT_TARGET_STATE is c01.EVENT_TARGET_STATE
+
+    # Every mock guard flag must name a command that exists in C-01.
+    assert set(mock_server.MOCK_COMMAND_GUARDS) <= set(c01.TASK_COMMAND_POLICIES)

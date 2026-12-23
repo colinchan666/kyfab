@@ -262,7 +262,7 @@ def test_unknown_commands_and_events_are_programmer_errors() -> None:
 
 def test_human_only_commands_reject_agent_actors() -> None:
     agent = TaskActor(type="agent", id="0193f60f-0600-7200-8000-000000000003")
-    for command in ("review", "cancel", "decide"):
+    for command in ("review", "cancel", "decide", "start", "submit"):
         with pytest.raises(DomainError) as error:
             TaskStateMachineService._require_human(agent, command)
         assert error.value.code == "forbidden"
