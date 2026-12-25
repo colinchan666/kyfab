@@ -599,3 +599,54 @@ def test_b_run_event_type_is_machine_bound_to_its_data_payload() -> None:
                 f"RunEvent type={other_type!r} wrongly accepted the "
                 f"{event_type!r} payload"
             )
+
+
+OPENAPI_SOURCE_FILES = [
+    "a-control-plane.yaml",
+    "b-agent.yaml",
+    "c-work.yaml",
+]
+
+
+def test_all_of_branches_never_close_the_object() -> None:
+    """interface-contracts.md: allOf branches constrain only their own fields.
+
+    A closed branch (additionalProperties: false) applied to the full
+    instance rejects every envelope field the branch did not declare —
+    the failure mode hit twice in review (field inheritance, then the
+    RunEvent carriers). This walks every allOf branch in every slice and
+    fails on any branch that closes the object.
+    """
+    for source_file in OPENAPI_SOURCE_FILES:
+        source = yaml.safe_load(
+            (PROTOCOL_ROOT / "contracts" / "openapi" / source_file).read_text()
+        )
+        schemas = source["components"]["schemas"]
+        for schema_name, definition in schemas.items():
+            branches = definition.get("allOf")
+            if not branches:
+                continue
+            for index, branch in enumerate(branches):
+                if not isinstance(branch, dict):
+                    continue
+                assert branch.get("additionalProperties") is not False, (
+                    f"{schema_name}.allOf[{index}] in {source_file} closes the "
+                    "object: allOf branches are validated independently, so a "
+                    "closed branch rejects every field it does not declare. "
+                    "Constrain only the branch's own fields and let the "
+                    "owning schema declare additionalProperties: false."
+                )
+                # A $ref branch resolves to another schema; that schema may
+                # itself be closed, which has the same effect.
+                ref = branch.get("$ref")
+                if ref:
+                    ref_name = ref.split("/")[-1]
+                    ref_schema = schemas.get(ref_name)
+                    if ref_schema is not None:
+                        assert ref_schema.get("additionalProperties") is not False, (
+                            f"{schema_name}.allOf[{index}] in {source_file} "
+                            f"references closed schema {ref_name}: allOf "
+                            "branches are validated independently, so the "
+                            "closed branch rejects every field it does not "
+                            "declare."
+                        )
