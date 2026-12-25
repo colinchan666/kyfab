@@ -6,7 +6,7 @@
   "force_killed_after_timeout": false,
   "interrupted_during_active_step": true,
   "event_count": 6,
-  "session_id": "session-34c70556-3cf0-4748-a355-3b7166612c75",
+  "session_id": "session-9a76caa1-2fd6-40b4-b745-d8fb0ddf3c4a",
   "interrupted_event_types": [
     "session",
     "status",
@@ -19,7 +19,7 @@
   "error_events_after_interrupt": [
     {
       "type": "error",
-      "message": "session \"session-34c70556-3cf0-4748-a355-3b7166612c75\": flush on a closed handle"
+      "message": "session \"session-9a76caa1-2fd6-40b4-b745-d8fb0ddf3c4a\": flush on a closed handle"
     }
   ],
   "resume": {

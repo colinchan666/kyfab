@@ -142,10 +142,13 @@ def scenario_artifact() -> dict:
 def _stream_until_first_tool_call(proc, deadline_seconds: float = 120.0):
     """Read stdout lines until the first tool_call event is observed.
 
-    Returns (lines, saw_tool_call). Reads raw byte chunks with os.read
-    behind a selector: readiness never turns into a blocking readline()
-    waiting for a newline, so a child that emits a partial line and
-    goes silent still returns at the deadline.
+    Returns (lines, saw_tool_call, pending). Reads raw byte chunks with
+    os.read behind a selector: readiness never turns into a blocking
+    readline() waiting for a newline, so a child that emits a partial
+    line and goes silent still returns at the deadline. `pending` is
+    the unconsumed byte tail read past the first tool_call (the caller
+    must prepend it to the communicate() remainder so no bytes are
+    lost).
     """
     import selectors
 
@@ -169,20 +172,21 @@ def _stream_until_first_tool_call(proc, deadline_seconds: float = 120.0):
                 raw_line, buffer = buffer.split(b"\n", 1)
                 line = raw_line.decode("utf-8", errors="replace")
                 if line.strip():
-                    lines.append(line)
+                    lines.append(line + "\n")
                     try:
                         event = json.loads(line)
                     except json.JSONDecodeError:
                         continue
                     if event.get("type") == "tool_call":
                         saw_tool_call = True
-                        return lines, saw_tool_call
+                        return lines, saw_tool_call, buffer
         # flush a trailing partial line
         if buffer:
             lines.append(buffer.decode("utf-8", errors="replace"))
+            buffer = b""
     finally:
         selector.close()
-    return lines, saw_tool_call
+    return lines, saw_tool_call, buffer
 
 
 def scenario_cancel_and_resume() -> dict:
@@ -206,7 +210,7 @@ def scenario_cancel_and_resume() -> dict:
         stderr=subprocess.PIPE,
         text=True,
     )
-    pre_interrupt_lines, interrupted_during_active_step = (
+    pre_interrupt_lines, interrupted_during_active_step, pending = (
         _stream_until_first_tool_call(proc)
     )
     received_sigint = interrupted_during_active_step
@@ -219,7 +223,12 @@ def scenario_cancel_and_resume() -> dict:
         force_killed = True
         proc.kill()
         stdout, stderr = proc.communicate()
-    stdout = "".join(pre_interrupt_lines) + stdout
+    # communicate() on the text-mode pipe and the raw pending tail must be
+    # reassembled in order: reader lines, then bytes already read past the
+    # tool_call, then everything written after the signal.
+    stdout = "".join(pre_interrupt_lines) + pending.decode(
+        "utf-8", errors="replace"
+    ) + stdout
     events = _parse_events(stdout)
     session_id = next(
         (e.get("sessionId") for e in events if e.get("type") == "session"), None
