@@ -6,6 +6,7 @@
     "AgentDetail": {
       "type": "object",
       "additionalProperties": false,
+      "description": "Agent plus its full version history. Field-parity with Agent is\nasserted by test_contracts.py: flattened on purpose because the\ncontract-wide additionalProperties: false rule (unknown fields\nare rejected) does not compose with allOf inheritance in JSON\nSchema semantics.\n",
       "required": [
         "id",
         "enterprise_id",
@@ -47,7 +48,8 @@
             "string",
             "null"
           ],
-          "format": "uuid"
+          "format": "uuid",
+          "description": "Newest immutable version; null only before the first version exists."
         },
         "versions": {
           "type": "array",

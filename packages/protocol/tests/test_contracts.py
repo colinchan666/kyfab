@@ -331,6 +331,42 @@ def test_manifest_lists_every_slice_and_event_schema() -> None:
     assert "MessageEventData" in manifest["typescript_event_schemas"]
 
 
+def test_detail_schemas_stay_field_synced_with_their_base_schemas() -> None:
+    """Detail schemas flatten their base on purpose.
+
+    The contract-wide additionalProperties: false rule (unknown fields are
+    rejected) does not compose with allOf inheritance in JSON Schema
+    semantics, so Agent/AgentDetail style pairs are flattened duplicates.
+    This test turns field drift between such pairs into a CI failure.
+    """
+    pairs = [
+        ("b-agent.yaml", "AgentDetail", "Agent", {"versions"}),
+        ("c-work.yaml", "TaskDetail", "Task", None),
+        ("a-control-plane.yaml", "EnterpriseUser", "UserProfile", None),
+    ]
+    for source_file, detail, base, expected_extra in pairs:
+        source = yaml.safe_load(
+            (PROTOCOL_ROOT / "contracts" / "openapi" / source_file).read_text()
+        )
+        schemas = source["components"]["schemas"]
+        detail_props = schemas[detail]["properties"]
+        base_props = schemas[base]["properties"]
+        common = set(base_props) & set(detail_props)
+        assert common == set(base_props), (
+            f"{detail} is missing base fields {sorted(set(base_props) - common)}; "
+            f"keep it a flattened superset of {base}"
+        )
+        for name in sorted(common):
+            assert detail_props[name] == base_props[name], (
+                f"{detail}.{name} drifted from {base}.{name} in {source_file}"
+            )
+        extra = set(detail_props) - set(base_props)
+        if expected_extra is not None:
+            assert extra == expected_extra, (
+                f"{detail} extra fields {sorted(extra)} != {sorted(expected_extra)}"
+            )
+
+
 def test_run_event_data_covers_every_documented_transition() -> None:
     schema = json.loads(
         (PROTOCOL_ROOT / "generated" / "json-schema" / "RunEventType.schema.json").read_text()

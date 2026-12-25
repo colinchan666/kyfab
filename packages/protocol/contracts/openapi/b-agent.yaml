@@ -724,6 +724,12 @@ components:
     AgentDetail:
       type: object
       additionalProperties: false
+      description: |
+        Agent plus its full version history. Field-parity with Agent is
+        asserted by test_contracts.py: flattened on purpose because the
+        contract-wide additionalProperties: false rule (unknown fields
+        are rejected) does not compose with allOf inheritance in JSON
+        Schema semantics.
       required: [id, enterprise_id, owner_user_id, name, description, status, versions, created_at, updated_at]
       properties:
         id:
@@ -747,6 +753,7 @@ components:
         latest_version_id:
           type: [string, "null"]
           format: uuid
+          description: Newest immutable version; null only before the first version exists.
         versions:
           type: array
           description: Full version history in ascending version_no order.

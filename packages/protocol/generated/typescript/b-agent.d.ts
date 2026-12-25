@@ -373,6 +373,13 @@ export interface components {
             description?: string;
             status?: components["schemas"]["AgentStatus"];
         };
+        /**
+         * @description Agent plus its full version history. Field-parity with Agent is
+         *     asserted by test_contracts.py: flattened on purpose because the
+         *     contract-wide additionalProperties: false rule (unknown fields
+         *     are rejected) does not compose with allOf inheritance in JSON
+         *     Schema semantics.
+         */
         AgentDetail: {
             /** Format: uuid */
             id: string;
@@ -383,7 +390,10 @@ export interface components {
             name: string;
             description: string;
             status: components["schemas"]["AgentStatus"];
-            /** Format: uuid */
+            /**
+             * Format: uuid
+             * @description Newest immutable version; null only before the first version exists.
+             */
             latest_version_id?: string | null;
             /** @description Full version history in ascending version_no order. */
             versions: components["schemas"]["AgentVersion"][];
