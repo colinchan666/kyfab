@@ -123,12 +123,26 @@ function nextMessageId(): string {
 const COMMAND_RETENTION_MS = 24 * 60 * 60 * 1_000;
 
 /**
- * Safety valve for the command-id caches: retention normally bounds
- * them; this caps a pathological command rate within one window. It
- * must stay far above any legitimate burst (the review scenario of
- * 257 distinct leases must all remain dedupable).
+ * Contract-declared dedup capacity bound (IND-03 round 3). The
+ * GatewayFrame contract states the node keeps dedup state for 24
+ * hours and at most this many distinct commands within the window;
+ * a replay of a command beyond the capacity bound may re-execute,
+ * and the control plane (B-04) must treat it as it would a
+ * post-window replay (reconcile via run_already_active). Single-run
+ * nodes never approach this bound (each command's run finishes well
+ * inside the window).
  */
 const COMMAND_CACHE_LIMIT = 4_096;
+
+/**
+ * The minimum a server command_id must satisfy to be ackable at all:
+ * present and non-empty (GatewayFrame.command_id / GatewayCommandAck
+ * command_id are minLength: 1 strings).
+ */
+function commandIdOf(frame: GatewayFrame): string | null {
+  const id = frame.command_id;
+  return typeof id === "string" && id.length > 0 ? id : null;
+}
 
 /** Contract maxLength for GatewayRunCancelled.reason. */
 const REASON_LIMIT = 500;
@@ -205,12 +219,12 @@ export class BridgeSession {
    * start entry, and a worker lease without an authorization id is
    * rejected before any process starts. Returns the ack frame when
    * rejected, null when the lease is accepted. A lease without a
-   * command_id cannot be acked and is refused (IND-02 round 2).
+   * non-empty command_id cannot be acked and is refused (IND-02).
    */
   checkLease(lease: GatewayFrame): GatewayFrame | null {
     if (lease.type !== "run.lease") return null;
-    const commandId = lease.command_id ?? undefined;
-    if (commandId === undefined) {
+    const commandId = commandIdOf(lease);
+    if (commandId === null) {
       this.reportProtocolError("run.lease without command_id: refused (GatewayCommandAck requires a non-empty command_id)");
       return null;
     }
@@ -299,13 +313,13 @@ export class BridgeSession {
    */
   async handleLease(lease: GatewayFrame): Promise<void> {
     const payload = lease.payload as unknown as RunLeasePayload;
-    const commandId = lease.command_id ?? undefined;
-    // Command-id guard (IND-02 round 2): B-19 commands carry a
-    // command_id and GatewayCommandAck requires a non-empty string
-    // command_id — a lease without one can neither be acked nor
-    // executed, so it is refused with a recorded protocol error and
-    // no command.ack frame at all.
-    if (commandId === undefined) {
+    const commandId = commandIdOf(lease);
+    // Command-id guard (IND-02): B-19 commands carry a command_id and
+    // GatewayCommandAck requires a non-empty string command_id — a
+    // lease whose command_id is missing or empty can neither be acked
+    // nor executed, so it is refused with a recorded protocol error
+    // and no command.ack frame at all.
+    if (commandId === null) {
       this.reportProtocolError("run.lease without command_id: refused (GatewayCommandAck requires a non-empty command_id)");
       return;
     }
@@ -390,10 +404,11 @@ export class BridgeSession {
       reason_code?: string | null;
       detail?: string | null;
     };
-    const commandId = cancel.command_id ?? undefined;
-    // Command-id guard (IND-02 round 2): same rule as handleLease — a
-    // command without command_id can neither be acked nor executed.
-    if (commandId === undefined) {
+    const commandId = commandIdOf(cancel);
+    // Command-id guard (IND-02): same rule as handleLease — a command
+    // whose command_id is missing or empty can neither be acked nor
+    // executed.
+    if (commandId === null) {
       this.reportProtocolError("run.cancel without command_id: refused (GatewayCommandAck requires a non-empty command_id)");
       return;
     }
@@ -433,8 +448,8 @@ export class BridgeSession {
   /**
    * Dispatch a server-originated command frame. Unknown command types
    * are rejected with their ack rather than silently dropped; commands
-   * without a command_id are refused without an ack (IND-02 round 2:
-   * GatewayCommandAck cannot express them).
+   * whose command_id is missing or empty are refused without an ack
+   * (IND-02: GatewayCommandAck cannot express them).
    */
   async handleCommand(frame: GatewayFrame): Promise<void> {
     switch (frame.type) {
@@ -445,8 +460,8 @@ export class BridgeSession {
         await this.handleCancel(frame);
         return;
       default: {
-        const commandId = frame.command_id ?? undefined;
-        if (commandId === undefined) {
+        const commandId = commandIdOf(frame);
+        if (commandId === null) {
           this.reportProtocolError(`${frame.type} without command_id: refused (GatewayCommandAck requires a non-empty command_id)`);
           return;
         }

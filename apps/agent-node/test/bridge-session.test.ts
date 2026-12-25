@@ -466,6 +466,52 @@ test("a command without command_id is refused and never emits an illegal ack (IN
   assert.equal(errors.length, 3);
 });
 
+test("an empty-string command_id is refused exactly like a missing one (IND-02 round 3)", async () => {
+  // GatewayFrame.command_id and GatewayCommandAck.command_id are
+  // minLength: 1 strings; "" is as unackable as null.
+  const driver = new FakeDriver();
+  const frames: GatewayFrame[] = [];
+  const errors: string[] = [];
+  const session = new BridgeSession(driver, {
+    sendFrame: (f) => frames.push(f),
+    onProtocolError: (m) => errors.push(m),
+  });
+  const lease = leaseFrame("auth-1");
+  (lease as { command_id?: string | null }).command_id = "";
+  await session.handleLease(lease);
+  assert.equal(frames.length, 0, "no ack for an empty command_id");
+  assert.equal(driver.spec, null, "no run for an empty command_id");
+  assert.ok(errors.some((m) => m.includes("run.lease without command_id")));
+
+  await session.handleCommand({
+    protocol_version: 1,
+    message_id: "m-c2",
+    type: "run.cancel",
+    command_id: "",
+    correlation_id: null,
+    payload: { run_id: "run-1", reason_code: "owner_abort" },
+  });
+  await session.handleCommand({
+    protocol_version: 1,
+    message_id: "m-x2",
+    type: "message.deliver",
+    command_id: "",
+    correlation_id: null,
+    payload: {},
+  });
+  assert.equal(frames.length, 0, "no ack on any entry point for an empty command_id");
+  assert.equal(
+    errors.filter((m) => m.includes("without command_id")).length,
+    3,
+    "all three entry points report the refusal",
+  );
+  // checkLease (the worker-lease guard path) refuses empty ids too
+  const guarded = leaseFrame(null); // worker lease without authorization
+  (guarded as { command_id?: string | null }).command_id = "";
+  assert.equal(session.checkLease(guarded), null);
+  assert.equal(frames.length, 0);
+});
+
 test("the run.cancel reason_code and detail are carried into the run.cancelled frame (IND-04)", async () => {
   const driver = new FakeDriver();
   let release: () => void = () => {};
@@ -591,4 +637,30 @@ test("command dedup state expires with the retention window, not a fixed count (
   assert.notEqual(rebuilt, first, "an expired dedup entry is rebuilt, not replayed");
   // and the next command is still live
   assert.equal(session.ackCommand("cmd-next", "ok"), session.ackCommand("cmd-next", "ok"));
+});
+
+test("the dedup capacity bound is contract-declared and only reached past 4096 commands (IND-03 round 3)", async () => {
+  // The GatewayFrame contract declares the dedup window as 24 hours
+  // and at most 4096 distinct commands; the review scenario (257
+  // distinct commands) is comfortably inside. Beyond the bound the
+  // control plane must treat a replay as a first delivery — this
+  // documents the behavior the code implements, at a scale the test
+  // exercises via ackCommand (the driver path is identical).
+  const driver = new FakeDriver();
+  const { session, frames } = sessionWith(driver);
+  const first = session.ackCommand("cmd-first", "ok");
+  for (let i = 0; i < 4_096; i += 1) {
+    session.ackCommand(`cmd-bulk-${i}`, "ok");
+  }
+  // cmd-first exceeded the capacity bound and was evicted: its replay
+  // re-enters as a fresh command (contract: beyond-window/bound
+  // replays reconcile via the guards, not the cache).
+  const replay = session.ackCommand("cmd-first", "ok");
+  assert.notEqual(replay, first, "past the declared capacity bound, dedup state is gone");
+  // bulk commands still live in the window keep their dedup entries
+  assert.equal(
+    session.ackCommand("cmd-bulk-0", "ok"),
+    session.ackCommand("cmd-bulk-0", "ok"),
+  );
+  assert.equal(frames.length, 0, "acks are cached, not sent by ackCommand");
 });

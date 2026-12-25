@@ -15,7 +15,7 @@
       "version": "0.1.0-w2-draft",
       "status": "w2-draft",
       "source": "contracts/openapi/b-agent.yaml",
-      "source_sha256": "933d63c4023554175c583a1d5549000677e3b9871fa6e46c554c1e8fdf795aa2",
+      "source_sha256": "cd88c48a15ec26980a1ed226198010c04d6d0aab81385eed8346703266159aa6",
       "bundle": "generated/openapi/b-agent.openapi.json"
     },
     {

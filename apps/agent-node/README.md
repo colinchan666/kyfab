@@ -40,10 +40,12 @@ network are required. Real-CLI evidence stays in `poc/evidence/`.
   payload schema.
 - The `(type, data)` pair of every emitted run event validates against
   the `RunEventDataUnion` carriers.
-- Commands without a `command_id` are refused without an ack
-  (`GatewayCommandAck` requires a non-empty id); duplicate command ids
-  are deduplicated within the 24h retention window the
-  `GatewayFrame` contract documents (aligned with the max lease TTL).
+- Commands without a non-empty `command_id` (null or `""`) are refused
+  without an ack (`GatewayCommandAck` requires a minLength-1 id);
+  duplicate command ids are deduplicated within the contract-declared
+  window (24 hours, at most 4096 distinct commands per node process),
+  after which the control plane reconciles replays via the
+  run-already-active guard.
 - Tool approvals are decided at the kyfab MCP/permission layer (ADR
   0005 boundary): the headless surface has no approval-response
   channel, so the bridge never expects an interactive DSH approval.
