@@ -877,7 +877,7 @@ export interface components {
          *     authenticated WebSocket at /api/v1/agent-gateway.
          * @enum {string}
          */
-        GatewayFrameType: "node.hello" | "node.welcome" | "node.heartbeat" | "run.started" | "run.event" | "run.completed" | "run.failed" | "message.send" | "run.lease" | "run.cancel" | "tool_approval.decision" | "message.deliver" | "command.ack";
+        GatewayFrameType: "node.hello" | "node.welcome" | "node.heartbeat" | "run.started" | "run.event" | "run.completed" | "run.cancelled" | "run.failed" | "message.send" | "run.lease" | "run.cancel" | "tool_approval.decision" | "message.deliver" | "command.ack";
         /**
          * @description Common frame envelope. The payload schema is selected by type
          *     from the Gateway*Payload schemas; commands (run.lease, run.cancel,
@@ -986,6 +986,20 @@ export interface components {
             artifact_refs: {
                 [key: string]: unknown;
             }[];
+        };
+        /**
+         * @description run.cancelled payload; sent when a run ends by cancellation
+         *     (server run.cancel command, timeout, or signal-driven exit per
+         *     ADR 0005). Distinct from run.failed: cancellation is terminal
+         *     and must never be requeued; the persisted DSH session may be
+         *     resumed through a new lease.
+         */
+        GatewayRunCancelled: {
+            /** Format: uuid */
+            run_id: string;
+            lease_id: string;
+            /** @description Where the cancellation came from (command reason, timeout, signal). */
+            reason: string | null;
         };
         /** @description run.failed payload; failure code plus recoverability for queueing decisions. */
         GatewayRunFailed: {

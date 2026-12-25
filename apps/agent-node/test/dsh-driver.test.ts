@@ -133,4 +133,38 @@ test("run rejects a second concurrent task", async () => {
   assert.ok(result.outcome.kind === "failed" || result.outcome.kind === "cancelled");
 });
 
+test("a fast run does not hold the process open on its unused timeout timer (B05-05)", async () => {
+  const { dir, bin } = await writeFakeDsh(`exit 0`);
+  const driver = driverWithBin(bin);
+  const start = Date.now();
+  await driver.run(
+    spec(dir, bin),
+    { onEvent: () => {} },
+    // a long timeout: the timer must be cleared when the run exits fast
+    30_000,
+  );
+  const elapsed = Date.now() - start;
+  assert.ok(elapsed < 2_000, `run returned in ${elapsed}ms; timeout timer leaked`);
+});
+
+test("a spawn failure rejects but leaves the driver reusable (B05-06)", async () => {
+  const driver = new DshProcessDriver();
+  await assert.rejects(
+    driver.run(
+      spec("/tmp", "/definitely/not/dsh"),
+      { onEvent: () => {} },
+      10_000,
+    ),
+    /ENOENT|spawn/i,
+  );
+  // the driver must be reusable after a spawn failure
+  const { dir, bin } = await writeFakeDsh(`exit 0`);
+  const result = await driver.run(
+    spec(dir, bin),
+    { onEvent: () => {} },
+    10_000,
+  );
+  assert.ok(result.outcome.kind === "failed" || result.outcome.kind === "cancelled" || result.outcome.kind === "completed");
+});
+
 void once;

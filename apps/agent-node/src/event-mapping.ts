@@ -75,20 +75,39 @@ function truncate(value: string, limit: number): string {
 }
 
 /**
+ * Legal RunStatus enum values from the B-19 contract
+ * (RunEventStatusData.status → RunStatus). Only these may appear in a
+ * status record's data payload.
+ */
+const RUN_STATUS = new Set([
+  "queued",
+  "leased",
+  "running",
+  "waiting_approval",
+  "completed",
+  "failed",
+  "cancelled",
+  "lost",
+] as const);
+
+/**
  * Map one DSH stream event to run-stream records.
  *
  * DSH event types observed on the v0.3.0-rc.4 headless surface (ADR
  * 0005): session, status, thinking, text, tool_call, tool_result,
- * error, final. `session` and `thinking` have no direct contract
- * counterpart: the session id is consumed by the driver (resume/cancel
- * bookkeeping), and thinking is folded into a message summary when
- * non-empty.
+ * error, final. `session` has no contract counterpart (its id is
+ * consumed by the driver); `thinking` is folded into a message
+ * summary; DSH `status` phase/turn/step counters are diagnostics and
+ * become a log record — the status record's payload must carry a
+ * legal RunStatus value, and the bridge only knows the run is running
+ * while DSH is streaming (approval-requested states surface as
+ * approval.requested records, per ADR 0005 the headless surface has no
+ * interactive approval channel).
  */
 export function mapDshEvent(event: DshStreamEvent): MappedRunEvent[] {
   switch (event.type) {
     case "status": {
-      // status carries (turn, step, phase); expose the phase as the
-      // human-readable status line on the run stream.
+      // turn/step/phase are driver diagnostics, not run state.
       const label = [
         event.phase ?? "status",
         event.turn !== undefined ? `turn ${event.turn}` : null,
@@ -96,7 +115,22 @@ export function mapDshEvent(event: DshStreamEvent): MappedRunEvent[] {
       ]
         .filter((part) => part !== null)
         .join(" ");
-      return [{ type: "status", data: { status: label } }];
+      return [
+        {
+          type: "log",
+          data: { level: "info", message: truncate(label, SUMMARY_LIMIT) },
+        },
+      ];
+    }
+    case "run_status": {
+      const status = typeof event.status === "string" ? event.status : "";
+      if (!RUN_STATUS.has(status as never)) return [];
+      return [{ type: "status", data: { status } }];
+    }
+    case "text": {
+      const text = event.text ?? "";
+      if (!text) return [];
+      return [{ type: "message", data: { summary: truncate(text, SUMMARY_LIMIT) } }];
     }
     case "text": {
       const text = event.text ?? "";

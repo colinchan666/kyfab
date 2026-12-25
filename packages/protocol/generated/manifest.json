@@ -15,7 +15,7 @@
       "version": "0.1.0-w2-draft",
       "status": "w2-draft",
       "source": "contracts/openapi/b-agent.yaml",
-      "source_sha256": "90f7c0ec7e795323a2df3f90cc70302d23eae81dfdaa9e45f5bb96a06541c5a5",
+      "source_sha256": "b75f67ac2d2dca46d8f7df7d5c974bd98a60f85605cddcd294f77b8644602bd6",
       "bundle": "generated/openapi/b-agent.openapi.json"
     },
     {
@@ -91,6 +91,7 @@
     "generated/json-schema/GatewayNodeHello.schema.json",
     "generated/json-schema/GatewayNodeWelcome.schema.json",
     "generated/json-schema/GatewayRunCancel.schema.json",
+    "generated/json-schema/GatewayRunCancelled.schema.json",
     "generated/json-schema/GatewayRunCompleted.schema.json",
     "generated/json-schema/GatewayRunEvent.schema.json",
     "generated/json-schema/GatewayRunFailed.schema.json",
@@ -285,6 +286,7 @@
     "GatewayNodeHello",
     "GatewayNodeWelcome",
     "GatewayRunCancel",
+    "GatewayRunCancelled",
     "GatewayRunCompleted",
     "GatewayRunEvent",
     "GatewayRunFailed",
@@ -765,6 +767,11 @@
       "file": "agent/gateway-run-completed-payload.json"
     },
     {
+      "name": "gateway-run-cancelled-payload",
+      "schema": "GatewayRunCancelled",
+      "file": "agent/gateway-run-cancelled-payload.json"
+    },
+    {
       "name": "gateway-run-failed-payload",
       "schema": "GatewayRunFailed",
       "file": "agent/gateway-run-failed-payload.json"
@@ -843,6 +850,11 @@
       "name": "agent-manager-version",
       "schema": "AgentVersion",
       "file": "agent/agent-manager-version.json"
+    },
+    {
+      "name": "gateway-frame-run-cancelled",
+      "schema": "GatewayFrame",
+      "file": "agent/gateway-frame-run-cancelled.json"
     }
   ],
   "notes": [

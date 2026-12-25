@@ -7,9 +7,25 @@ import {
   type DshStreamEvent,
 } from "../src/event-mapping.ts";
 
-test("status events map with turn/step label", () => {
+test("status phase/turn/step map to a log record, not a status enum", () => {
+  // DSH status events carry driver diagnostics (phase/turn/step);
+  // RunEventStatusData.status only accepts RunStatus enum values.
   const events = mapDshEvent({ type: "status", phase: "step_start", turn: 1, step: 3 });
-  assert.deepEqual(events, [{ type: "status", data: { status: "step_start turn 1 step 3" } }]);
+  assert.deepEqual(events, [
+    { type: "log", data: { level: "info", message: "step_start turn 1 step 3" } },
+  ]);
+});
+
+test("run_status events with legal RunStatus values map to status records", () => {
+  for (const status of ["running", "waiting_approval", "completed"] as const) {
+    const events = mapDshEvent({ type: "run_status", status });
+    assert.deepEqual(events, [{ type: "status", data: { status } }]);
+  }
+});
+
+test("run_status events with unknown values map to nothing", () => {
+  assert.deepEqual(mapDshEvent({ type: "run_status", status: "step_start" }), []);
+  assert.deepEqual(mapDshEvent({ type: "run_status" }), []);
 });
 
 test("text events map to message summaries", () => {

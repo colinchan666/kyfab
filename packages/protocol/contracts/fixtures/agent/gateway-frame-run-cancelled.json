@@ -1,0 +1,12 @@
+{
+  "protocol_version": 1,
+  "message_id": "frame-0193f60f-0600-7b04",
+  "type": "run.cancelled",
+  "command_id": null,
+  "correlation_id": null,
+  "payload": {
+    "run_id": "0193f60f-0600-7800-8000-000000000002",
+    "lease_id": "lease-0193f60f-0600-7b02",
+    "reason": "Owner stopped the run"
+  }
+}

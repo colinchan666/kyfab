@@ -58,6 +58,7 @@
         "run.started",
         "run.event",
         "run.completed",
+        "run.cancelled",
         "run.failed",
         "message.send",
         "run.lease",

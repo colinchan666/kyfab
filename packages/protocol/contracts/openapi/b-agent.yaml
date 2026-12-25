@@ -1694,6 +1694,7 @@ components:
         - run.started
         - run.event
         - run.completed
+        - run.cancelled
         - run.failed
         - message.send
         - run.lease
@@ -1919,6 +1920,28 @@ components:
           items:
             type: object
             additionalProperties: true
+    GatewayRunCancelled:
+      type: object
+      additionalProperties: false
+      required: [run_id, lease_id, reason]
+      description: |
+        run.cancelled payload; sent when a run ends by cancellation
+        (server run.cancel command, timeout, or signal-driven exit per
+        ADR 0005). Distinct from run.failed: cancellation is terminal
+        and must never be requeued; the persisted DSH session may be
+        resumed through a new lease.
+      properties:
+        run_id:
+          type: string
+          format: uuid
+        lease_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        reason:
+          type: [string, "null"]
+          maxLength: 500
+          description: Where the cancellation came from (command reason, timeout, signal).
     GatewayRunFailed:
       type: object
       additionalProperties: false

@@ -27,4 +27,6 @@ export type {
   RunEventPayload,
   RunCompletedPayload,
   RunFailedPayload,
+  RunCancelledPayload,
+  RunDriver,
 } from "./bridge-session.ts";

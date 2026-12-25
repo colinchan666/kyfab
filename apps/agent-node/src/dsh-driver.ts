@@ -134,44 +134,54 @@ export class DshProcessDriver {
       await stdoutDone;
     })();
 
-    let timedOut = false;
-    const result = await Promise.race([
-      exitedAndDrained.then(() => "exited" as const),
-      delay(timeoutMs, "timeout" as const, { signal: undefined }).then(() => {
-        timedOut = true;
-        return "timeout" as const;
-      }),
-    ]).finally(() => {
-      if (!stdoutClosed) stdout.close();
+    // A timeout promise that can be cancelled: a run finishing early
+    // must not leave the timer alive holding the process open.
+    let timeoutTimer: NodeJS.Timeout | undefined;
+    const timeoutFired = new Promise<"timeout">((resolve) => {
+      timeoutTimer = setTimeout(() => resolve("timeout"), timeoutMs);
     });
 
-    if (result === "timeout") {
-      // Hard cancel: escalate to SIGKILL after a grace period.
-      child.kill("SIGINT");
-      const grace = await Promise.race([
-        exitedAndDrained.then(() => "exited" as const),
-        delay(CANCEL_GRACE_MS, "grace" as const),
-      ]);
-      if (grace === "grace") {
-        child.kill("SIGKILL");
-        await exitedAndDrained;
+    let result: "exited" | "timeout";
+    try {
+      try {
+        result = await Promise.race([
+          exitedAndDrained.then(() => "exited" as const),
+          timeoutFired,
+        ]);
+      } finally {
+        clearTimeout(timeoutTimer);
+        if (!stdoutClosed) stdout.close();
       }
-      await Promise.allSettled(stdoutEvents);
-      this.child = null;
-      return {
-        outcome: {
-          kind: "cancelled",
-        },
-        sessionId,
-        exitCode: child.exitCode,
-      };
-    }
 
-    await Promise.allSettled(stdoutEvents);
-    this.child = null;
-    void timedOut;
-    const outcome = classifyOutcome(child.exitCode, finalEvent, errorEvent);
-    return { outcome, sessionId, exitCode: child.exitCode };
+      if (result === "timeout") {
+        // Hard cancel: escalate to SIGKILL after a grace period.
+        child.kill("SIGINT");
+        const grace = await Promise.race([
+          exitedAndDrained.then(() => "exited" as const),
+          delay(CANCEL_GRACE_MS, "grace" as const),
+        ]);
+        if (grace === "grace") {
+          child.kill("SIGKILL");
+          await exitedAndDrained;
+        }
+        await Promise.allSettled(stdoutEvents);
+        return {
+          outcome: {
+            kind: "cancelled",
+          },
+          sessionId,
+          exitCode: child.exitCode,
+        };
+      }
+
+      await Promise.allSettled(stdoutEvents);
+      const outcome = classifyOutcome(child.exitCode, finalEvent, errorEvent);
+      return { outcome, sessionId, exitCode: child.exitCode };
+    } finally {
+      // Spawn failures, rejections, and every normal path must release
+      // the driver for the next run (B05-06).
+      this.child = null;
+    }
   }
 
   /**

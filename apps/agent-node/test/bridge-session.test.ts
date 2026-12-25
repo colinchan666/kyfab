@@ -113,7 +113,7 @@ test("an accepted lease acks, starts, streams events in seq order, completes", a
   assert.deepEqual((completed?.payload as Record<string, unknown>).artifact_refs, []);
 });
 
-test("a cancelled outcome sends run.failed with run.cancelled and recoverable", async () => {
+test("a cancelled outcome sends the run.cancelled terminal frame", async () => {
   const driver = new FakeDriver();
   driver.runResult = {
     outcome: { kind: "cancelled" },
@@ -122,9 +122,12 @@ test("a cancelled outcome sends run.failed with run.cancelled and recoverable", 
   };
   const { session, frames } = sessionWith(driver);
   await session.handleLease(leaseFrame("auth-1"));
-  const failed = frames.find((f) => f.type === "run.failed");
-  assert.equal((failed?.payload as Record<string, unknown>).failure_code, "run.cancelled");
-  assert.equal((failed?.payload as Record<string, unknown>).recoverable, true);
+  const cancelled = frames.find((f) => f.type === "run.cancelled");
+  assert.ok(cancelled, "run.cancelled frame must be sent");
+  assert.equal((cancelled?.payload as Record<string, unknown>).run_id, "run-1");
+  assert.equal(typeof (cancelled?.payload as Record<string, unknown>).reason, "string");
+  // and no run.failed frame for a cancellation
+  assert.equal(frames.find((f) => f.type === "run.failed"), undefined);
 });
 
 test("duplicate command acks replay the same frame and never re-execute", async () => {
@@ -165,4 +168,143 @@ test("a lease without a task is rejected as missing_task", async () => {
   assert.equal(driver.spec, null);
   const ack = frames.find((f) => f.type === "command.ack");
   assert.equal((ack?.payload as Record<string, unknown>).error_code, "missing_task");
+});
+
+test("a duplicate run.lease with the same payload replays the ack and never restarts the run (B05-01)", async () => {
+  const driver = new FakeDriver();
+  driver.events = [(cb) => cb.onEvent({ type: "text", text: "one" })];
+  const { session, frames } = sessionWith(driver);
+  const lease = leaseFrame("auth-1");
+  const first = session.handleLease(lease);
+  await first;
+  const startedBefore = frames.filter((f) => f.type === "run.started").length;
+  // retry the exact same frame (same command_id, same payload)
+  await session.handleLease(lease);
+  assert.equal(driver.spec !== null, true);
+  const startedAfter = frames.filter((f) => f.type === "run.started").length;
+  assert.equal(startedAfter, startedBefore, "duplicate lease must not start a second run");
+  const acks = frames.filter((f) => f.type === "command.ack");
+  assert.equal(acks.length, 2, "duplicate lease replays its ack");
+  assert.equal((acks[1]?.payload as Record<string, unknown>).status, "ok");
+});
+
+test("the same command id with a different payload is rejected as idempotency_conflict (B05-01)", async () => {
+  const driver = new FakeDriver();
+  const { session, frames } = sessionWith(driver);
+  const lease = leaseFrame("auth-1");
+  await session.handleLease(lease);
+  const mutated = leaseFrame("auth-1", "A different task entirely.");
+  (mutated as { command_id?: string | null }).command_id = lease.command_id ?? null;
+  await session.handleLease(mutated);
+  const rejected = frames
+    .filter((f) => f.type === "command.ack")
+    .map((f) => (f.payload as Record<string, unknown>).error_code);
+  assert.ok(rejected.includes("idempotency_conflict"));
+});
+
+test("run.cancel command acks, cancels the driver, and rejects unknown runs (B05-02)", async () => {
+  const driver = new FakeDriver();
+  let cancelCalled = 0;
+  driver.cancel = async () => {
+    cancelCalled += 1;
+  };
+  let release: () => void = () => {};
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const originalRun = driver.run.bind(driver);
+  driver.run = async (spec, cb, t) => {
+    await gate;
+    return originalRun(spec, cb, t);
+  };
+  const { session, frames } = sessionWith(driver);
+  const inFlight = session.handleLease(leaseFrame("auth-1"));
+  await new Promise((r) => setTimeout(r, 20));
+
+  const cancelFrame: GatewayFrame = {
+    protocol_version: 1,
+    message_id: "m-cancel",
+    type: "run.cancel",
+    command_id: "cmd-cancel-1",
+    correlation_id: null,
+    payload: { run_id: "run-1", reason: "Owner stopped the run" },
+  };
+  await session.handleCancel(cancelFrame);
+  assert.equal(cancelCalled, 1);
+  const ack = frames.find((f) => f.type === "command.ack");
+  assert.equal((ack?.payload as Record<string, unknown>).status, "ok");
+  // duplicate cancel replays the ack without a second cancel call
+  await session.handleCancel(cancelFrame);
+  assert.equal(cancelCalled, 1);
+  // a cancel for a run that is not active is rejected
+  const unknown = { ...cancelFrame, command_id: "cmd-cancel-2", payload: { run_id: "run-x" } };
+  await session.handleCancel(unknown);
+  const rejectedCodes = frames
+    .filter((f) => f.type === "command.ack")
+    .map((f) => (f.payload as Record<string, unknown>).error_code);
+  assert.ok(rejectedCodes.includes("run_not_active"));
+
+  release();
+  await inFlight;
+});
+
+test("handleCommand dispatches lease and cancel and rejects unknown types (B05-02)", async () => {
+  const driver = new FakeDriver();
+  const { session, frames } = sessionWith(driver);
+  await session.handleCommand(leaseFrame("auth-1"));
+  assert.ok(frames.some((f) => f.type === "run.started"));
+  const unknown: GatewayFrame = {
+    protocol_version: 1,
+    message_id: "m-x",
+    type: "message.deliver",
+    command_id: "cmd-x",
+    correlation_id: null,
+    payload: {},
+  };
+  await session.handleCommand(unknown);
+  const rejected = frames
+    .filter((f) => f.type === "command.ack")
+    .map((f) => (f.payload as Record<string, unknown>).error_code);
+  assert.ok(rejected.includes("unsupported_command"));
+});
+
+test("a driver exception sends a run.failed terminal frame and clears the active run (B05-07)", async () => {
+  const driver = new FakeDriver();
+  driver.run = async () => {
+    throw new Error("spawn /definitely/not/dsh ENOENT");
+  };
+  const { session, frames } = sessionWith(driver);
+  await session.handleLease(leaseFrame("auth-1"));
+  assert.deepEqual(session.activeRunIds, [], "active run must be cleaned up");
+  const failed = frames.find((f) => f.type === "run.failed");
+  assert.ok(failed, "an infrastructure error must produce a terminal frame");
+  assert.equal((failed?.payload as Record<string, unknown>).failure_code, "node_execution_error");
+  assert.ok(typeof (failed?.payload as Record<string, unknown>).log_ref === "string");
+});
+
+test("run.completed.summary is truncated to the 2000-character contract limit (B05-08)", async () => {
+  const driver = new FakeDriver();
+  driver.runResult = {
+    outcome: { kind: "completed", text: "y".repeat(5000) },
+    sessionId: "s1",
+    exitCode: 0,
+  };
+  const { session, frames } = sessionWith(driver);
+  await session.handleLease(leaseFrame("auth-1"));
+  const completed = frames.find((f) => f.type === "run.completed");
+  const summary = (completed?.payload as Record<string, unknown>).summary;
+  assert.equal(typeof summary === "string" ? summary.length : 0, 2000);
+});
+
+test("an empty completed summary is sent as null (B05-08)", async () => {
+  const driver = new FakeDriver();
+  driver.runResult = {
+    outcome: { kind: "completed", text: "" },
+    sessionId: "s1",
+    exitCode: 0,
+  };
+  const { session, frames } = sessionWith(driver);
+  await session.handleLease(leaseFrame("auth-1"));
+  const completed = frames.find((f) => f.type === "run.completed");
+  assert.equal((completed?.payload as Record<string, unknown>).summary, null);
 });

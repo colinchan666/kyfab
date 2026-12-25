@@ -402,6 +402,7 @@ def test_gateway_frame_types_cover_the_documented_protocol() -> None:
         "run.started",
         "run.event",
         "run.completed",
+        "run.cancelled",
         "run.failed",
         "message.send",
         "run.lease",
