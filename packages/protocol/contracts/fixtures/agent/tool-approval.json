@@ -15,6 +15,7 @@
     "cwd": "payment"
   },
   "status": "pending",
+  "state_version": 1,
   "expires_at": "2026-12-18T08:34:41Z",
   "decided_by_user_id": null,
   "decided_at": null,

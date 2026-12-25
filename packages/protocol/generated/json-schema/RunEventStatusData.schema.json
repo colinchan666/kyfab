@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/b/0.1.0-w2-draft/RunEventStatusData.schema.json",
+  "title": "RunEventStatusData",
+  "$defs": {
+    "RunEventStatusData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status"
+      ],
+      "description": "data payload for status run stream records.",
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/RunStatus"
+        }
+      }
+    },
+    "RunStatus": {
+      "type": "string",
+      "description": "Terminal statuses never return to non-terminal; retries create new runs.",
+      "enum": [
+        "queued",
+        "leased",
+        "running",
+        "waiting_approval",
+        "completed",
+        "failed",
+        "cancelled",
+        "lost"
+      ]
+    }
+  },
+  "$ref": "#/$defs/RunEventStatusData"
+}

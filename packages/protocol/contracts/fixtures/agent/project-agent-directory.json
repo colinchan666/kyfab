@@ -11,6 +11,7 @@
         "owner_user_id": "0193f60f-0600-782e-a20d-ac88d8caede3",
         "role": "manager",
         "status": "active",
+        "state_version": 1,
         "auto_accept": false,
         "max_concurrent_runs": 1,
         "subscriptions": [],
@@ -31,6 +32,7 @@
         "owner_user_id": "4de1a874-d23b-4a7a-af04-2d5154fe7a52",
         "role": "worker",
         "status": "active",
+        "state_version": 1,
         "auto_accept": false,
         "max_concurrent_runs": 2,
         "subscriptions": [

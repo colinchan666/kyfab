@@ -31,11 +31,211 @@
           "format": "date-time"
         },
         "data": {
-          "type": "object",
-          "additionalProperties": true,
-          "description": "Type-specific payload; declared per RunStreamEventType."
+          "$ref": "#/$defs/RunEventDataUnion"
         }
       }
+    },
+    "RunEventApprovalRequestedData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tool_call_id",
+        "tool"
+      ],
+      "description": "data payload for approval.requested run stream records.",
+      "properties": {
+        "tool_call_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "tool": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        }
+      }
+    },
+    "RunEventArtifactUploadedData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "object_key",
+        "bytes",
+        "sha256"
+      ],
+      "description": "data payload for artifact.uploaded run stream records.",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "object_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500,
+          "description": "Object storage reference; payloads are never inlined."
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sha256": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "description": "Hex-encoded SHA-256 of the stored object."
+        }
+      }
+    },
+    "RunEventDataUnion": {
+      "description": "Type-specific payload for run stream records. The chosen branch\nmust match the enclosing record's type; shared by the persisted\nRunEvent and the gateway GatewayRunEvent so the two cannot drift.\n",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/RunEventStatusData"
+        },
+        {
+          "$ref": "#/$defs/RunEventMessageData"
+        },
+        {
+          "$ref": "#/$defs/RunEventToolCallData"
+        },
+        {
+          "$ref": "#/$defs/RunEventToolResultData"
+        },
+        {
+          "$ref": "#/$defs/RunEventApprovalRequestedData"
+        },
+        {
+          "$ref": "#/$defs/RunEventArtifactUploadedData"
+        },
+        {
+          "$ref": "#/$defs/RunEventLogData"
+        }
+      ]
+    },
+    "RunEventLogData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "level",
+        "message"
+      ],
+      "description": "data payload for log run stream records.",
+      "properties": {
+        "level": {
+          "type": "string",
+          "enum": [
+            "debug",
+            "info",
+            "warn",
+            "error"
+          ]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 10000
+        }
+      }
+    },
+    "RunEventMessageData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "summary"
+      ],
+      "description": "data payload for message run stream records.",
+      "properties": {
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 10000
+        }
+      }
+    },
+    "RunEventStatusData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status"
+      ],
+      "description": "data payload for status run stream records.",
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/RunStatus"
+        }
+      }
+    },
+    "RunEventToolCallData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tool",
+        "call_id"
+      ],
+      "description": "data payload for tool.call run stream records.",
+      "properties": {
+        "tool": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "call_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "argv_summary": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Redacted human-readable argument summary."
+        }
+      }
+    },
+    "RunEventToolResultData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "call_id",
+        "summary"
+      ],
+      "description": "data payload for tool.result run stream records.",
+      "properties": {
+        "call_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 10000
+        },
+        "exit_code": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "Process exit code when the tool is a process."
+        }
+      }
+    },
+    "RunStatus": {
+      "type": "string",
+      "description": "Terminal statuses never return to non-terminal; retries create new runs.",
+      "enum": [
+        "queued",
+        "leased",
+        "running",
+        "waiting_approval",
+        "completed",
+        "failed",
+        "cancelled",
+        "lost"
+      ]
     },
     "RunStreamEventType": {
       "type": "string",

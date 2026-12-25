@@ -315,6 +315,8 @@ export interface components {
             name: string;
             description: string;
             status: components["schemas"]["AgentStatus"];
+            /** @description Incremented on every applied update; commands must echo the observed value. */
+            state_version: number;
             /**
              * Format: uuid
              * @description Newest immutable version; null only before the first version exists.
@@ -369,6 +371,8 @@ export interface components {
             dsh_version: string;
         };
         AgentUpdate: {
+            /** @description Last observed Agent state_version; mismatch returns 409 state_conflict. */
+            expected_version: number;
             name?: string;
             description?: string;
             status?: components["schemas"]["AgentStatus"];
@@ -390,6 +394,8 @@ export interface components {
             name: string;
             description: string;
             status: components["schemas"]["AgentStatus"];
+            /** @description Incremented on every applied update; commands must echo the observed value. */
+            state_version: number;
             /**
              * Format: uuid
              * @description Newest immutable version; null only before the first version exists.
@@ -436,6 +442,8 @@ export interface components {
             owner_user_id: string;
             role: components["schemas"]["BindingRole"];
             status: components["schemas"]["BindingStatus"];
+            /** @description Incremented on every applied update; commands must echo the observed value. */
+            state_version: number;
             auto_accept: boolean;
             max_concurrent_runs: number;
             /** @description Topic filters the scheduler matches worker bindings against. */
@@ -460,6 +468,8 @@ export interface components {
             subscriptions: string[];
         };
         BindingUpdate: {
+            /** @description Last observed binding state_version; mismatch returns 409 state_conflict. */
+            expected_version: number;
             auto_accept?: boolean;
             max_concurrent_runs?: number;
             subscriptions?: string[];
@@ -564,6 +574,8 @@ export interface components {
             /** Format: uuid */
             runtime_id: string | null;
             status: components["schemas"]["RunStatus"];
+            /** @description Incremented on every status transition; commands must echo the observed value. */
+            state_version: number;
             /** @description What created the run, for example authorization_approved or manager_schedule. */
             trigger_type?: string | null;
             /** @description Actor that triggered the run, using the shared Actor object. */
@@ -582,6 +594,8 @@ export interface components {
             ended_at: string | null;
         };
         RunCancel: {
+            /** @description Last observed Run state_version; mismatch returns 409 state_conflict. */
+            expected_version: number;
             reason?: string;
         };
         /**
@@ -589,6 +603,54 @@ export interface components {
          * @enum {string}
          */
         RunStreamEventType: "status" | "message" | "tool.call" | "tool.result" | "approval.requested" | "artifact.uploaded" | "log";
+        /** @description data payload for status run stream records. */
+        RunEventStatusData: {
+            status: components["schemas"]["RunStatus"];
+        };
+        /** @description data payload for message run stream records. */
+        RunEventMessageData: {
+            summary: string;
+        };
+        /** @description data payload for tool.call run stream records. */
+        RunEventToolCallData: {
+            tool: string;
+            call_id: string;
+            /** @description Redacted human-readable argument summary. */
+            argv_summary?: string;
+        };
+        /** @description data payload for tool.result run stream records. */
+        RunEventToolResultData: {
+            call_id: string;
+            summary: string;
+            /** @description Process exit code when the tool is a process. */
+            exit_code?: number | null;
+        };
+        /** @description data payload for approval.requested run stream records. */
+        RunEventApprovalRequestedData: {
+            tool_call_id: string;
+            tool: string;
+        };
+        /** @description data payload for artifact.uploaded run stream records. */
+        RunEventArtifactUploadedData: {
+            name: string;
+            /** @description Object storage reference; payloads are never inlined. */
+            object_key: string;
+            bytes: number;
+            /** @description Hex-encoded SHA-256 of the stored object. */
+            sha256: string;
+        };
+        /** @description data payload for log run stream records. */
+        RunEventLogData: {
+            /** @enum {string} */
+            level: "debug" | "info" | "warn" | "error";
+            message: string;
+        };
+        /**
+         * @description Type-specific payload for run stream records. The chosen branch
+         *     must match the enclosing record's type; shared by the persisted
+         *     RunEvent and the gateway GatewayRunEvent so the two cannot drift.
+         */
+        RunEventDataUnion: components["schemas"]["RunEventStatusData"] | components["schemas"]["RunEventMessageData"] | components["schemas"]["RunEventToolCallData"] | components["schemas"]["RunEventToolResultData"] | components["schemas"]["RunEventApprovalRequestedData"] | components["schemas"]["RunEventArtifactUploadedData"] | components["schemas"]["RunEventLogData"];
         /**
          * @description Append-only per-run event records with a monotonic seq; consumers
          *     resume with after_seq. Large payloads live in object storage
@@ -601,10 +663,7 @@ export interface components {
             type: components["schemas"]["RunStreamEventType"];
             /** Format: date-time */
             occurred_at: string;
-            /** @description Type-specific payload; declared per RunStreamEventType. */
-            data: {
-                [key: string]: unknown;
-            };
+            data: components["schemas"]["RunEventDataUnion"];
         };
         RunEventListResponse: {
             items: components["schemas"]["RunEvent"][];
@@ -632,6 +691,8 @@ export interface components {
                 [key: string]: unknown;
             };
             status: components["schemas"]["ToolApprovalStatus"];
+            /** @description Incremented on every status transition; commands must echo the observed value. */
+            state_version: number;
             /** Format: date-time */
             expires_at: string | null;
             /** Format: uuid */
@@ -644,6 +705,8 @@ export interface components {
         ToolApprovalDecision: {
             /** @enum {string} */
             decision: "approve" | "reject";
+            /** @description Last observed approval state_version; mismatch returns 409 state_conflict. */
+            expected_version: number;
             reason?: string;
         };
         /**
@@ -857,9 +920,7 @@ export interface components {
             type: components["schemas"]["RunStreamEventType"];
             /** Format: date-time */
             occurred_at: string;
-            data: {
-                [key: string]: unknown;
-            };
+            data: components["schemas"]["RunEventDataUnion"];
         };
         /** @description run.completed payload; carries result references, never inline artifacts. */
         GatewayRunCompleted: {
@@ -1168,7 +1229,9 @@ export interface operations {
     updateAgent: {
         parameters: {
             query?: never;
-            header?: never;
+            header: {
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+            };
             path: {
                 agent_id: components["parameters"]["AgentId"];
             };
@@ -1325,8 +1388,13 @@ export interface operations {
     };
     removeProjectAgentBinding: {
         parameters: {
-            query?: never;
-            header?: never;
+            query: {
+                /** @description Last observed binding state_version for optimistic concurrency. */
+                expected_version: number;
+            };
+            header: {
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+            };
             path: {
                 project_id: components["parameters"]["ProjectId"];
                 binding_id: components["parameters"]["BindingId"];
@@ -1352,7 +1420,9 @@ export interface operations {
     updateProjectAgentBinding: {
         parameters: {
             query?: never;
-            header?: never;
+            header: {
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+            };
             path: {
                 project_id: components["parameters"]["ProjectId"];
                 binding_id: components["parameters"]["BindingId"];
@@ -1478,7 +1548,9 @@ export interface operations {
     cancelRun: {
         parameters: {
             query?: never;
-            header?: never;
+            header: {
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+            };
             path: {
                 project_id: components["parameters"]["ProjectId"];
                 run_id: components["parameters"]["RunId"];

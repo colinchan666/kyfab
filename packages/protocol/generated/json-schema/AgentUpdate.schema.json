@@ -15,7 +15,15 @@
     "AgentUpdate": {
       "type": "object",
       "additionalProperties": false,
+      "required": [
+        "expected_version"
+      ],
       "properties": {
+        "expected_version": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Last observed Agent state_version; mismatch returns 409 state_conflict."
+        },
         "name": {
           "type": "string",
           "minLength": 1,

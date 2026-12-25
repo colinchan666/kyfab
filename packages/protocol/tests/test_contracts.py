@@ -477,3 +477,84 @@ def test_task_event_data_covers_every_documented_transition() -> None:
         "task.review_approved",
         "task.review_returned",
     }
+
+
+def test_b_write_operations_require_idempotency_key() -> None:
+    """interface-contracts.md: every POST/PATCH/PUT/DELETE carries Idempotency-Key."""
+    source = yaml.safe_load(
+        (PROTOCOL_ROOT / "contracts" / "openapi" / "b-agent.yaml").read_text()
+    )
+    write_methods = {"post", "patch", "put", "delete"}
+    for path, path_item in source["paths"].items():
+        path_params = [
+            param.get("$ref")
+            for param in path_item.get("parameters", [])
+            if isinstance(param, dict)
+        ]
+        for method, operation in path_item.items():
+            if method not in write_methods:
+                continue
+            op_params = [
+                param.get("$ref")
+                for param in operation.get("parameters", [])
+                if isinstance(param, dict)
+            ]
+            assert "#/components/parameters/IdempotencyKey" in op_params + path_params, (
+                f"b-agent.yaml {method.upper()} {path} lacks IdempotencyKey"
+            )
+
+
+def test_b_state_resources_carry_state_version_and_commands_expect_version() -> None:
+    """state-machines.md: state resources expose state_version; commands echo it."""
+    source = yaml.safe_load(
+        (PROTOCOL_ROOT / "contracts" / "openapi" / "b-agent.yaml").read_text()
+    )
+    schemas = source["components"]["schemas"]
+    for resource in ["Agent", "AgentDetail", "ProjectAgentBinding", "Run", "RunToolApproval"]:
+        props = schemas[resource]["properties"]
+        assert "state_version" in props, f"{resource} lacks state_version"
+        assert props["state_version"]["type"] == "integer"
+        assert "state_version" in schemas[resource]["required"]
+    for command in ["AgentUpdate", "BindingUpdate", "RunCancel", "ToolApprovalDecision"]:
+        props = schemas[command]["properties"]
+        assert "expected_version" in props, f"{command} lacks expected_version"
+        assert "expected_version" in schemas[command]["required"]
+
+    # The one body-less DELETE carries expected_version as a query parameter.
+    binding_path = source["paths"]["/api/v1/projects/{project_id}/agents/{binding_id}"]
+    delete_params = binding_path["delete"]["parameters"]
+    query_version = [
+        param
+        for param in delete_params
+        if isinstance(param, dict) and param.get("name") == "expected_version"
+    ]
+    assert query_version and query_version[0]["in"] == "query"
+    assert query_version[0]["required"] is True
+
+
+def test_b_run_event_data_union_covers_every_stream_event_type() -> None:
+    """RunEvent.data must be a typed payload per RunStreamEventType, not open."""
+    source = yaml.safe_load(
+        (PROTOCOL_ROOT / "contracts" / "openapi" / "b-agent.yaml").read_text()
+    )
+    schemas = source["components"]["schemas"]
+    event_types = set(schemas["RunStreamEventType"]["enum"])
+    union = schemas["RunEventDataUnion"]["oneOf"]
+    union_refs = {branch["$ref"].split("/")[-1] for branch in union}
+    expected_payloads = {
+        "status": "RunEventStatusData",
+        "message": "RunEventMessageData",
+        "tool.call": "RunEventToolCallData",
+        "tool.result": "RunEventToolResultData",
+        "approval.requested": "RunEventApprovalRequestedData",
+        "artifact.uploaded": "RunEventArtifactUploadedData",
+        "log": "RunEventLogData",
+    }
+    assert set(expected_payloads.values()) == union_refs
+    assert set(expected_payloads) == event_types
+    for payload_name in expected_payloads.values():
+        assert schemas[payload_name]["additionalProperties"] is False
+
+    # The persisted RunEvent and the gateway GatewayRunEvent share the union.
+    for carrier in ["RunEvent", "GatewayRunEvent"]:
+        assert schemas[carrier]["properties"]["data"]["$ref"].endswith("RunEventDataUnion")

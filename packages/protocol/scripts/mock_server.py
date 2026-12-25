@@ -369,6 +369,7 @@ class AgentCreate(BaseModel):
 class AgentUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    expected_version: int = Field(ge=1)
     name: str | None = Field(default=None, min_length=1, max_length=100)
     description: str | None = Field(default=None, max_length=2000)
     status: Literal["active", "paused", "archived"] | None = None
@@ -387,6 +388,7 @@ class WorkerBindingCreate(BaseModel):
 class BindingUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    expected_version: int = Field(ge=1)
     auto_accept: bool | None = None
     max_concurrent_runs: int | None = Field(default=None, ge=1, le=64)
     subscriptions: list[str] | None = None
@@ -403,12 +405,14 @@ class ManagerAgentReplace(BaseModel):
 class RunCancel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    expected_version: int = Field(ge=1)
     reason: str | None = Field(default=None, max_length=500)
 
 
 class ToolApprovalDecision(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    expected_version: int = Field(ge=1)
     decision: Literal["approve", "reject"]
     reason: str | None = Field(default=None, max_length=500)
 
@@ -2692,6 +2696,7 @@ def create_mock_app() -> FastAPI:
             run["started_at"] = _iso(_utcnow())
         _emit_run_event(run, event_type, data or {})
         run["status"] = RUN_EVENT_TARGET_STATE[event_type]
+        run["state_version"] = run.get("state_version", 1) + 1
 
     def _require_run_controller(run: dict, session: MockSession) -> None:
         if run["kind"] == "worker" and run["task_id"]:
@@ -2702,6 +2707,15 @@ def create_mock_app() -> FastAPI:
             if task is not None and task["human_owner_id"] == session.user_id:
                 return
         _require_project_admin(run["project_id"], session)
+
+    def _require_expected_version(resource: dict, expected_version: int, label: str) -> None:
+        if expected_version != resource.get("state_version"):
+            raise MockError(
+                409,
+                "state_conflict",
+                f"{label} expected_version {expected_version} does not match "
+                f"state_version {resource.get('state_version')}",
+            )
 
     @app.post("/api/v1/agents", status_code=201)
     async def create_agent(
@@ -2723,6 +2737,7 @@ def create_mock_app() -> FastAPI:
             "name": payload.name,
             "description": payload.description,
             "status": "active",
+            "state_version": 1,
             "latest_version_id": None,
             "created_at": now,
             "updated_at": now,
@@ -2754,20 +2769,34 @@ def create_mock_app() -> FastAPI:
         return _agent_detail(agent)
 
     @app.patch("/api/v1/agents/{agent_id}")
-    async def update_agent(agent_id: str, payload: AgentUpdate, request: Request) -> dict:
+    async def update_agent(
+        agent_id: str,
+        payload: AgentUpdate,
+        request: Request,
+        idempotency_key: IdempotencyKey,
+    ) -> dict:
         session = _require_session(request)
         agent = _require_agent(agent_id)
         _require_agent_owner(agent, session)
+        fingerprint = _fingerprint(payload)
+        scope = f"agents.update:{agent_id}"
+        replay = _idempotency_replay(session, scope, idempotency_key, fingerprint)
+        if replay is not None:
+            return _idempotent_result(replay)
         if agent["status"] == "archived":
             raise MockError(409, "state_conflict", "Archived agents are terminal")
+        _require_expected_version(agent, payload.expected_version, "Agent")
         if payload.name is not None:
             agent["name"] = payload.name
         if payload.description is not None:
             agent["description"] = payload.description
         if payload.status is not None:
             agent["status"] = payload.status
+        agent["state_version"] += 1
         agent["updated_at"] = _iso(_utcnow())
-        return copy.deepcopy(agent)
+        body = copy.deepcopy(agent)
+        _remember_idempotency(session, scope, idempotency_key, fingerprint, 200, body)
+        return body
 
     @app.post("/api/v1/agents/{agent_id}/versions", status_code=201)
     async def append_agent_version(
@@ -2787,6 +2816,7 @@ def create_mock_app() -> FastAPI:
         if replay is not None:
             return _idempotent_result(replay)
         version = _append_agent_version(agent, payload, session)
+        agent["state_version"] += 1
         body = copy.deepcopy(version)
         _remember_idempotency(session, scope, idempotency_key, fingerprint, 201, body)
         return JSONResponse(status_code=201, content=body)
@@ -2884,6 +2914,7 @@ def create_mock_app() -> FastAPI:
             "owner_user_id": session.user_id,
             "role": "worker",
             "status": "active",
+            "state_version": 1,
             "auto_accept": payload.auto_accept,
             "max_concurrent_runs": payload.max_concurrent_runs,
             "subscriptions": payload.subscriptions,
@@ -2902,6 +2933,7 @@ def create_mock_app() -> FastAPI:
         binding_id: str,
         payload: BindingUpdate,
         request: Request,
+        idempotency_key: IdempotencyKey,
     ) -> dict:
         session = _require_session(request)
         binding = _require_binding(project_id, binding_id)
@@ -2916,6 +2948,12 @@ def create_mock_app() -> FastAPI:
                 "state_conflict",
                 "Manager bindings cannot be paused; replace the manager instead",
             )
+        fingerprint = _fingerprint(payload)
+        scope = f"project-agents.update:{project_id}:{binding_id}"
+        replay = _idempotency_replay(session, scope, idempotency_key, fingerprint)
+        if replay is not None:
+            return _idempotent_result(replay)
+        _require_expected_version(binding, payload.expected_version, "Binding")
         if payload.auto_accept is not None:
             binding["auto_accept"] = payload.auto_accept
         if payload.max_concurrent_runs is not None:
@@ -2924,8 +2962,11 @@ def create_mock_app() -> FastAPI:
             binding["subscriptions"] = payload.subscriptions
         if payload.status is not None:
             binding["status"] = payload.status
+        binding["state_version"] += 1
         binding["updated_at"] = _iso(_utcnow())
-        return copy.deepcopy(binding)
+        body = copy.deepcopy(binding)
+        _remember_idempotency(session, scope, idempotency_key, fingerprint, 200, body)
+        return body
 
     @app.delete(
         "/api/v1/projects/{project_id}/agents/{binding_id}",
@@ -2935,6 +2976,8 @@ def create_mock_app() -> FastAPI:
         project_id: str,
         binding_id: str,
         request: Request,
+        idempotency_key: IdempotencyKey,
+        expected_version: int = Query(ge=1),
     ) -> Response:
         session = _require_session(request)
         binding = _require_binding(project_id, binding_id)
@@ -2947,10 +2990,20 @@ def create_mock_app() -> FastAPI:
         is_admin = _project_role(project_id, session.user_id) in ("owner", "admin")
         if not is_admin and binding["owner_user_id"] != session.user_id:
             raise MockError(403, "forbidden", "Binding owner or project admin required")
+        fingerprint = json.dumps({"expected_version": expected_version}, sort_keys=True)
+        scope = f"project-agents.remove:{project_id}:{binding_id}"
+        replay = _idempotency_replay(session, scope, idempotency_key, fingerprint)
+        if replay is not None:
+            return _idempotent_result(replay)
+        if binding["status"] == "removed":
+            raise MockError(409, "state_conflict", "Removed bindings are terminal")
+        _require_expected_version(binding, expected_version, "Binding")
         now = _iso(_utcnow())
         binding["status"] = "removed"
         binding["removed_at"] = now
+        binding["state_version"] += 1
         binding["updated_at"] = now
+        _remember_idempotency(session, scope, idempotency_key, fingerprint, 204, None)
         return Response(status_code=204)
 
     @app.put("/api/v1/projects/{project_id}/manager-agent")
@@ -2996,6 +3049,7 @@ def create_mock_app() -> FastAPI:
             "owner_user_id": session.user_id,
             "role": "manager",
             "status": "active",
+            "state_version": 1,
             "auto_accept": False,
             "max_concurrent_runs": 1,
             "subscriptions": [],
@@ -3010,6 +3064,7 @@ def create_mock_app() -> FastAPI:
                 if binding["status"] != "removed":
                     binding["status"] = "removed"
                     binding["removed_at"] = now
+                    binding["state_version"] = binding.get("state_version", 1) + 1
                     binding["updated_at"] = now
         mock_state.agent_bindings.append(new_binding)
         body = copy.deepcopy(new_binding)
@@ -3062,10 +3117,12 @@ def create_mock_app() -> FastAPI:
         replay = _idempotency_replay(session, scope, idempotency_key, fingerprint)
         if replay is not None:
             return _idempotent_result(replay)
+        _require_expected_version(run, payload.expected_version, "Run")
         # Cancel pending tool approvals on this run alongside the run.
         for approval in mock_state.tool_approvals:
             if approval["run_id"] == run["id"] and approval["status"] == "pending":
                 approval["status"] = "cancelled"
+                approval["state_version"] = approval.get("state_version", 1) + 1
                 approval["decided_by_user_id"] = session.user_id
                 approval["decided_at"] = _iso(_utcnow())
         _transition_run(run, "run.cancelled")
@@ -3098,7 +3155,9 @@ def create_mock_app() -> FastAPI:
             )
         if run["status"] in RUN_TERMINAL_STATUSES:
             raise MockError(409, "state_conflict", f"Run is already {run['status']}")
+        _require_expected_version(approval, payload.expected_version, "ToolApproval")
         approval["status"] = TOOL_APPROVAL_DECISION_TARGET[payload.decision]
+        approval["state_version"] = approval.get("state_version", 1) + 1
         approval["decided_by_user_id"] = session.user_id
         approval["decided_at"] = _iso(_utcnow())
         pending_left = any(

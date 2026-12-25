@@ -15,6 +15,7 @@
         "tool_name",
         "request_payload",
         "status",
+        "state_version",
         "expires_at",
         "decided_by_user_id",
         "decided_at",
@@ -55,6 +56,11 @@
         },
         "status": {
           "$ref": "#/$defs/ToolApprovalStatus"
+        },
+        "state_version": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Incremented on every status transition; commands must echo the observed value."
         },
         "expires_at": {
           "type": [

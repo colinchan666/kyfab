@@ -32,6 +32,7 @@
         "owner_user_id",
         "role",
         "status",
+        "state_version",
         "auto_accept",
         "max_concurrent_runs",
         "subscriptions",
@@ -69,6 +70,11 @@
         },
         "status": {
           "$ref": "#/$defs/BindingStatus"
+        },
+        "state_version": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Incremented on every applied update; commands must echo the observed value."
         },
         "auto_accept": {
           "type": "boolean"

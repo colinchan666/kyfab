@@ -25,6 +25,7 @@
       "occurred_at": "2026-12-18T08:24:40Z",
       "data": {
         "tool": "shell",
+        "call_id": "call-0193f60f-0600-7901",
         "argv_summary": "pnpm test -- payment"
       }
     },
@@ -44,8 +45,31 @@
       "type": "tool.result",
       "occurred_at": "2026-12-18T08:24:55Z",
       "data": {
+        "call_id": "call-0193f60f-0600-7901",
         "summary": "tests passed",
         "exit_code": 0
+      }
+    },
+    {
+      "run_id": "0193f60f-0600-7800-8000-000000000002",
+      "seq": 6,
+      "type": "artifact.uploaded",
+      "occurred_at": "2026-12-18T08:25:01Z",
+      "data": {
+        "name": "payment-coverage.txt",
+        "object_key": "runs/0193f60f-0600-7800-8000-000000000002/artifacts/payment-coverage.txt",
+        "bytes": 118,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "run_id": "0193f60f-0600-7800-8000-000000000002",
+      "seq": 7,
+      "type": "log",
+      "occurred_at": "2026-12-18T08:25:03Z",
+      "data": {
+        "level": "info",
+        "message": "Run workspace persisted to object storage."
       }
     }
   ],

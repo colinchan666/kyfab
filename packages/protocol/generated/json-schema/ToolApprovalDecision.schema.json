@@ -7,7 +7,8 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "decision"
+        "decision",
+        "expected_version"
       ],
       "properties": {
         "decision": {
@@ -16,6 +17,11 @@
             "approve",
             "reject"
           ]
+        },
+        "expected_version": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Last observed approval state_version; mismatch returns 409 state_conflict."
         },
         "reason": {
           "type": "string",

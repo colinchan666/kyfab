@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/b/0.1.0-w2-draft/RunEventArtifactUploadedData.schema.json",
+  "title": "RunEventArtifactUploadedData",
+  "$defs": {
+    "RunEventArtifactUploadedData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "object_key",
+        "bytes",
+        "sha256"
+      ],
+      "description": "data payload for artifact.uploaded run stream records.",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "object_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500,
+          "description": "Object storage reference; payloads are never inlined."
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sha256": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "description": "Hex-encoded SHA-256 of the stored object."
+        }
+      }
+    }
+  },
+  "$ref": "#/$defs/RunEventArtifactUploadedData"
+}
