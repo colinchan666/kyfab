@@ -66,6 +66,13 @@ export interface RunLeasePayload {
 
 export interface BridgeCallbacks {
   sendFrame(frame: GatewayFrame): void;
+  /**
+   * Protocol violation report for frames that cannot be handled per
+   * contract — e.g. a command without a command_id, which cannot be
+   * acked (GatewayCommandAck requires a non-empty command_id) and must
+   * not execute either. The transport layer (B-04) logs/alerts these.
+   */
+  onProtocolError?(message: string): void;
 }
 
 export interface RunEventPayload {
@@ -105,12 +112,23 @@ function nextMessageId(): string {
 }
 
 /**
- * Upper bound for command-id keyed caches (ackedCommands,
- * commandFingerprints, executedLeases). The bridge is a long-lived
- * process; these caches guard duplicate-command replay but must not
- * grow without limit (IND-03). Insertion order gives FIFO eviction.
+ * Command dedup retention window (IND-03 round 2). B-19 says
+ * "duplicate command_ids treated idempotently"; the node keeps dedup
+ * state for this window — aligned with the maximum lease TTL
+ * (86400s) so any in-flight lease and its retries stay dedupable —
+ * and lazily prunes expired entries. A replay arriving after the
+ * window may re-execute; the active-run guard and control-plane
+ * reconciliation are the backstop, not the cache.
  */
-const COMMAND_CACHE_LIMIT = 256;
+const COMMAND_RETENTION_MS = 24 * 60 * 60 * 1_000;
+
+/**
+ * Safety valve for the command-id caches: retention normally bounds
+ * them; this caps a pathological command rate within one window. It
+ * must stay far above any legitimate burst (the review scenario of
+ * 257 distinct leases must all remain dedupable).
+ */
+const COMMAND_CACHE_LIMIT = 4_096;
 
 /** Contract maxLength for GatewayRunCancelled.reason. */
 const REASON_LIMIT = 500;
@@ -123,6 +141,7 @@ export class BridgeSession {
   private readonly driver: RunDriver;
   private readonly callbacks: BridgeCallbacks;
   private readonly runTimeoutMs: number;
+  private readonly commandRetentionMs: number;
   private readonly eventSeqs = new Map<string, number>();
   /** command_id -> ack frame (replay surface). */
   private readonly ackedCommands = new Map<string, GatewayFrame>();
@@ -130,56 +149,74 @@ export class BridgeSession {
   private readonly commandFingerprints = new Map<string, string>();
   /** command_id -> lease context for an accepted, already-executing run. */
   private readonly executedLeases = new Set<string>();
+  /** command_id -> last-seen timestamp (drives retention pruning). */
+  private readonly commandSeenAt = new Map<string, number>();
   private readonly activeRuns = new Set<string>();
   /** run_id -> cancel reason recorded from a run.cancel command (IND-04). */
   private readonly cancelReasons = new Map<string, string>();
 
-  constructor(driver: RunDriver, callbacks: BridgeCallbacks, runTimeoutMs = 240_000) {
+  constructor(
+    driver: RunDriver,
+    callbacks: BridgeCallbacks,
+    runTimeoutMs = 240_000,
+    commandRetentionMs = COMMAND_RETENTION_MS,
+  ) {
     this.driver = driver;
     this.callbacks = callbacks;
     this.runTimeoutMs = runTimeoutMs;
+    this.commandRetentionMs = commandRetentionMs;
   }
 
   get activeRunIds(): string[] {
     return [...this.activeRuns];
   }
 
-  /** Insert then FIFO-evict past the cache bound (IND-03). */
-  private rememberAck(commandId: string, frame: GatewayFrame): void {
-    this.ackedCommands.set(commandId, frame);
-    if (this.ackedCommands.size > COMMAND_CACHE_LIMIT) {
-      const oldest = this.ackedCommands.keys().next().value;
-      if (oldest !== undefined) this.ackedCommands.delete(oldest);
+  /**
+   * Record a command id as seen (refreshing its retention timestamp),
+   * then lazily prune expired entries across the dedup caches
+   * (IND-03 round 2: retention, not a fixed count, is the idempotency
+   * window).
+   */
+  private rememberCommand(commandId: string): void {
+    const now = Date.now();
+    this.commandSeenAt.set(commandId, now);
+    for (const [id, at] of this.commandSeenAt) {
+      if (now - at > this.commandRetentionMs) this.forgetCommand(id);
+    }
+    if (this.commandSeenAt.size > COMMAND_CACHE_LIMIT) {
+      const oldest = this.commandSeenAt.keys().next().value;
+      if (oldest !== undefined) this.forgetCommand(oldest);
     }
   }
 
-  private rememberFingerprint(commandId: string, fingerprint: string): void {
-    this.commandFingerprints.set(commandId, fingerprint);
-    if (this.commandFingerprints.size > COMMAND_CACHE_LIMIT) {
-      const oldest = this.commandFingerprints.keys().next().value;
-      if (oldest !== undefined) this.commandFingerprints.delete(oldest);
-    }
+  private forgetCommand(commandId: string): void {
+    this.commandSeenAt.delete(commandId);
+    this.ackedCommands.delete(commandId);
+    this.commandFingerprints.delete(commandId);
+    this.executedLeases.delete(commandId);
   }
 
-  private rememberExecutedLease(commandId: string): void {
-    this.executedLeases.add(commandId);
-    if (this.executedLeases.size > COMMAND_CACHE_LIMIT) {
-      const oldest = this.executedLeases.values().next().value;
-      if (oldest !== undefined) this.executedLeases.delete(oldest);
-    }
+  private reportProtocolError(message: string): void {
+    this.callbacks.onProtocolError?.(message);
   }
 
   /**
    * Apply the worker-lease guard (contract 7.3): run.lease is the only
    * start entry, and a worker lease without an authorization id is
    * rejected before any process starts. Returns the ack frame when
-   * rejected, null when the lease is accepted.
+   * rejected, null when the lease is accepted. A lease without a
+   * command_id cannot be acked and is refused (IND-02 round 2).
    */
   checkLease(lease: GatewayFrame): GatewayFrame | null {
     if (lease.type !== "run.lease") return null;
+    const commandId = lease.command_id ?? undefined;
+    if (commandId === undefined) {
+      this.reportProtocolError("run.lease without command_id: refused (GatewayCommandAck requires a non-empty command_id)");
+      return null;
+    }
     const payload = lease.payload as unknown as RunLeasePayload;
     if (payload.kind === "worker" && !payload.authorization_id) {
-      return this.ackCommand(lease.command_id ?? undefined, "rejected", "missing_authorization");
+      return this.ackCommand(commandId, "rejected", "missing_authorization");
     }
     return null;
   }
@@ -187,22 +224,21 @@ export class BridgeSession {
   /**
    * Ack a server command exactly once; duplicates replay the ack.
    *
-   * Only commands carrying a command_id are cached: contract-conformant
-   * commands always do, and an undefined id has no replay key — caching
-   * it under a "" key made one frame replay another's verdict (IND-02).
+   * The command id is required: GatewayCommandAck's command_id is a
+   * non-empty string, so the bridge refuses commands without one at
+   * every entry point rather than ever emitting an illegal ack
+   * (IND-02 round 2).
    */
   ackCommand(
-    commandId: string | undefined,
+    commandId: string,
     status: "ok" | "rejected",
     errorCode?: string,
   ): GatewayFrame {
-    if (commandId === undefined) {
-      return this.newAckFrame(commandId, status, errorCode);
-    }
     const cached = this.ackedCommands.get(commandId);
     if (cached !== undefined) return cached;
     const frame = this.newAckFrame(commandId, status, errorCode);
-    this.rememberAck(commandId, frame);
+    this.ackedCommands.set(commandId, frame);
+    this.rememberCommand(commandId);
     return frame;
   }
 
@@ -211,12 +247,12 @@ export class BridgeSession {
    * arrives with a different payload: the conflict verdict must not be
    * masked by the ack cached for the original command.
    */
-  private conflictAck(commandId: string | undefined): GatewayFrame {
+  private conflictAck(commandId: string): GatewayFrame {
     return this.newAckFrame(commandId, "rejected", "idempotency_conflict");
   }
 
   private newAckFrame(
-    commandId: string | undefined,
+    commandId: string,
     status: "ok" | "rejected",
     errorCode?: string,
   ): GatewayFrame {
@@ -224,9 +260,9 @@ export class BridgeSession {
       protocol_version: 1,
       message_id: nextMessageId(),
       type: "command.ack",
-      command_id: commandId ?? null,
+      command_id: commandId,
       correlation_id: null,
-      payload: { command_id: commandId ?? null, status, error_code: errorCode ?? null },
+      payload: { command_id: commandId, status, error_code: errorCode ?? null },
     };
   }
 
@@ -238,14 +274,13 @@ export class BridgeSession {
    * proceed (first occurrence) or replay is allowed (same fingerprint).
    */
   private commandGuard(
-    commandId: string | undefined,
+    commandId: string,
     payloadFingerprint: string,
   ): "idempotency_conflict" | null {
-    if (commandId === undefined) return null;
-    const key = commandId;
-    const previous = this.commandFingerprints.get(key);
+    const previous = this.commandFingerprints.get(commandId);
     if (previous === undefined) {
-      this.rememberFingerprint(key, payloadFingerprint);
+      this.commandFingerprints.set(commandId, payloadFingerprint);
+      this.rememberCommand(commandId);
       return null;
     }
     return previous === payloadFingerprint ? null : "idempotency_conflict";
@@ -265,6 +300,15 @@ export class BridgeSession {
   async handleLease(lease: GatewayFrame): Promise<void> {
     const payload = lease.payload as unknown as RunLeasePayload;
     const commandId = lease.command_id ?? undefined;
+    // Command-id guard (IND-02 round 2): B-19 commands carry a
+    // command_id and GatewayCommandAck requires a non-empty string
+    // command_id — a lease without one can neither be acked nor
+    // executed, so it is refused with a recorded protocol error and
+    // no command.ack frame at all.
+    if (commandId === undefined) {
+      this.reportProtocolError("run.lease without command_id: refused (GatewayCommandAck requires a non-empty command_id)");
+      return;
+    }
     // Payload shape guard (IND-04): a null/garbage payload must be
     // rejected with an ack, not escape as a TypeError the transport
     // layer would have to catch frame by frame.
@@ -287,7 +331,7 @@ export class BridgeSession {
       return;
     }
 
-    if (commandId !== undefined && this.executedLeases.has(commandId)) {
+    if (this.executedLeases.has(commandId)) {
       // Already accepted and executing/finished: replay the ack only,
       // never restart the run.
       const replay = this.ackCommand(commandId, "ok");
@@ -327,7 +371,8 @@ export class BridgeSession {
       return;
     }
     this.callbacks.sendFrame(this.ackCommand(commandId, "ok"));
-    if (commandId !== undefined) this.rememberExecutedLease(commandId);
+    this.executedLeases.add(commandId);
+    this.rememberCommand(commandId);
     await this.startRun(payload.run_id, payload.lease_id, runSpec);
   }
 
@@ -346,6 +391,12 @@ export class BridgeSession {
       detail?: string | null;
     };
     const commandId = cancel.command_id ?? undefined;
+    // Command-id guard (IND-02 round 2): same rule as handleLease — a
+    // command without command_id can neither be acked nor executed.
+    if (commandId === undefined) {
+      this.reportProtocolError("run.cancel without command_id: refused (GatewayCommandAck requires a non-empty command_id)");
+      return;
+    }
     if (typeof payload !== "object" || payload === null) {
       this.callbacks.sendFrame(this.ackCommand(commandId, "rejected", "invalid_payload"));
       return;
@@ -358,7 +409,7 @@ export class BridgeSession {
     }
     // A duplicate of an already-executed cancel replays the cached ack
     // without touching the driver again.
-    if (commandId !== undefined && this.ackedCommands.has(commandId)) {
+    if (this.ackedCommands.has(commandId)) {
       this.callbacks.sendFrame(this.ackCommand(commandId, "ok"));
       return;
     }
@@ -381,7 +432,9 @@ export class BridgeSession {
 
   /**
    * Dispatch a server-originated command frame. Unknown command types
-   * are rejected with their ack rather than silently dropped.
+   * are rejected with their ack rather than silently dropped; commands
+   * without a command_id are refused without an ack (IND-02 round 2:
+   * GatewayCommandAck cannot express them).
    */
   async handleCommand(frame: GatewayFrame): Promise<void> {
     switch (frame.type) {
@@ -391,10 +444,16 @@ export class BridgeSession {
       case "run.cancel":
         await this.handleCancel(frame);
         return;
-      default:
+      default: {
+        const commandId = frame.command_id ?? undefined;
+        if (commandId === undefined) {
+          this.reportProtocolError(`${frame.type} without command_id: refused (GatewayCommandAck requires a non-empty command_id)`);
+          return;
+        }
         this.callbacks.sendFrame(
-          this.ackCommand(frame.command_id ?? undefined, "rejected", "unsupported_command"),
+          this.ackCommand(commandId, "rejected", "unsupported_command"),
         );
+      }
     }
   }
 

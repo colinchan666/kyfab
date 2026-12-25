@@ -165,7 +165,7 @@
         "type",
         "payload"
       ],
-      "description": "Common frame envelope. The payload schema is selected by type\nfrom the Gateway*Payload schemas — machine-checked by the\nper-type carriers (GatewayFrame*Carrier), the same allOf\npattern RunEvent uses for (type, data); commands (run.lease,\nrun.cancel, tool_approval.decision, message.deliver)\nadditionally carry command_id and the node must ack each\ncommand exactly once, with duplicate command_ids treated\nidempotently.\n",
+      "description": "Common frame envelope. The payload schema is selected by type\nfrom the Gateway*Payload schemas — machine-checked by the\nper-type carriers (GatewayFrame*Carrier), the same allOf\npattern RunEvent uses for (type, data); commands (run.lease,\nrun.cancel, tool_approval.decision, message.deliver)\nadditionally carry command_id and the node must ack each\ncommand exactly once. Duplicate command_ids are treated\nidempotently within the node's command dedup retention window\n(at least the maximum lease TTL, 24 hours): replays within the\nwindow re-deliver the original ack and never re-execute side\neffects. The control plane must carry command ids unique across\nthe window and reconcile older replays (e.g. via run_already_active).\n",
       "properties": {
         "protocol_version": {
           "type": "integer",

@@ -427,27 +427,43 @@ test("a lease with a null payload is rejected, never a TypeError escape (IND-04)
   assert.ok(cancelAck.includes("invalid_payload"));
 });
 
-test("command_id-less leases never replay another frame's ack (IND-02)", async () => {
+test("a command without command_id is refused and never emits an illegal ack (IND-02 round 2)", async () => {
   const driver = new FakeDriver();
-  const { session, frames } = sessionWith(driver);
-  // First frame: no command_id, worker lease without authorization.
-  const rejected = leaseFrame(null);
-  (rejected as { command_id?: string | null }).command_id = null;
-  await session.handleLease(rejected);
-  const firstAck = frames.find((f) => f.type === "command.ack")?.payload as Record<string, unknown>;
-  assert.equal(firstAck.status, "rejected");
-  assert.equal(firstAck.error_code, "missing_authorization");
+  const frames: GatewayFrame[] = [];
+  const errors: string[] = [];
+  const session = new BridgeSession(driver, {
+    sendFrame: (f) => frames.push(f),
+    onProtocolError: (m) => errors.push(m),
+  });
+  const lease = leaseFrame("auth-1");
+  (lease as { command_id?: string | null }).command_id = null;
+  await session.handleLease(lease);
+  // refused: no ack at all (GatewayCommandAck cannot express a null
+  // command_id), no run, and the protocol error is reported.
+  assert.equal(frames.length, 0, "no frame may be emitted for a command_id-less command");
+  assert.equal(driver.spec, null);
+  assert.equal(errors.length, 1);
+  assert.ok(errors[0]?.includes("run.lease without command_id"));
 
-  // Second frame: no command_id, authorized — must get a FRESH ok ack,
-  // not a replay of the first frame's rejected verdict.
-  const accepted = leaseFrame("auth-1");
-  (accepted as { command_id?: string | null }).command_id = null;
-  await session.handleLease(accepted);
-  const acks = frames.filter((f) => f.type === "command.ack").map((f) => f.payload as Record<string, unknown>);
-  assert.equal(acks.length, 2);
-  assert.equal(acks[1]?.status, "ok");
-  assert.equal(acks[1]?.error_code, null);
-  assert.ok(frames.some((f) => f.type === "run.started"), "the accepted lease starts the run");
+  // the same refusal applies to run.cancel and to unknown command types
+  await session.handleCommand({
+    protocol_version: 1,
+    message_id: "m-c",
+    type: "run.cancel",
+    command_id: null,
+    correlation_id: null,
+    payload: { run_id: "run-1", reason_code: "owner_abort" },
+  });
+  await session.handleCommand({
+    protocol_version: 1,
+    message_id: "m-x",
+    type: "message.deliver",
+    command_id: null,
+    correlation_id: null,
+    payload: {},
+  });
+  assert.equal(frames.length, 0);
+  assert.equal(errors.length, 3);
 });
 
 test("the run.cancel reason_code and detail are carried into the run.cancelled frame (IND-04)", async () => {
@@ -509,29 +525,70 @@ test("a signal-killed run describes its cancellation by signal, not a misleading
   assert.equal(frames.find((f) => f.type === "run.failed"), undefined);
 });
 
-test("per-run seq state is reclaimed at terminal; command caches stay bounded (IND-03)", async () => {
+test("per-run seq state is reclaimed at terminal within one session (IND-03)", async () => {
   const driver = new FakeDriver();
-  const { session } = sessionWith(driver);
+  const { session, frames } = sessionWith(driver);
+  // run-1 completes
   await session.handleLease(leaseFrame("auth-1"));
-  // after the terminal frame, the run's seq state is gone
-  // (a second run restarts seq at 1)
-  const { session: s2, frames: f2 } = sessionWith(driver);
-  await s2.handleLease(leaseFrame("auth-1"));
-  const events = f2.filter((f) => f.type === "run.event");
+  // a second run on the SAME session: its seq restarts at 1 because
+  // eventSeqs was deleted at run-1's terminal, not because the session
+  // was recreated.
+  const second = { ...leaseFrame("auth-1"), command_id: "cmd-2" };
+  (second.payload as Record<string, unknown>).run_id = "run-2";
+  await session.handleLease(second);
+  const secondEvents = frames
+    .filter((f) => f.type === "run.event")
+    .filter((f) => (f.payload as Record<string, unknown>).run_id === "run-2");
   assert.deepEqual(
-    events.map((f) => (f.payload as Record<string, unknown>).seq),
+    secondEvents.map((f) => (f.payload as Record<string, unknown>).seq),
     [1],
   );
+});
 
-  // the command-id caches are FIFO-bounded: cmd-0 is evicted after
-  // enough later inserts, so acking it again must build a NEW frame
-  // (a live cache would replay the original object identity).
-  const loopFirst = session.ackCommand("cmd-0", "ok");
-  for (let i = 1; i < 300; i += 1) {
-    session.ackCommand(`cmd-${i}`, "ok");
+test("duplicate commands stay idempotent across many distinct commands (IND-03 round 2)", async () => {
+  // The review scenario: 257 distinct leases complete, then the FIRST
+  // command replays — it must NOT re-execute. Retention, not a small
+  // FIFO count, is the idempotency window.
+  const driver = new FakeDriver();
+  const { session, frames } = sessionWith(driver);
+  const first = leaseFrame("auth-1");
+  (first.payload as Record<string, unknown>).run_id = "run-0";
+  (first as { command_id?: string | null }).command_id = "cmd-0";
+  await session.handleLease(first);
+  for (let i = 1; i < 257; i += 1) {
+    const lease = { ...leaseFrame("auth-1"), command_id: `cmd-${i}` };
+    (lease.payload as Record<string, unknown>).run_id = `run-${i}`;
+    await session.handleLease(lease);
   }
-  const rebuilt = session.ackCommand("cmd-0", "ok");
-  assert.notEqual(rebuilt, loopFirst, "an evicted ack is rebuilt, not replayed");
-  // a live entry still replays its frame
-  assert.equal(session.ackCommand("cmd-299", "ok"), session.ackCommand("cmd-299", "ok"));
+  const startedBefore = frames.filter((f) => f.type === "run.started").length;
+  assert.equal(startedBefore, 257);
+  // replay the very first lease (same command id, same payload)
+  await session.handleLease(first);
+  assert.equal(
+    frames.filter((f) => f.type === "run.started").length,
+    257,
+    "a replayed command past the old 256-entry cap must not re-execute",
+  );
+  const lastAck = frames
+    .filter((f) => f.type === "command.ack")
+    .map((f) => f.payload as Record<string, unknown>)
+    .at(-1);
+  assert.equal(lastAck?.command_id, "cmd-0");
+  assert.equal(lastAck?.status, "ok", "the replay replays the original ok ack");
+});
+
+test("command dedup state expires with the retention window, not a fixed count (IND-03 round 2)", async () => {
+  const driver = new FakeDriver();
+  const frames: GatewayFrame[] = [];
+  const session = new BridgeSession(driver, { sendFrame: (f) => frames.push(f) }, 240_000, 40);
+  const first = session.ackCommand("cmd-keep", "ok");
+  // within the window: replay returns the identical cached frame
+  assert.equal(session.ackCommand("cmd-keep", "ok"), first);
+  // let the window elapse; a later command prunes the expired entry
+  await new Promise((r) => setTimeout(r, 60));
+  session.ackCommand("cmd-next", "ok");
+  const rebuilt = session.ackCommand("cmd-keep", "ok");
+  assert.notEqual(rebuilt, first, "an expired dedup entry is rebuilt, not replayed");
+  // and the next command is still live
+  assert.equal(session.ackCommand("cmd-next", "ok"), session.ackCommand("cmd-next", "ok"));
 });

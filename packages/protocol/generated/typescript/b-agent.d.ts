@@ -885,8 +885,12 @@ export interface components {
          *     pattern RunEvent uses for (type, data); commands (run.lease,
          *     run.cancel, tool_approval.decision, message.deliver)
          *     additionally carry command_id and the node must ack each
-         *     command exactly once, with duplicate command_ids treated
-         *     idempotently.
+         *     command exactly once. Duplicate command_ids are treated
+         *     idempotently within the node's command dedup retention window
+         *     (at least the maximum lease TTL, 24 hours): replays within the
+         *     window re-deliver the original ack and never re-execute side
+         *     effects. The control plane must carry command ids unique across
+         *     the window and reconcile older replays (e.g. via run_already_active).
          */
         GatewayFrame: {
             protocol_version: number;
