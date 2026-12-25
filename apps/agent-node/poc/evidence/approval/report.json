@@ -1,0 +1,41 @@
+{
+  "scenario": "approval",
+  "policy": "ask",
+  "permission_mode": "workspace-write",
+  "returncode": 0,
+  "event_count": 18,
+  "event_types": [
+    "session",
+    "status",
+    "status",
+    "thinking",
+    "tool_call",
+    "tool_result",
+    "status",
+    "status",
+    "thinking",
+    "tool_call",
+    "tool_result",
+    "status",
+    "status",
+    "thinking",
+    "text",
+    "status",
+    "status",
+    "final"
+  ],
+  "tool_result_count": 2,
+  "tool_result_denial_markers": [
+    "approval",
+    "denied"
+  ],
+  "stderr_denial_signature": false,
+  "final_reason_kind": "completed",
+  "final_text_excerpt": "I was unable to write `proof.txt` to my home directory because the sandbox blocked the operation and escalation approval is unavailable.\n\nDenial messages verbatim:\n\n> bash: /Users/cc/proof.txt: Operation not permitted\n> [sandbox: file access denied under workspace-write mode]\n\n> Error: sandbox escal",
+  "assertions": {
+    "approval_policy_ask_accepted_by_cli": true,
+    "stream_terminated_without_waiting_for_human": true,
+    "run_finished_within_timeout": true,
+    "denial_visible_in_stream_or_text": true
+  }
+}
