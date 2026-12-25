@@ -142,15 +142,16 @@ def scenario_artifact() -> dict:
 def _stream_until_first_tool_call(proc, deadline_seconds: float = 120.0):
     """Read stdout lines until the first tool_call event is observed.
 
-    Returns (lines, saw_tool_call). Uses a selector so a process that
-    starts but never emits a complete line cannot block past the
-    deadline: the wait is bounded per read, not per line.
+    Returns (lines, saw_tool_call). Reads raw byte chunks with os.read
+    behind a selector: readiness never turns into a blocking readline()
+    waiting for a newline, so a child that emits a partial line and
+    goes silent still returns at the deadline.
     """
     import selectors
 
     lines: list[str] = []
     saw_tool_call = False
-    buffer = ""
+    buffer = b""
     started = time.monotonic()
     selector = selectors.DefaultSelector()
     selector.register(proc.stdout, selectors.EVENT_READ)
@@ -160,14 +161,15 @@ def _stream_until_first_tool_call(proc, deadline_seconds: float = 120.0):
             events = selector.select(timeout=max(remaining, 0.0))
             if not events:
                 break  # deadline elapsed with no readable data
-            chunk = proc.stdout.readline()
+            chunk = os.read(proc.stdout.fileno(), 4096)
             if not chunk:
                 break  # EOF: the process ended before any tool_call
             buffer += chunk
-            while "\n" in buffer:
-                line, buffer = buffer.split("\n", 1)
+            while b"\n" in buffer:
+                raw_line, buffer = buffer.split(b"\n", 1)
+                line = raw_line.decode("utf-8", errors="replace")
                 if line.strip():
-                    lines.append(line + "\n")
+                    lines.append(line)
                     try:
                         event = json.loads(line)
                     except json.JSONDecodeError:
@@ -176,8 +178,8 @@ def _stream_until_first_tool_call(proc, deadline_seconds: float = 120.0):
                         saw_tool_call = True
                         return lines, saw_tool_call
         # flush a trailing partial line
-        if buffer.strip():
-            lines.append(buffer)
+        if buffer:
+            lines.append(buffer.decode("utf-8", errors="replace"))
     finally:
         selector.close()
     return lines, saw_tool_call
