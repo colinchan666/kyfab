@@ -123,14 +123,14 @@ export function mapDshEvent(event: DshStreamEvent): MappedRunEvent[] {
       ];
     }
     case "run_status": {
+      // Bridge-synthesized lifecycle statuses (see
+      // DshProcessDriver.runStatusEvent): the real DSH headless surface
+      // has no run-status event of its own, so the driver emits
+      // { type: "run_status", status } at lifecycle nodes and the
+      // mapping validates them against the RunStatus contract enum.
       const status = typeof event.status === "string" ? event.status : "";
       if (!RUN_STATUS.has(status as never)) return [];
       return [{ type: "status", data: { status } }];
-    }
-    case "text": {
-      const text = event.text ?? "";
-      if (!text) return [];
-      return [{ type: "message", data: { summary: truncate(text, SUMMARY_LIMIT) } }];
     }
     case "text": {
       const text = event.text ?? "";

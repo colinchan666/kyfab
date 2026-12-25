@@ -236,6 +236,14 @@ export class BridgeSession {
       this.callbacks.sendFrame(rejection);
       return;
     }
+    // Active-run guard (B05-09): the bridge drives one DSH run at a
+    // time; a lease for a different run while one is executing must be
+    // rejected before the ack/started sequence, not fail inside the
+    // driver afterwards.
+    if (this.activeRuns.size > 0 && !this.activeRuns.has(payload.run_id)) {
+      this.callbacks.sendFrame(this.ackCommand(commandId, "rejected", "run_already_active"));
+      return;
+    }
     const spec = payload.dsh_session_spec ?? {};
     const runSpec: DshRunSpec = {
       task: spec.task ?? "",
@@ -318,6 +326,10 @@ export class BridgeSession {
       correlation_id: null,
       payload: { run_id: runId, lease_id: leaseId },
     });
+    // The real DSH stream has no run-status event (B05-11): the bridge
+    // synthesizes the running status at the lifecycle node so the run
+    // event stream carries a legal RunStatus record.
+    this.emitMapped(runId, { type: "run_status", status: "running" });
     try {
       const result = await this.driver.run(
         spec,

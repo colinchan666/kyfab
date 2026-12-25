@@ -54,6 +54,14 @@ function validate(schema: unknown, value: unknown, root: unknown, errors: Valida
     }
     return;
   }
+  if (s.allOf !== undefined) {
+    // All branches are validated independently (B05-13: without this,
+    // the type/data binding carriers were skipped).
+    for (const branch of s.allOf as unknown[]) {
+      validate(branch, value, root, errors, path);
+    }
+    return;
+  }
   if (s.type === "object") {
     if (typeof value !== "object" || value === null || Array.isArray(value)) {
       errors.push({ instancePath: path, message: "expected object" });
@@ -159,6 +167,43 @@ test("the pre-fix mapping shape (status with a free-text label) fails the contra
     "",
   );
   assert.ok(errors.length > 0, "free-text status labels must not validate");
+});
+
+test("type/data mismatch is rejected by the allOf carrier binding (B05-13)", () => {
+  // The RunEvent schema binds type and data through allOf +
+  // RunEvent*Record carriers; the validator must reject a status record
+  // carrying a message payload.
+  const errors: ValidatorError[] = [];
+  validate(
+    RUN_EVENT_SCHEMA.$defs?.RunEvent,
+    {
+      run_id: "x",
+      seq: 1,
+      type: "status",
+      occurred_at: "t",
+      data: { summary: "message payload" },
+    },
+    RUN_EVENT_SCHEMA,
+    errors,
+    "",
+  );
+  assert.ok(errors.length > 0, "type=status with a message payload must fail the carrier binding");
+  // and the exact inverse
+  const inverseErrors: ValidatorError[] = [];
+  validate(
+    RUN_EVENT_SCHEMA.$defs?.RunEvent,
+    {
+      run_id: "x",
+      seq: 1,
+      type: "message",
+      occurred_at: "t",
+      data: { status: "running" },
+    },
+    RUN_EVENT_SCHEMA,
+    inverseErrors,
+    "",
+  );
+  assert.ok(inverseErrors.length > 0, "type=message with a status payload must fail the carrier binding");
 });
 
 test("the generated schema declares the RunStatus enum the mapping must respect", () => {

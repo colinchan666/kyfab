@@ -97,11 +97,11 @@ test("an accepted lease acks, starts, streams events in seq order, completes", a
   const eventFrames = frames.filter((f) => f.type === "run.event");
   assert.deepEqual(
     eventFrames.map((f) => (f.payload as Record<string, unknown>).seq),
-    [1, 2, 3],
+    [1, 2, 3, 4],
   );
   assert.deepEqual(
     eventFrames.map((f) => (f.payload as Record<string, unknown>).type),
-    ["message", "tool.call", "tool.result"],
+    ["status", "message", "tool.call", "tool.result"],
   );
   for (const frame of eventFrames) {
     assert.equal((frame.payload as Record<string, unknown>).run_id, "run-1");
@@ -307,4 +307,58 @@ test("an empty completed summary is sent as null (B05-08)", async () => {
   await session.handleLease(leaseFrame("auth-1"));
   const completed = frames.find((f) => f.type === "run.completed");
   assert.equal((completed?.payload as Record<string, unknown>).summary, null);
+});
+
+test("a lease for a different run while one is executing is rejected before ack (B05-09)", async () => {
+  const driver = new FakeDriver();
+  let release: () => void = () => {};
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  driver.events = [];
+  const originalRun = driver.run.bind(driver);
+  driver.run = async (spec, cb, t) => {
+    await gate;
+    return originalRun(spec, cb, t);
+  };
+  const { session, frames } = sessionWith(driver);
+  const first = session.handleLease(leaseFrame("auth-1"));
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(session.activeRunIds, ["run-1"]);
+
+  // a different command id, a different run, while run-1 executes
+  const second = { ...leaseFrame("auth-2"), command_id: "cmd-2" };
+  (second.payload as Record<string, unknown>).run_id = "run-2";
+  await session.handleLease(second);
+  const ack = frames
+    .filter((f) => f.type === "command.ack")
+    .map((f) => (f.payload as Record<string, unknown>));
+  const rejected = ack.find((a) => a.command_id === "cmd-2");
+  assert.equal(rejected?.status, "rejected");
+  assert.equal(rejected?.error_code, "run_already_active");
+  // no run.started for the rejected second lease
+  const startedRuns = frames
+    .filter((f) => f.type === "run.started")
+    .map((f) => (f.payload as Record<string, unknown>).run_id);
+  assert.deepEqual(startedRuns, ["run-1"]);
+
+  release();
+  await first;
+});
+
+test("the bridge synthesizes a legal running status event at run start (B05-11)", async () => {
+  const driver = new FakeDriver();
+  driver.events = [];
+  const { session, frames } = sessionWith(driver);
+  await session.handleLease(leaseFrame("auth-1"));
+  const statusEvents = frames.filter(
+    (f) => f.type === "run.event" && (f.payload as Record<string, unknown>).type === "status",
+  );
+  assert.equal(statusEvents.length, 1);
+  assert.deepEqual((statusEvents[0]?.payload as Record<string, unknown>).data, {
+    status: "running",
+  });
+  // it is the first stream record, right after run.started
+  const firstEvent = frames.find((f) => f.type === "run.event");
+  assert.equal((firstEvent?.payload as Record<string, unknown>).seq, 1);
 });

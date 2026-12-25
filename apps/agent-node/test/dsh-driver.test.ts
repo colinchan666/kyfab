@@ -74,6 +74,8 @@ test("cancel: SIGINT self-exit 130 classifies as cancelled", async () => {
   // Child catches SIGINT, flushes a final error line, and exits 130 —
   // the documented DSH convention (ADR 0005). The trap body uses double
   // quotes so the JSON single quotes cannot break the trap string.
+  // The session line is emitted AFTER the trap is installed, so waiting
+  // for it removes the fixed-sleep race (B05-10).
   const { dir, bin } = await writeFakeDsh(
     `trap "printf '%s\\\\n' '{\\"type\\":\\"error\\",\\"message\\":\\"flush on a closed handle\\"}'; exit ${DSH_SIGINT_EXIT_CODE}" INT
     printf '%s\\n' '{"type":"session","sessionId":"s3"}'
@@ -81,12 +83,20 @@ test("cancel: SIGINT self-exit 130 classifies as cancelled", async () => {
   );
   const driver = driverWithBin(bin);
   const events: DshStreamEvent[] = [];
+  const sessionSeen = new Promise<void>((resolve) => {
+    const interval = setInterval(() => {
+      if (events.some((e) => e.type === "session")) {
+        clearInterval(interval);
+        resolve();
+      }
+    }, 10);
+  });
   const inFlight = driver.run(
     spec(dir, bin),
     { onEvent: (e) => events.push(e) },
     60_000,
   );
-  await new Promise((r) => setTimeout(r, 300));
+  await sessionSeen;
   const cancelDone = driver.cancel();
   const result = await inFlight;
   await cancelDone;
@@ -145,6 +155,28 @@ test("a fast run does not hold the process open on its unused timeout timer (B05
   );
   const elapsed = Date.now() - start;
   assert.ok(elapsed < 2_000, `run returned in ${elapsed}ms; timeout timer leaked`);
+});
+
+test("a timeout-cancelled run does not leak the grace timer after SIGINT exit (B05-05)", async () => {
+  // Child exits immediately on SIGINT; the grace timer (2s) must be
+  // cleared so the run call returns in well under the grace window.
+  const { dir, bin } = await writeFakeDsh(
+    `trap 'exit 0' INT
+    printf '%s\\n' '{"type":"session","sessionId":"s5"}'
+    while true; do sleep 0.2; done`,
+  );
+  const driver = driverWithBin(bin);
+  const events: DshStreamEvent[] = [];
+  const start = Date.now();
+  const result = await driver.run(
+    spec(dir, bin),
+    { onEvent: (e) => events.push(e) },
+    300,
+  );
+  const elapsed = Date.now() - start;
+  assert.equal(result.outcome.kind, "cancelled");
+  // 300ms timeout + fast SIGINT exit; must not include the 2s grace
+  assert.ok(elapsed < 1_500, `timeout cancel took ${elapsed}ms; grace timer leaked`);
 });
 
 test("a spawn failure rejects but leaves the driver reusable (B05-06)", async () => {

@@ -57,6 +57,16 @@ export class DshProcessDriver {
   }
 
   /**
+   * Build a bridge-synthesized lifecycle status event. The real DSH
+   * headless stream has no run-status event; the session feeds these
+   * through mapDshEvent so the run event stream carries legal
+   * RunStatus records at lifecycle nodes (B05-11).
+   */
+  static runStatusEvent(status: "running"): DshStreamEvent {
+    return { type: "run_status", status };
+  }
+
+  /**
    * Run one DSH task to completion. Resolves with the classified
    * outcome; rejects only on spawn/timeout infrastructure errors.
    */
@@ -154,12 +164,23 @@ export class DshProcessDriver {
       }
 
       if (result === "timeout") {
-        // Hard cancel: escalate to SIGKILL after a grace period.
+        // Hard cancel: escalate to SIGKILL after a grace period. The
+        // grace timer is clearable so a child exiting right after the
+        // SIGINT does not leave a dangling 2s timer (B05-05).
         child.kill("SIGINT");
-        const grace = await Promise.race([
-          exitedAndDrained.then(() => "exited" as const),
-          delay(CANCEL_GRACE_MS, "grace" as const),
-        ]);
+        let graceTimer: NodeJS.Timeout | undefined;
+        const graceFired = new Promise<"grace">((resolve) => {
+          graceTimer = setTimeout(() => resolve("grace"), CANCEL_GRACE_MS);
+        });
+        let grace: "exited" | "grace";
+        try {
+          grace = await Promise.race([
+            exitedAndDrained.then(() => "exited" as const),
+            graceFired,
+          ]);
+        } finally {
+          clearTimeout(graceTimer);
+        }
         if (grace === "grace") {
           child.kill("SIGKILL");
           await exitedAndDrained;
