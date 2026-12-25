@@ -96,22 +96,61 @@ def test_mock_b_agents_and_immutable_versions() -> None:
         foreign = client.get(f"/api/v1/agents/{WORKER_AGENT_ID}", headers=headers)
         assert foreign.status_code == 403
 
+        # create -> append version leaves the agent at state_version 2.
+        assert agent["state_version"] == 1
+
         paused = client.patch(
-            f"/api/v1/agents/{agent['id']}", headers=headers, json={"status": "paused"}
+            f"/api/v1/agents/{agent['id']}",
+            headers={**headers, "Idempotency-Key": "b-agent-pause-1"},
+            json={"expected_version": 2, "status": "paused"},
         )
         assert paused.status_code == 200
         assert paused.json()["status"] == "paused"
+        assert paused.json()["state_version"] == 3
+
+        # Stale expected_version is rejected with 409 state_conflict.
+        stale = client.patch(
+            f"/api/v1/agents/{agent['id']}",
+            headers={**headers, "Idempotency-Key": "b-agent-stale-1"},
+            json={"expected_version": 2, "name": "Stale Name"},
+        )
+        assert stale.status_code == 409
+        assert stale.json()["error"]["code"] == "state_conflict"
 
         archived = client.patch(
-            f"/api/v1/agents/{agent['id']}", headers=headers, json={"status": "archived"}
+            f"/api/v1/agents/{agent['id']}",
+            headers={**headers, "Idempotency-Key": "b-agent-archive-1"},
+            json={"expected_version": 3, "status": "archived"},
         )
         assert archived.status_code == 200
         assert archived.json()["status"] == "archived"
 
+        # Idempotent replay of the archive call returns the same body.
+        archived_replay = client.patch(
+            f"/api/v1/agents/{agent['id']}",
+            headers={**headers, "Idempotency-Key": "b-agent-archive-1"},
+            json={"expected_version": 3, "status": "archived"},
+        )
+        assert archived_replay.status_code == 200
+        assert archived_replay.json() == archived.json()
+
+        # Idempotency-Key is required on write operations (mapped to
+        # 400 validation_failed per the mock error convention).
+        bare_headers = {"Authorization": f"Bearer {tokens['access_token']}"}
+        missing_key = client.patch(
+            f"/api/v1/agents/{agent['id']}",
+            headers=bare_headers,
+            json={"expected_version": 4, "name": "No Key"},
+        )
+        assert missing_key.status_code == 400
+        assert missing_key.json()["error"]["code"] == "validation_failed"
+
         # Archived is terminal for both updates and versions.
         assert (
             client.patch(
-                f"/api/v1/agents/{agent['id']}", headers=headers, json={"name": "zombie"}
+                f"/api/v1/agents/{agent['id']}",
+                headers={**headers, "Idempotency-Key": "b-agent-zombie-1"},
+                json={"expected_version": 4, "name": "zombie"},
             ).status_code
             == 409
         )
@@ -188,32 +227,73 @@ def test_mock_b_directory_bindings_and_manager_replacement() -> None:
         binding_id = joined.json()["id"]
         patched = client.patch(
             f"/api/v1/projects/{PROJECT_ID}/agents/{binding_id}",
-            headers=headers,
-            json={"auto_accept": True, "max_concurrent_runs": 3, "status": "paused"},
+            headers={**headers, "Idempotency-Key": "b-binding-update-1"},
+            json={
+                "expected_version": 1,
+                "auto_accept": True,
+                "max_concurrent_runs": 3,
+                "status": "paused",
+            },
         )
         assert patched.status_code == 200
         assert patched.json()["auto_accept"] is True
         assert patched.json()["max_concurrent_runs"] == 3
         assert patched.json()["status"] == "paused"
+        assert patched.json()["state_version"] == 2
+
+        # Stale expected_version is rejected with 409 state_conflict.
+        stale_binding = client.patch(
+            f"/api/v1/projects/{PROJECT_ID}/agents/{binding_id}",
+            headers={**headers, "Idempotency-Key": "b-binding-update-stale"},
+            json={"expected_version": 1, "auto_accept": False},
+        )
+        assert stale_binding.status_code == 409
+        assert stale_binding.json()["error"]["code"] == "state_conflict"
 
         # Manager bindings can never be paused here.
         manager_pause = client.patch(
             f"/api/v1/projects/{PROJECT_ID}/agents/{MANAGER_BINDING_ID}",
-            headers=headers,
-            json={"status": "paused"},
+            headers={**headers, "Idempotency-Key": "b-binding-manager-pause"},
+            json={"expected_version": 1, "status": "paused"},
         )
         assert manager_pause.status_code == 409
 
         # Manager bindings can never be removed directly.
         manager_remove = client.delete(
-            f"/api/v1/projects/{PROJECT_ID}/agents/{MANAGER_BINDING_ID}", headers=headers
+            f"/api/v1/projects/{PROJECT_ID}/agents/{MANAGER_BINDING_ID}",
+            headers={**headers, "Idempotency-Key": "b-binding-manager-remove"},
+            params={"expected_version": 1},
         )
         assert manager_remove.status_code == 409
 
+        # Idempotency-Key is required on binding writes (mapped to
+        # 400 validation_failed per the mock error convention).
+        bare_headers = {"Authorization": f"Bearer {tokens['access_token']}"}
+        missing_key = client.patch(
+            f"/api/v1/projects/{PROJECT_ID}/agents/{binding_id}",
+            headers=bare_headers,
+            json={"expected_version": 2, "auto_accept": False},
+        )
+        assert missing_key.status_code == 400
+        assert missing_key.json()["error"]["code"] == "validation_failed"
+
         removed = client.delete(
-            f"/api/v1/projects/{PROJECT_ID}/agents/{binding_id}", headers=headers
+            f"/api/v1/projects/{PROJECT_ID}/agents/{binding_id}",
+            headers={**headers, "Idempotency-Key": "b-binding-remove-1"},
+            params={"expected_version": 2},
         )
         assert removed.status_code == 204
+
+        # DELETE replays idempotently with 204 and no state change.
+        removed_replay = client.delete(
+            f"/api/v1/projects/{PROJECT_ID}/agents/{binding_id}",
+            headers={**headers, "Idempotency-Key": "b-binding-remove-1"},
+            params={"expected_version": 2},
+        )
+        assert removed_replay.status_code == 204
+        state = client.app.state.mock_state
+        removed_binding = next(b for b in state.agent_bindings if b["id"] == binding_id)
+        assert removed_binding["state_version"] == 3
 
         replaced = client.put(
             f"/api/v1/projects/{PROJECT_ID}/manager-agent",
@@ -260,31 +340,47 @@ def test_mock_b_run_reads_event_stream_and_cancel() -> None:
         )
         assert events.status_code == 200, events.text
         _assert_matches("RunEventListResponse", events.json())
-        assert [item["seq"] for item in events.json()["items"]] == [1, 2, 3, 4, 5]
+        assert [item["seq"] for item in events.json()["items"]] == [1, 2, 3, 4, 5, 6, 7]
 
         resumed_stream = client.get(
             f"/api/v1/projects/{PROJECT_ID}/runs/{RUN_ID_WAITING}/events",
             headers=headers,
             params={"after_seq": 3},
         )
-        assert [item["seq"] for item in resumed_stream.json()["items"]] == [4, 5]
+        assert [item["seq"] for item in resumed_stream.json()["items"]] == [4, 5, 6, 7]
+
+        run_before = client.get(
+            f"/api/v1/projects/{PROJECT_ID}/runs/{RUN_ID_RUNNING}", headers=headers
+        )
+        assert run_before.json()["state_version"] == 1
 
         cancelled = client.post(
             f"/api/v1/projects/{PROJECT_ID}/runs/{RUN_ID_RUNNING}/cancel",
             headers={**headers, "Idempotency-Key": "b-cancel-1"},
-            json={"reason": "Owner stopped the run"},
+            json={"expected_version": 1, "reason": "Owner stopped the run"},
         )
         assert cancelled.status_code == 200, cancelled.text
         _assert_matches("Run", cancelled.json())
         assert cancelled.json()["status"] == "cancelled"
         assert cancelled.json()["ended_at"] is not None
+        assert cancelled.json()["state_version"] == 2
 
         # Terminal runs cannot be cancelled again.
         assert (
             client.post(
                 f"/api/v1/projects/{PROJECT_ID}/runs/{RUN_ID_RUNNING}/cancel",
                 headers={**headers, "Idempotency-Key": "b-cancel-2"},
-                json={"reason": "again"},
+                json={"expected_version": 2, "reason": "again"},
+            ).status_code
+            == 409
+        )
+
+        # Stale expected_version is rejected even on a live run.
+        assert (
+            client.post(
+                f"/api/v1/projects/{PROJECT_ID}/runs/{RUN_ID_WAITING}/cancel",
+                headers={**headers, "Idempotency-Key": "b-cancel-stale"},
+                json={"expected_version": 99, "reason": "stale"},
             ).status_code
             == 409
         )
@@ -305,20 +401,38 @@ def test_mock_b_tool_approval_decision_resumes_run() -> None:
         decided = client.post(
             f"/api/v1/projects/{PROJECT_ID}/tool-approvals/{TOOL_APPROVAL_ID}/decision",
             headers={**headers, "Idempotency-Key": "b-decision-1"},
-            json={"decision": "approve", "reason": "Safe test command"},
+            json={
+                "decision": "approve",
+                "expected_version": 1,
+                "reason": "Safe test command",
+            },
         )
         assert decided.status_code == 200, decided.text
         _assert_matches("ToolApprovalDecisionResponse", decided.json())
         assert decided.json()["approval"]["status"] == "approved"
         assert decided.json()["approval"]["decided_by_user_id"] == USER_ID
+        assert decided.json()["approval"]["state_version"] == 2
         # No pending approvals remain, so the run resumes to running.
         assert decided.json()["run"]["status"] == "running"
+
+        # Replay returns the recorded decision instead of a conflict.
+        replayed = client.post(
+            f"/api/v1/projects/{PROJECT_ID}/tool-approvals/{TOOL_APPROVAL_ID}/decision",
+            headers={**headers, "Idempotency-Key": "b-decision-1"},
+            json={
+                "decision": "approve",
+                "expected_version": 1,
+                "reason": "Safe test command",
+            },
+        )
+        assert replayed.status_code == 200
+        assert replayed.json() == decided.json()
 
         assert (
             client.post(
                 f"/api/v1/projects/{PROJECT_ID}/tool-approvals/{TOOL_APPROVAL_ID}/decision",
                 headers={**headers, "Idempotency-Key": "b-decision-2"},
-                json={"decision": "reject"},
+                json={"decision": "reject", "expected_version": 2},
             ).status_code
             == 409
         )
@@ -332,7 +446,7 @@ def test_mock_b_run_cancel_cancels_pending_approval() -> None:
         cancelled = client.post(
             f"/api/v1/projects/{PROJECT_ID}/runs/{RUN_ID_WAITING}/cancel",
             headers={**headers, "Idempotency-Key": "b-cancel-3"},
-            json={"reason": "Abort before deciding"},
+            json={"expected_version": 1, "reason": "Abort before deciding"},
         )
         assert cancelled.status_code == 200
         assert cancelled.json()["status"] == "cancelled"
@@ -342,13 +456,14 @@ def test_mock_b_run_cancel_cancels_pending_approval() -> None:
             item for item in state.tool_approvals if item["id"] == TOOL_APPROVAL_ID
         )
         assert approval["status"] == "cancelled"
+        assert approval["state_version"] == 2
 
         # A cancelled approval can no longer be decided.
         assert (
             client.post(
                 f"/api/v1/projects/{PROJECT_ID}/tool-approvals/{TOOL_APPROVAL_ID}/decision",
                 headers={**headers, "Idempotency-Key": "b-decision-3"},
-                json={"decision": "approve"},
+                json={"decision": "approve", "expected_version": 2},
             ).status_code
             == 409
         )
@@ -418,7 +533,7 @@ def test_fake_agent_node_emits_schema_valid_frames(frame_validator: Draft202012V
         run_id=RUN_ID_WAITING,
         lease_id=lease["payload"]["lease_id"],
         event_type="tool.result",
-        data={"summary": "done"},
+        data={"call_id": "call-fake-1", "summary": "done"},
     )
     assert event2["payload"]["seq"] == 2
 

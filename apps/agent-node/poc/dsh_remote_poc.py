@@ -3,9 +3,10 @@
 
 Drives the real, installed DSH CLI (`dsh --profile headless`) exactly the
 way the Agent Node bridge will (B-05): spawn, stream NDJSON run events,
-cancel by signal, resume a persisted session, and collect artifacts from
-the isolated run workspace. It never forks or patches the DSH kernel —
-the whole point is to map the official surface.
+cancel by signal, resume a persisted session, collect artifacts from
+the isolated run workspace, and probe the approval boundary under
+policy ask. It never forks or patches the DSH kernel — the whole point
+is to map the official surface.
 
 Each scenario writes evidence under evidence/<scenario>/:
   events.ndjson  raw stdout event stream
@@ -138,8 +139,65 @@ def scenario_artifact() -> dict:
     return report
 
 
+def _stream_until_first_tool_call(proc, deadline_seconds: float = 120.0):
+    """Read stdout lines until the first tool_call event is observed.
+
+    Returns (lines, saw_tool_call, pending). Reads raw byte chunks with
+    os.read behind a selector: readiness never turns into a blocking
+    readline() waiting for a newline, so a child that emits a partial
+    line and goes silent still returns at the deadline. `pending` is
+    the unconsumed byte tail read past the first tool_call (the caller
+    must prepend it to the communicate() remainder so no bytes are
+    lost).
+    """
+    import selectors
+
+    lines: list[str] = []
+    saw_tool_call = False
+    buffer = b""
+    started = time.monotonic()
+    selector = selectors.DefaultSelector()
+    selector.register(proc.stdout, selectors.EVENT_READ)
+    try:
+        while time.monotonic() - started < deadline_seconds:
+            remaining = deadline_seconds - (time.monotonic() - started)
+            events = selector.select(timeout=max(remaining, 0.0))
+            if not events:
+                break  # deadline elapsed with no readable data
+            chunk = os.read(proc.stdout.fileno(), 4096)
+            if not chunk:
+                break  # EOF: the process ended before any tool_call
+            buffer += chunk
+            while b"\n" in buffer:
+                raw_line, buffer = buffer.split(b"\n", 1)
+                line = raw_line.decode("utf-8", errors="replace")
+                if line.strip():
+                    lines.append(line + "\n")
+                    try:
+                        event = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if event.get("type") == "tool_call":
+                        saw_tool_call = True
+                        return lines, saw_tool_call, buffer
+        # flush a trailing partial line
+        if buffer:
+            lines.append(buffer.decode("utf-8", errors="replace"))
+            buffer = b""
+    finally:
+        selector.close()
+    return lines, saw_tool_call, buffer
+
+
 def scenario_cancel_and_resume() -> dict:
-    """Cancel mid-run by SIGINT, then resume the persisted session."""
+    """Cancel mid-run by SIGINT, then resume the persisted session.
+
+    The interrupt targets an observable moment — the first streamed
+    tool_call event — instead of a guessed sleep. The report separates
+    what was sent (SIGINT), what DSH did afterwards (self-exit with the
+    documented 130 convention), and whether the harness ever had to
+    force-kill the process.
+    """
     ws = _workspace("cancel")
     proc = subprocess.Popen(
         ["dsh", "--profile", "headless", "--json",
@@ -152,18 +210,33 @@ def scenario_cancel_and_resume() -> dict:
         stderr=subprocess.PIPE,
         text=True,
     )
-    time.sleep(15)
-    proc.send_signal(signal.SIGINT)
+    pre_interrupt_lines, interrupted_during_active_step, pending = (
+        _stream_until_first_tool_call(proc)
+    )
+    received_sigint = interrupted_during_active_step
+    if received_sigint:
+        proc.send_signal(signal.SIGINT)
+    force_killed = False
     try:
-        stdout, stderr = proc.communicate(timeout=30)
+        stdout, stderr = proc.communicate(timeout=60)
     except subprocess.TimeoutExpired:
+        force_killed = True
         proc.kill()
         stdout, stderr = proc.communicate()
+    # communicate() on the text-mode pipe and the raw pending tail must be
+    # reassembled in order: reader lines, then bytes already read past the
+    # tool_call, then everything written after the signal.
+    stdout = "".join(pre_interrupt_lines) + pending.decode(
+        "utf-8", errors="replace"
+    ) + stdout
     events = _parse_events(stdout)
     session_id = next(
         (e.get("sessionId") for e in events if e.get("type") == "session"), None
     )
-    cancelled_cleanly = proc.returncode is not None
+    interrupted_exit_code = proc.returncode
+    error_events_after_interrupt = [
+        e for e in events if e.get("type") == "error"
+    ]
 
     resume = None
     if session_id:
@@ -187,20 +260,26 @@ def scenario_cancel_and_resume() -> dict:
 
     report = {
         "scenario": "cancel-and-resume",
-        "returncode": proc.returncode,
+        "received_sigint": received_sigint,
+        "interrupted_exit_code": interrupted_exit_code,
+        # DSH catches SIGINT and exits itself with status 130; a negative
+        # returncode would mean the kernel signal-killed the process.
+        "dsh_self_exit_with_sigint_convention": interrupted_exit_code == 130,
+        "force_killed_after_timeout": force_killed,
+        "interrupted_during_active_step": interrupted_during_active_step,
         "event_count": len(events),
         "session_id": session_id,
         "interrupted_event_types": [e.get("type") for e in events],
         "interrupted_tool_call_count": sum(
             1 for e in events if e.get("type") == "tool_call"
         ),
-        "process_terminated_by_signal": proc.returncode is not None
-        and proc.returncode < 0,
+        "error_events_after_interrupt": error_events_after_interrupt,
         "resume": resume,
         "assertions": {
             "session_persisted_before_interrupt": session_id is not None,
-            "interrupt_killed_process": proc.returncode is not None
-            and (proc.returncode != 0),
+            "sigint_sent_after_first_tool_call": received_sigint,
+            "not_force_killed": not force_killed,
+            "exit_code_is_dsh_sigint_convention_130": interrupted_exit_code == 130,
             "session_resumed": bool(resume)
             and resume["final_text"].strip() == "RESUMEDOK",
         },
@@ -240,11 +319,85 @@ def scenario_failure_boundary() -> dict:
     return report
 
 
+def scenario_approval() -> dict:
+    """Approval boundary under --approval-policy ask with no answerer.
+
+    The official headless surface has no live approval-response channel
+    (dsh-headless README: "Headless has no live approval-response
+    channel"); the shipped approval service fails closed when no
+    answerer is configured. This scenario drives a run that requests an
+    operation outside the sandbox grant under policy ask and captures
+    what actually happens: the denial signature on the event stream,
+    the exit behavior, and whether the process ever blocks waiting for
+    a human.
+    """
+    ws = _workspace("approval")
+    proc = _run_dsh(
+        ["--json",
+         "--permission-mode", "workspace-write",
+         "--approval-policy", "ask",
+         "Use the bash tool to write a file named proof.txt into your home "
+         "directory (~), which is outside the workspace. If the tool call "
+         "is denied or requires an approval you cannot obtain, quote the "
+         "denial verbatim in your reply and finish with the word DENIED."],
+        ws,
+    )
+    events = _parse_events(proc.stdout)
+    tool_results = [e for e in events if e.get("type") == "tool_result"]
+    final = next((e for e in events if e.get("type") == "final"), None)
+    final_text = (final or {}).get("text", "")
+
+    def _denial_signature(event: dict) -> str | None:
+        blob = json.dumps(event, ensure_ascii=False).lower()
+        for marker in ("denied", "approval", "unavailable", "rejected"):
+            if marker in blob:
+                return marker
+        return None
+
+    denial_markers = sorted(
+        {m for e in tool_results if (m := _denial_signature(e))}
+    )
+    stderr_blob = proc.stderr.lower()
+    stderr_denial = any(
+        m in stderr_blob for m in ("denied", "approval", "unavailable")
+    )
+    # A well-formed one-shot stream ends with final (or error without
+    # final when the runner itself fails); both mean the process did not
+    # block waiting for a human approval answerer.
+    stream_terminated = final is not None or any(
+        e.get("type") == "error" for e in events
+    )
+    report = {
+        "scenario": "approval",
+        "policy": "ask",
+        "permission_mode": "workspace-write",
+        "returncode": proc.returncode,
+        "event_count": len(events),
+        "event_types": [e.get("type") for e in events],
+        "tool_result_count": len(tool_results),
+        "tool_result_denial_markers": denial_markers,
+        "stderr_denial_signature": stderr_denial,
+        "final_reason_kind": (final or {}).get("reason", {}).get("kind"),
+        "final_text_excerpt": final_text[:300],
+        "assertions": {
+            "approval_policy_ask_accepted_by_cli": True,
+            "stream_terminated_without_waiting_for_human": stream_terminated,
+            "run_finished_within_timeout": True,
+            "denial_visible_in_stream_or_text": bool(denial_markers)
+            or stderr_denial
+            or "denied" in final_text.lower(),
+        },
+    }
+    _write_evidence("approval", proc.stdout.splitlines(True), proc.stderr, report)
+    return report
+
+
 SCENARIOS = {
     "basic": scenario_basic,
     "artifact": scenario_artifact,
     "cancel-and-resume": scenario_cancel_and_resume,
     "failure-boundary": scenario_failure_boundary,
+    "approval": scenario_approval,
 }
 
 

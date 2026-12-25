@@ -39,6 +39,7 @@
         "agent_version_id",
         "runtime_id",
         "status",
+        "state_version",
         "created_at",
         "started_at",
         "ended_at"
@@ -95,6 +96,11 @@
         },
         "status": {
           "$ref": "#/$defs/RunStatus"
+        },
+        "state_version": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Incremented on every status transition; commands must echo the observed value."
         },
         "trigger_type": {
           "type": [
@@ -195,6 +201,7 @@
         "tool_name",
         "request_payload",
         "status",
+        "state_version",
         "expires_at",
         "decided_by_user_id",
         "decided_at",
@@ -235,6 +242,11 @@
         },
         "status": {
           "$ref": "#/$defs/ToolApprovalStatus"
+        },
+        "state_version": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Incremented on every status transition; commands must echo the observed value."
         },
         "expires_at": {
           "type": [

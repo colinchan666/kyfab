@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/b/0.1.0-w2-draft/RunEventStatusRecord.schema.json",
+  "title": "RunEventStatusRecord",
+  "$defs": {
+    "RunEventStatusData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status"
+      ],
+      "description": "data payload for status run stream records.",
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/RunStatus"
+        }
+      }
+    },
+    "RunEventStatusRecord": {
+      "type": "object",
+      "required": [
+        "type",
+        "data"
+      ],
+      "description": "Carrier binding type=status to its payload schema; applied as an\nallOf branch on the full record, so it constrains only type and\ndata and leaves envelope fields to the owning schema.\n",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "status"
+          ]
+        },
+        "data": {
+          "$ref": "#/$defs/RunEventStatusData"
+        }
+      }
+    },
+    "RunStatus": {
+      "type": "string",
+      "description": "Terminal statuses never return to non-terminal; retries create new runs.",
+      "enum": [
+        "queued",
+        "leased",
+        "running",
+        "waiting_approval",
+        "completed",
+        "failed",
+        "cancelled",
+        "lost"
+      ]
+    }
+  },
+  "$ref": "#/$defs/RunEventStatusRecord"
+}

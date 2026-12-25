@@ -13,9 +13,10 @@
 - 枚举：小写 `snake_case`，与状态机文档一致。
 - 资源路径必须带项目/团队/企业作用域；请求身份从 Bearer token 解析，不能通过 body/query 伪造租户或成员身份。
 - 读接口不授予写权限；每个写接口必须在服务端重新做资源级授权。
-- 写接口（POST/PATCH/DELETE）要求 `Idempotency-Key`。带版本/状态机的资源在创建和状态迁移类请求中还要带 `expected_version`；未定义 version 字段的 A-04 对象（企业/团队/成员）不要求该字段。成功后在服务端保存幂等结果。OIDC/会话流程（`/api/v1/auth/oidc/start`、`/api/v1/auth/session/exchange`、`/api/v1/auth/session/refresh`、`/api/v1/auth/logout`）使用 state/ticket/token 的一次性语义，不要求 `Idempotency-Key`；callback 是 GET。
+- 写接口（POST/PATCH/DELETE）要求 `Idempotency-Key`。带版本/状态机的资源在创建和状态迁移类请求中还要带 `expected_version`；未定义 version 字段的 A-04 对象（企业/团队/成员）不要求该字段。成功后在服务端保存幂等结果。OIDC/会话流程（`/api/v1/auth/oidc/start`、`/api/v1/auth/session/exchange`、`/api/v1/auth/session/refresh`、`/api/v1/auth/logout`）使用 state/ticket 的一次性语义，不要求 `Idempotency-Key`；callback 是 GET。
 - 分页列表：`GET ...?limit=50&cursor=...`，响应 `{ "items": [...], "next_cursor": "..." | null }`。
 - 跨企业/跨项目资源访问按 `404 not_found` 处理，避免泄漏资源存在性；调用者有资源存在性但缺少角色时返回 `403 forbidden`。
+- Schema 组合（`allOf`/`oneOf`/`anyOf`）规则：JSON Schema 的 `allOf` 各分支**独立校验**、互不知晓字段集。因此：**a)** `allOf` 不得用于字段继承（父分支与「未知字段默认拒绝」冲突，两个分支会互相拒绝对方字段）；Detail/摘要型超集用扁平展开 + 契约测试锁字段同步（见 `AgentDetail` 模式）；**b)** `allOf` 用于交叉约束（同一对象上叠加多视角约束，如 `RunEvent` 的 type↔data 绑定）时，每个分支只允许声明并约束自己负责的字段、**不得携带 `additionalProperties: false`**——分支一旦关闭对象就会把该分支未声明的信封字段全部拒绝；对象关闭只能由持有完整字段清单的主 schema 声明。
 
 ### 1.1 错误格式
 

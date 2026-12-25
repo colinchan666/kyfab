@@ -4,6 +4,7 @@ import sys
 from pathlib import Path
 
 import yaml
+from jsonschema import Draft202012Validator
 
 PROTOCOL_ROOT = Path(__file__).resolve().parents[1]
 
@@ -477,3 +478,175 @@ def test_task_event_data_covers_every_documented_transition() -> None:
         "task.review_approved",
         "task.review_returned",
     }
+
+
+def test_b_write_operations_require_idempotency_key() -> None:
+    """interface-contracts.md: every POST/PATCH/PUT/DELETE carries Idempotency-Key."""
+    source = yaml.safe_load(
+        (PROTOCOL_ROOT / "contracts" / "openapi" / "b-agent.yaml").read_text()
+    )
+    write_methods = {"post", "patch", "put", "delete"}
+    for path, path_item in source["paths"].items():
+        path_params = [
+            param.get("$ref")
+            for param in path_item.get("parameters", [])
+            if isinstance(param, dict)
+        ]
+        for method, operation in path_item.items():
+            if method not in write_methods:
+                continue
+            op_params = [
+                param.get("$ref")
+                for param in operation.get("parameters", [])
+                if isinstance(param, dict)
+            ]
+            assert "#/components/parameters/IdempotencyKey" in op_params + path_params, (
+                f"b-agent.yaml {method.upper()} {path} lacks IdempotencyKey"
+            )
+
+
+def test_b_state_resources_carry_state_version_and_commands_expect_version() -> None:
+    """state-machines.md: state resources expose state_version; commands echo it."""
+    source = yaml.safe_load(
+        (PROTOCOL_ROOT / "contracts" / "openapi" / "b-agent.yaml").read_text()
+    )
+    schemas = source["components"]["schemas"]
+    for resource in ["Agent", "AgentDetail", "ProjectAgentBinding", "Run", "RunToolApproval"]:
+        props = schemas[resource]["properties"]
+        assert "state_version" in props, f"{resource} lacks state_version"
+        assert props["state_version"]["type"] == "integer"
+        assert "state_version" in schemas[resource]["required"]
+    for command in ["AgentUpdate", "BindingUpdate", "RunCancel", "ToolApprovalDecision"]:
+        props = schemas[command]["properties"]
+        assert "expected_version" in props, f"{command} lacks expected_version"
+        assert "expected_version" in schemas[command]["required"]
+
+    # The one body-less DELETE carries expected_version as a query parameter.
+    binding_path = source["paths"]["/api/v1/projects/{project_id}/agents/{binding_id}"]
+    delete_params = binding_path["delete"]["parameters"]
+    query_version = [
+        param
+        for param in delete_params
+        if isinstance(param, dict) and param.get("name") == "expected_version"
+    ]
+    assert query_version and query_version[0]["in"] == "query"
+    assert query_version[0]["required"] is True
+
+
+def test_b_run_event_data_union_covers_every_stream_event_type() -> None:
+    """RunEvent.data must be a typed payload per RunStreamEventType, not open."""
+    source = yaml.safe_load(
+        (PROTOCOL_ROOT / "contracts" / "openapi" / "b-agent.yaml").read_text()
+    )
+    schemas = source["components"]["schemas"]
+    event_types = set(schemas["RunStreamEventType"]["enum"])
+    union = schemas["RunEventDataUnion"]["oneOf"]
+    union_refs = {branch["$ref"].split("/")[-1] for branch in union}
+    expected_payloads = {
+        "status": "RunEventStatusData",
+        "message": "RunEventMessageData",
+        "tool.call": "RunEventToolCallData",
+        "tool.result": "RunEventToolResultData",
+        "approval.requested": "RunEventApprovalRequestedData",
+        "artifact.uploaded": "RunEventArtifactUploadedData",
+        "log": "RunEventLogData",
+    }
+    assert set(expected_payloads.values()) == union_refs
+    assert set(expected_payloads) == event_types
+    for payload_name in expected_payloads.values():
+        assert schemas[payload_name]["additionalProperties"] is False
+
+    # The persisted RunEvent and the gateway GatewayRunEvent share the union.
+    for carrier in ["RunEvent", "GatewayRunEvent"]:
+        assert schemas[carrier]["properties"]["data"]["$ref"].endswith("RunEventDataUnion")
+
+
+def test_b_run_event_type_is_machine_bound_to_its_data_payload() -> None:
+    """RunEvent.type alone must determine the accepted data shape."""
+    schema = json.loads(
+        (PROTOCOL_ROOT / "generated" / "json-schema" / "RunEvent.schema.json").read_text()
+    )
+    validator = Draft202012Validator(schema)
+    envelope = {
+        "run_id": "0193f60f-0600-7800-8000-000000000002",
+        "seq": 1,
+        "type": "status",
+        "occurred_at": "2026-12-18T08:23:02Z",
+    }
+    payloads = {
+        "status": {"status": "running"},
+        "message": {"summary": "Reading the provider facade module."},
+        "tool.call": {"tool": "shell", "call_id": "call-1", "argv_summary": "pnpm test"},
+        "tool.result": {"call_id": "call-1", "summary": "tests passed", "exit_code": 0},
+        "approval.requested": {"tool_call_id": "call-1", "tool": "shell"},
+        "artifact.uploaded": {
+            "name": "coverage.txt",
+            "object_key": "runs/r1/artifacts/coverage.txt",
+            "bytes": 118,
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        },
+        "log": {"level": "info", "message": "workspace persisted"},
+    }
+    # A record with matching type and data validates.
+    assert validator.is_valid({**envelope, "type": "status", "data": payloads["status"]})
+    # Every type/payload mismatch from the cross product is rejected.
+    for event_type, payload in payloads.items():
+        for other_type, other_payload in payloads.items():
+            if event_type == other_type:
+                continue
+            value = {**envelope, "type": other_type, "data": payload}
+            assert not validator.is_valid(value), (
+                f"RunEvent type={other_type!r} wrongly accepted the "
+                f"{event_type!r} payload"
+            )
+
+
+OPENAPI_SOURCE_FILES = [
+    "a-control-plane.yaml",
+    "b-agent.yaml",
+    "c-work.yaml",
+]
+
+
+def test_all_of_branches_never_close_the_object() -> None:
+    """interface-contracts.md: allOf branches constrain only their own fields.
+
+    A closed branch (additionalProperties: false) applied to the full
+    instance rejects every envelope field the branch did not declare —
+    the failure mode hit twice in review (field inheritance, then the
+    RunEvent carriers). This walks every allOf branch in every slice and
+    fails on any branch that closes the object.
+    """
+    for source_file in OPENAPI_SOURCE_FILES:
+        source = yaml.safe_load(
+            (PROTOCOL_ROOT / "contracts" / "openapi" / source_file).read_text()
+        )
+        schemas = source["components"]["schemas"]
+        for schema_name, definition in schemas.items():
+            branches = definition.get("allOf")
+            if not branches:
+                continue
+            for index, branch in enumerate(branches):
+                if not isinstance(branch, dict):
+                    continue
+                assert branch.get("additionalProperties") is not False, (
+                    f"{schema_name}.allOf[{index}] in {source_file} closes the "
+                    "object: allOf branches are validated independently, so a "
+                    "closed branch rejects every field it does not declare. "
+                    "Constrain only the branch's own fields and let the "
+                    "owning schema declare additionalProperties: false."
+                )
+                # A $ref branch resolves to another schema; that schema may
+                # itself be closed, which has the same effect.
+                ref = branch.get("$ref")
+                if ref:
+                    ref_name = ref.split("/")[-1]
+                    ref_schema = schemas.get(ref_name)
+                    if ref_schema is not None:
+                        assert ref_schema.get("additionalProperties") is not False, (
+                            f"{schema_name}.allOf[{index}] in {source_file} "
+                            f"references closed schema {ref_name}: allOf "
+                            "branches are validated independently, so the "
+                            "closed branch rejects every field it does not "
+                            "declare."
+                        )

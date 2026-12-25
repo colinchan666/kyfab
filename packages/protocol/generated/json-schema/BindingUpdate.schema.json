@@ -6,7 +6,15 @@
     "BindingUpdate": {
       "type": "object",
       "additionalProperties": false,
+      "required": [
+        "expected_version"
+      ],
       "properties": {
+        "expected_version": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Last observed binding state_version; mismatch returns 409 state_conflict."
+        },
         "auto_accept": {
           "type": "boolean"
         },

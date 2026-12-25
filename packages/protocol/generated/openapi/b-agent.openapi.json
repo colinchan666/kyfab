@@ -179,6 +179,11 @@
         "operationId": "updateAgent",
         "summary": "Rename, describe, pause, or archive an Agent",
         "description": "Partial update owned by the Agent owner. Archiving is terminal;\npaused Agents stop accepting new offers or scheduling while\nin-flight Runs finish per project policy.\n",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -444,6 +449,11 @@
         "operationId": "updateProjectAgentBinding",
         "summary": "Update a worker binding",
         "description": "The Agent owner may change auto_accept, subscriptions, and\nconcurrency, or pause/activate the worker binding; project admins\nmay do the same. Manager bindings cannot be paused here and are\nonly replaced through the manager replacement endpoint. Version\nchanges require an explicit rebind, never a silent upgrade.\n",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -492,6 +502,21 @@
         "operationId": "removeProjectAgentBinding",
         "summary": "Remove a worker binding",
         "description": "Removes a worker binding; the binding keeps history with status\nremoved. Requires the Agent owner or a project admin. Manager\nbindings are only removable through manager replacement.\n",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "name": "expected_version",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "Last observed binding state_version for optimistic concurrency."
+          }
+        ],
         "responses": {
           "204": {
             "description": "Binding removed"
@@ -685,6 +710,11 @@
         "operationId": "cancelRun",
         "summary": "Cancel a run",
         "description": "Requires the task human owner or a project admin. Terminal runs\ncannot be cancelled; task state changes are driven by the C-slice\ntask commands, not by this endpoint.\n",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -908,6 +938,7 @@
           "name",
           "description",
           "status",
+          "state_version",
           "created_at",
           "updated_at"
         ],
@@ -935,6 +966,11 @@
           },
           "status": {
             "$ref": "#/components/schemas/AgentStatus"
+          },
+          "state_version": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Incremented on every applied update; commands must echo the observed value."
           },
           "latest_version_id": {
             "type": [
@@ -1100,7 +1136,15 @@
       "AgentUpdate": {
         "type": "object",
         "additionalProperties": false,
+        "required": [
+          "expected_version"
+        ],
         "properties": {
+          "expected_version": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Last observed Agent state_version; mismatch returns 409 state_conflict."
+          },
           "name": {
             "type": "string",
             "minLength": 1,
@@ -1126,6 +1170,7 @@
           "name",
           "description",
           "status",
+          "state_version",
           "versions",
           "created_at",
           "updated_at"
@@ -1154,6 +1199,11 @@
           },
           "status": {
             "$ref": "#/components/schemas/AgentStatus"
+          },
+          "state_version": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Incremented on every applied update; commands must echo the observed value."
           },
           "latest_version_id": {
             "type": [
@@ -1231,6 +1281,7 @@
           "owner_user_id",
           "role",
           "status",
+          "state_version",
           "auto_accept",
           "max_concurrent_runs",
           "subscriptions",
@@ -1268,6 +1319,11 @@
           },
           "status": {
             "$ref": "#/components/schemas/BindingStatus"
+          },
+          "state_version": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Incremented on every applied update; commands must echo the observed value."
           },
           "auto_accept": {
             "type": "boolean"
@@ -1343,7 +1399,15 @@
       "BindingUpdate": {
         "type": "object",
         "additionalProperties": false,
+        "required": [
+          "expected_version"
+        ],
         "properties": {
+          "expected_version": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Last observed binding state_version; mismatch returns 409 state_conflict."
+          },
           "auto_accept": {
             "type": "boolean"
           },
@@ -1611,6 +1675,7 @@
           "agent_version_id",
           "runtime_id",
           "status",
+          "state_version",
           "created_at",
           "started_at",
           "ended_at"
@@ -1667,6 +1732,11 @@
           },
           "status": {
             "$ref": "#/components/schemas/RunStatus"
+          },
+          "state_version": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Incremented on every status transition; commands must echo the observed value."
           },
           "trigger_type": {
             "type": [
@@ -1736,7 +1806,15 @@
       "RunCancel": {
         "type": "object",
         "additionalProperties": false,
+        "required": [
+          "expected_version"
+        ],
         "properties": {
+          "expected_version": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Last observed Run state_version; mismatch returns 409 state_conflict."
+          },
           "reason": {
             "type": "string",
             "maxLength": 500
@@ -1756,6 +1834,327 @@
           "log"
         ]
       },
+      "RunEventStatusData": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "status"
+        ],
+        "description": "data payload for status run stream records.",
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/RunStatus"
+          }
+        }
+      },
+      "RunEventMessageData": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "summary"
+        ],
+        "description": "data payload for message run stream records.",
+        "properties": {
+          "summary": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 10000
+          }
+        }
+      },
+      "RunEventToolCallData": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "tool",
+          "call_id"
+        ],
+        "description": "data payload for tool.call run stream records.",
+        "properties": {
+          "tool": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "call_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "argv_summary": {
+            "type": "string",
+            "maxLength": 500,
+            "description": "Redacted human-readable argument summary."
+          }
+        }
+      },
+      "RunEventToolResultData": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "call_id",
+          "summary"
+        ],
+        "description": "data payload for tool.result run stream records.",
+        "properties": {
+          "call_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "summary": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 10000
+          },
+          "exit_code": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Process exit code when the tool is a process."
+          }
+        }
+      },
+      "RunEventApprovalRequestedData": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "tool_call_id",
+          "tool"
+        ],
+        "description": "data payload for approval.requested run stream records.",
+        "properties": {
+          "tool_call_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "tool": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          }
+        }
+      },
+      "RunEventArtifactUploadedData": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "object_key",
+          "bytes",
+          "sha256"
+        ],
+        "description": "data payload for artifact.uploaded run stream records.",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "object_key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500,
+            "description": "Object storage reference; payloads are never inlined."
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sha256": {
+            "type": "string",
+            "minLength": 64,
+            "maxLength": 64,
+            "description": "Hex-encoded SHA-256 of the stored object."
+          }
+        }
+      },
+      "RunEventLogData": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "level",
+          "message"
+        ],
+        "description": "data payload for log run stream records.",
+        "properties": {
+          "level": {
+            "type": "string",
+            "enum": [
+              "debug",
+              "info",
+              "warn",
+              "error"
+            ]
+          },
+          "message": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 10000
+          }
+        }
+      },
+      "RunEventDataUnion": {
+        "description": "Type-specific payload for run stream records. The chosen branch\nmust match the enclosing record's type: the per-type carriers\n(RunEventStatusRecord, ...RunEventLogRecord) bind them together\nmachine-checkably, and RunEvent/GatewayRunEvent select among the\ncarriers by the type constant.\n",
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/RunEventStatusData"
+          },
+          {
+            "$ref": "#/components/schemas/RunEventMessageData"
+          },
+          {
+            "$ref": "#/components/schemas/RunEventToolCallData"
+          },
+          {
+            "$ref": "#/components/schemas/RunEventToolResultData"
+          },
+          {
+            "$ref": "#/components/schemas/RunEventApprovalRequestedData"
+          },
+          {
+            "$ref": "#/components/schemas/RunEventArtifactUploadedData"
+          },
+          {
+            "$ref": "#/components/schemas/RunEventLogData"
+          }
+        ]
+      },
+      "RunEventStatusRecord": {
+        "type": "object",
+        "required": [
+          "type",
+          "data"
+        ],
+        "description": "Carrier binding type=status to its payload schema; applied as an\nallOf branch on the full record, so it constrains only type and\ndata and leaves envelope fields to the owning schema.\n",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "status"
+            ]
+          },
+          "data": {
+            "$ref": "#/components/schemas/RunEventStatusData"
+          }
+        }
+      },
+      "RunEventMessageRecord": {
+        "type": "object",
+        "required": [
+          "type",
+          "data"
+        ],
+        "description": "Carrier binding type=message to its payload schema.",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "message"
+            ]
+          },
+          "data": {
+            "$ref": "#/components/schemas/RunEventMessageData"
+          }
+        }
+      },
+      "RunEventToolCallRecord": {
+        "type": "object",
+        "required": [
+          "type",
+          "data"
+        ],
+        "description": "Carrier binding type=tool.call to its payload schema.",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "tool.call"
+            ]
+          },
+          "data": {
+            "$ref": "#/components/schemas/RunEventToolCallData"
+          }
+        }
+      },
+      "RunEventToolResultRecord": {
+        "type": "object",
+        "required": [
+          "type",
+          "data"
+        ],
+        "description": "Carrier binding type=tool.result to its payload schema.",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "tool.result"
+            ]
+          },
+          "data": {
+            "$ref": "#/components/schemas/RunEventToolResultData"
+          }
+        }
+      },
+      "RunEventApprovalRequestedRecord": {
+        "type": "object",
+        "required": [
+          "type",
+          "data"
+        ],
+        "description": "Carrier binding type=approval.requested to its payload schema.",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "approval.requested"
+            ]
+          },
+          "data": {
+            "$ref": "#/components/schemas/RunEventApprovalRequestedData"
+          }
+        }
+      },
+      "RunEventArtifactUploadedRecord": {
+        "type": "object",
+        "required": [
+          "type",
+          "data"
+        ],
+        "description": "Carrier binding type=artifact.uploaded to its payload schema.",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "artifact.uploaded"
+            ]
+          },
+          "data": {
+            "$ref": "#/components/schemas/RunEventArtifactUploadedData"
+          }
+        }
+      },
+      "RunEventLogRecord": {
+        "type": "object",
+        "required": [
+          "type",
+          "data"
+        ],
+        "description": "Carrier binding type=log to its payload schema.",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "log"
+            ]
+          },
+          "data": {
+            "$ref": "#/components/schemas/RunEventLogData"
+          }
+        }
+      },
       "RunEvent": {
         "type": "object",
         "additionalProperties": false,
@@ -1766,7 +2165,7 @@
           "occurred_at",
           "data"
         ],
-        "description": "Append-only per-run event records with a monotonic seq; consumers\nresume with after_seq. Large payloads live in object storage\nreferences inside data, never inlined.\n",
+        "description": "Append-only per-run event records with a monotonic seq; consumers\nresume with after_seq. Large payloads live in object storage\nreferences inside data, never inlined. The (type, data) pair must\nmatch one of the RunEvent*Record carriers; a payload shape from a\ndifferent event type is a validation error.\n",
         "properties": {
           "run_id": {
             "type": "string",
@@ -1784,11 +2183,44 @@
             "format": "date-time"
           },
           "data": {
-            "type": "object",
-            "additionalProperties": true,
-            "description": "Type-specific payload; declared per RunStreamEventType."
+            "$ref": "#/components/schemas/RunEventDataUnion"
           }
-        }
+        },
+        "allOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RunEventStatusRecord"
+              },
+              {
+                "$ref": "#/components/schemas/RunEventMessageRecord"
+              },
+              {
+                "$ref": "#/components/schemas/RunEventToolCallRecord"
+              },
+              {
+                "$ref": "#/components/schemas/RunEventToolResultRecord"
+              },
+              {
+                "$ref": "#/components/schemas/RunEventApprovalRequestedRecord"
+              },
+              {
+                "$ref": "#/components/schemas/RunEventArtifactUploadedRecord"
+              },
+              {
+                "$ref": "#/components/schemas/RunEventLogRecord"
+              }
+            ]
+          }
+        ]
       },
       "RunEventListResponse": {
         "type": "object",
@@ -1834,6 +2266,7 @@
           "tool_name",
           "request_payload",
           "status",
+          "state_version",
           "expires_at",
           "decided_by_user_id",
           "decided_at",
@@ -1875,6 +2308,11 @@
           "status": {
             "$ref": "#/components/schemas/ToolApprovalStatus"
           },
+          "state_version": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Incremented on every status transition; commands must echo the observed value."
+          },
           "expires_at": {
             "type": [
               "string",
@@ -1906,7 +2344,8 @@
         "type": "object",
         "additionalProperties": false,
         "required": [
-          "decision"
+          "decision",
+          "expected_version"
         ],
         "properties": {
           "decision": {
@@ -1915,6 +2354,11 @@
               "approve",
               "reject"
             ]
+          },
+          "expected_version": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Last observed approval state_version; mismatch returns 409 state_conflict."
           },
           "reason": {
             "type": "string",
@@ -2488,7 +2932,7 @@
           "occurred_at",
           "data"
         ],
-        "description": "run.event payload; monotonic seq per run. The control plane\npersists then acks; the node retransmits unacked sequence numbers\nafter reconnect.\n",
+        "description": "run.event payload; monotonic seq per run. The control plane\npersists then acks; the node retransmits unacked sequence numbers\nafter reconnect. The (type, data) pair must match one of the\nRunEvent*Record carriers, same as the persisted RunEvent.\n",
         "properties": {
           "run_id": {
             "type": "string",
@@ -2506,10 +2950,44 @@
             "format": "date-time"
           },
           "data": {
-            "type": "object",
-            "additionalProperties": true
+            "$ref": "#/components/schemas/RunEventDataUnion"
           }
-        }
+        },
+        "allOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RunEventStatusRecord"
+              },
+              {
+                "$ref": "#/components/schemas/RunEventMessageRecord"
+              },
+              {
+                "$ref": "#/components/schemas/RunEventToolCallRecord"
+              },
+              {
+                "$ref": "#/components/schemas/RunEventToolResultRecord"
+              },
+              {
+                "$ref": "#/components/schemas/RunEventApprovalRequestedRecord"
+              },
+              {
+                "$ref": "#/components/schemas/RunEventArtifactUploadedRecord"
+              },
+              {
+                "$ref": "#/components/schemas/RunEventLogRecord"
+              }
+            ]
+          }
+        ]
       },
       "GatewayRunCompleted": {
         "type": "object",

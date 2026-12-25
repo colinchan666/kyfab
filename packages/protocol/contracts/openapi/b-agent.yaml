@@ -132,6 +132,8 @@ paths:
         Partial update owned by the Agent owner. Archiving is terminal;
         paused Agents stop accepting new offers or scheduling while
         in-flight Runs finish per project policy.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
       requestBody:
         required: true
         content:
@@ -306,6 +308,8 @@ paths:
         may do the same. Manager bindings cannot be paused here and are
         only replaced through the manager replacement endpoint. Version
         changes require an explicit rebind, never a silent upgrade.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
       requestBody:
         required: true
         content:
@@ -339,6 +343,15 @@ paths:
         Removes a worker binding; the binding keeps history with status
         removed. Requires the Agent owner or a project admin. Manager
         bindings are only removable through manager replacement.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - name: expected_version
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+          description: Last observed binding state_version for optimistic concurrency.
       responses:
         "204":
           description: Binding removed
@@ -462,6 +475,8 @@ paths:
         Requires the task human owner or a project admin. Terminal runs
         cannot be cancelled; task state changes are driven by the C-slice
         task commands, not by this endpoint.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
       requestBody:
         required: true
         content:
@@ -575,7 +590,7 @@ components:
     Agent:
       type: object
       additionalProperties: false
-      required: [id, enterprise_id, owner_user_id, name, description, status, created_at, updated_at]
+      required: [id, enterprise_id, owner_user_id, name, description, status, state_version, created_at, updated_at]
       properties:
         id:
           type: string
@@ -595,6 +610,10 @@ components:
           maxLength: 2000
         status:
           $ref: "#/components/schemas/AgentStatus"
+        state_version:
+          type: integer
+          minimum: 1
+          description: Incremented on every applied update; commands must echo the observed value.
         latest_version_id:
           type: [string, "null"]
           format: uuid
@@ -711,7 +730,12 @@ components:
     AgentUpdate:
       type: object
       additionalProperties: false
+      required: [expected_version]
       properties:
+        expected_version:
+          type: integer
+          minimum: 1
+          description: Last observed Agent state_version; mismatch returns 409 state_conflict.
         name:
           type: string
           minLength: 1
@@ -730,7 +754,7 @@ components:
         contract-wide additionalProperties: false rule (unknown fields
         are rejected) does not compose with allOf inheritance in JSON
         Schema semantics.
-      required: [id, enterprise_id, owner_user_id, name, description, status, versions, created_at, updated_at]
+      required: [id, enterprise_id, owner_user_id, name, description, status, state_version, versions, created_at, updated_at]
       properties:
         id:
           type: string
@@ -750,6 +774,10 @@ components:
           maxLength: 2000
         status:
           $ref: "#/components/schemas/AgentStatus"
+        state_version:
+          type: integer
+          minimum: 1
+          description: Incremented on every applied update; commands must echo the observed value.
         latest_version_id:
           type: [string, "null"]
           format: uuid
@@ -796,6 +824,7 @@ components:
         - owner_user_id
         - role
         - status
+        - state_version
         - auto_accept
         - max_concurrent_runs
         - subscriptions
@@ -828,6 +857,10 @@ components:
           $ref: "#/components/schemas/BindingRole"
         status:
           $ref: "#/components/schemas/BindingStatus"
+        state_version:
+          type: integer
+          minimum: 1
+          description: Incremented on every applied update; commands must echo the observed value.
         auto_accept:
           type: boolean
         max_concurrent_runs:
@@ -879,7 +912,12 @@ components:
     BindingUpdate:
       type: object
       additionalProperties: false
+      required: [expected_version]
       properties:
+        expected_version:
+          type: integer
+          minimum: 1
+          description: Last observed binding state_version; mismatch returns 409 state_conflict.
         auto_accept:
           type: boolean
         max_concurrent_runs:
@@ -1045,6 +1083,7 @@ components:
         - agent_version_id
         - runtime_id
         - status
+        - state_version
         - created_at
         - started_at
         - ended_at
@@ -1085,6 +1124,10 @@ components:
           format: uuid
         status:
           $ref: "#/components/schemas/RunStatus"
+        state_version:
+          type: integer
+          minimum: 1
+          description: Incremented on every status transition; commands must echo the observed value.
         trigger_type:
           type: [string, "null"]
           description: What created the run, for example authorization_approved or manager_schedule.
@@ -1116,7 +1159,12 @@ components:
     RunCancel:
       type: object
       additionalProperties: false
+      required: [expected_version]
       properties:
+        expected_version:
+          type: integer
+          minimum: 1
+          description: Last observed Run state_version; mismatch returns 409 state_conflict.
         reason:
           type: string
           maxLength: 500
@@ -1124,6 +1172,197 @@ components:
       type: string
       description: Run event record types on the persisted per-run stream.
       enum: [status, message, tool.call, tool.result, approval.requested, artifact.uploaded, log]
+    RunEventStatusData:
+      type: object
+      additionalProperties: false
+      required: [status]
+      description: data payload for status run stream records.
+      properties:
+        status:
+          $ref: "#/components/schemas/RunStatus"
+    RunEventMessageData:
+      type: object
+      additionalProperties: false
+      required: [summary]
+      description: data payload for message run stream records.
+      properties:
+        summary:
+          type: string
+          minLength: 1
+          maxLength: 10000
+    RunEventToolCallData:
+      type: object
+      additionalProperties: false
+      required: [tool, call_id]
+      description: data payload for tool.call run stream records.
+      properties:
+        tool:
+          type: string
+          minLength: 1
+          maxLength: 100
+        call_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        argv_summary:
+          type: string
+          maxLength: 500
+          description: Redacted human-readable argument summary.
+    RunEventToolResultData:
+      type: object
+      additionalProperties: false
+      required: [call_id, summary]
+      description: data payload for tool.result run stream records.
+      properties:
+        call_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        summary:
+          type: string
+          minLength: 1
+          maxLength: 10000
+        exit_code:
+          type: [integer, "null"]
+          description: Process exit code when the tool is a process.
+    RunEventApprovalRequestedData:
+      type: object
+      additionalProperties: false
+      required: [tool_call_id, tool]
+      description: data payload for approval.requested run stream records.
+      properties:
+        tool_call_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        tool:
+          type: string
+          minLength: 1
+          maxLength: 100
+    RunEventArtifactUploadedData:
+      type: object
+      additionalProperties: false
+      required: [name, object_key, bytes, sha256]
+      description: data payload for artifact.uploaded run stream records.
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        object_key:
+          type: string
+          minLength: 1
+          maxLength: 500
+          description: Object storage reference; payloads are never inlined.
+        bytes:
+          type: integer
+          minimum: 0
+        sha256:
+          type: string
+          minLength: 64
+          maxLength: 64
+          description: Hex-encoded SHA-256 of the stored object.
+    RunEventLogData:
+      type: object
+      additionalProperties: false
+      required: [level, message]
+      description: data payload for log run stream records.
+      properties:
+        level:
+          type: string
+          enum: [debug, info, warn, error]
+        message:
+          type: string
+          minLength: 1
+          maxLength: 10000
+    RunEventDataUnion:
+      description: |
+        Type-specific payload for run stream records. The chosen branch
+        must match the enclosing record's type: the per-type carriers
+        (RunEventStatusRecord, ...RunEventLogRecord) bind them together
+        machine-checkably, and RunEvent/GatewayRunEvent select among the
+        carriers by the type constant.
+      oneOf:
+        - $ref: "#/components/schemas/RunEventStatusData"
+        - $ref: "#/components/schemas/RunEventMessageData"
+        - $ref: "#/components/schemas/RunEventToolCallData"
+        - $ref: "#/components/schemas/RunEventToolResultData"
+        - $ref: "#/components/schemas/RunEventApprovalRequestedData"
+        - $ref: "#/components/schemas/RunEventArtifactUploadedData"
+        - $ref: "#/components/schemas/RunEventLogData"
+    RunEventStatusRecord:
+      type: object
+      required: [type, data]
+      description: |
+        Carrier binding type=status to its payload schema; applied as an
+        allOf branch on the full record, so it constrains only type and
+        data and leaves envelope fields to the owning schema.
+      properties:
+        type:
+          type: string
+          enum: [status]
+        data:
+          $ref: "#/components/schemas/RunEventStatusData"
+    RunEventMessageRecord:
+      type: object
+      required: [type, data]
+      description: Carrier binding type=message to its payload schema.
+      properties:
+        type:
+          type: string
+          enum: [message]
+        data:
+          $ref: "#/components/schemas/RunEventMessageData"
+    RunEventToolCallRecord:
+      type: object
+      required: [type, data]
+      description: Carrier binding type=tool.call to its payload schema.
+      properties:
+        type:
+          type: string
+          enum: [tool.call]
+        data:
+          $ref: "#/components/schemas/RunEventToolCallData"
+    RunEventToolResultRecord:
+      type: object
+      required: [type, data]
+      description: Carrier binding type=tool.result to its payload schema.
+      properties:
+        type:
+          type: string
+          enum: [tool.result]
+        data:
+          $ref: "#/components/schemas/RunEventToolResultData"
+    RunEventApprovalRequestedRecord:
+      type: object
+      required: [type, data]
+      description: Carrier binding type=approval.requested to its payload schema.
+      properties:
+        type:
+          type: string
+          enum: [approval.requested]
+        data:
+          $ref: "#/components/schemas/RunEventApprovalRequestedData"
+    RunEventArtifactUploadedRecord:
+      type: object
+      required: [type, data]
+      description: Carrier binding type=artifact.uploaded to its payload schema.
+      properties:
+        type:
+          type: string
+          enum: [artifact.uploaded]
+        data:
+          $ref: "#/components/schemas/RunEventArtifactUploadedData"
+    RunEventLogRecord:
+      type: object
+      required: [type, data]
+      description: Carrier binding type=log to its payload schema.
+      properties:
+        type:
+          type: string
+          enum: [log]
+        data:
+          $ref: "#/components/schemas/RunEventLogData"
     RunEvent:
       type: object
       additionalProperties: false
@@ -1131,7 +1370,9 @@ components:
       description: |
         Append-only per-run event records with a monotonic seq; consumers
         resume with after_seq. Large payloads live in object storage
-        references inside data, never inlined.
+        references inside data, never inlined. The (type, data) pair must
+        match one of the RunEvent*Record carriers; a payload shape from a
+        different event type is a validation error.
       properties:
         run_id:
           type: string
@@ -1145,9 +1386,20 @@ components:
           type: string
           format: date-time
         data:
-          type: object
-          additionalProperties: true
-          description: Type-specific payload; declared per RunStreamEventType.
+          $ref: "#/components/schemas/RunEventDataUnion"
+      allOf:
+        - type: object
+          properties:
+            type:
+              type: string
+        - oneOf:
+            - $ref: "#/components/schemas/RunEventStatusRecord"
+            - $ref: "#/components/schemas/RunEventMessageRecord"
+            - $ref: "#/components/schemas/RunEventToolCallRecord"
+            - $ref: "#/components/schemas/RunEventToolResultRecord"
+            - $ref: "#/components/schemas/RunEventApprovalRequestedRecord"
+            - $ref: "#/components/schemas/RunEventArtifactUploadedRecord"
+            - $ref: "#/components/schemas/RunEventLogRecord"
     RunEventListResponse:
       type: object
       additionalProperties: false
@@ -1174,6 +1426,7 @@ components:
         - tool_name
         - request_payload
         - status
+        - state_version
         - expires_at
         - decided_by_user_id
         - decided_at
@@ -1208,6 +1461,10 @@ components:
           description: Redacted tool-call arguments as requested by the DSH session.
         status:
           $ref: "#/components/schemas/ToolApprovalStatus"
+        state_version:
+          type: integer
+          minimum: 1
+          description: Incremented on every status transition; commands must echo the observed value.
         expires_at:
           type: [string, "null"]
           format: date-time
@@ -1223,11 +1480,15 @@ components:
     ToolApprovalDecision:
       type: object
       additionalProperties: false
-      required: [decision]
+      required: [decision, expected_version]
       properties:
         decision:
           type: string
           enum: [approve, reject]
+        expected_version:
+          type: integer
+          minimum: 1
+          description: Last observed approval state_version; mismatch returns 409 state_conflict.
         reason:
           type: string
           maxLength: 500
@@ -1608,7 +1869,8 @@ components:
       description: |
         run.event payload; monotonic seq per run. The control plane
         persists then acks; the node retransmits unacked sequence numbers
-        after reconnect.
+        after reconnect. The (type, data) pair must match one of the
+        RunEvent*Record carriers, same as the persisted RunEvent.
       properties:
         run_id:
           type: string
@@ -1622,8 +1884,20 @@ components:
           type: string
           format: date-time
         data:
-          type: object
-          additionalProperties: true
+          $ref: "#/components/schemas/RunEventDataUnion"
+      allOf:
+        - type: object
+          properties:
+            type:
+              type: string
+        - oneOf:
+            - $ref: "#/components/schemas/RunEventStatusRecord"
+            - $ref: "#/components/schemas/RunEventMessageRecord"
+            - $ref: "#/components/schemas/RunEventToolCallRecord"
+            - $ref: "#/components/schemas/RunEventToolResultRecord"
+            - $ref: "#/components/schemas/RunEventApprovalRequestedRecord"
+            - $ref: "#/components/schemas/RunEventArtifactUploadedRecord"
+            - $ref: "#/components/schemas/RunEventLogRecord"
     GatewayRunCompleted:
       type: object
       additionalProperties: false

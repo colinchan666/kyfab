@@ -11,16 +11,17 @@ against the pinned DSH v0.3.0-rc.4 baseline (ADR 0001) before the Agent
 Node bridge (B-05) and X-02 are built. Kyfab never forks the DSH kernel;
 the question is which official surface the adapter wraps.
 
-The PoC harness (`apps/agent-node/poc/dsh_remote_poc.py`) ran four real
+The PoC harness (`apps/agent-node/poc/dsh_remote_poc.py`) ran five real
 scenarios on the installed macOS distribution with evidence checked into
 `apps/agent-node/poc/evidence/`:
 
 | Scenario | Result |
 |---|---|
 | `basic` — start, stream, final answer, clean exit | OK: 8 events (`session` → `status(turn/step)` → `thinking`/`text` → `final`), `final.reason.kind=completed`, token usage in `step_end` |
-| `artifact` — tool-writing run | OK: `tool_call`/`tool_result` events with `callId` correlation; file created inside the isolated run workspace |
-| `cancel-and-resume` — SIGINT mid-run then `--session-id` resume | OK: interrupt during step 21 emitted a trailing `{"type":"error"}` event and a non-zero exit; the persisted session resumed and answered `RESUMEDOK` in a new turn |
+| `artifact` — tool-writing run | OK: `tool_call`/`tool_result` events with `callId` correlation; file created inside the isolated run workspace. Workspace artifact creation only — no return/upload path is exercised by this scenario; artifact transport (object storage references, `artifact.uploaded` events) is B-05/B-07 scope |
+| `cancel-and-resume` — SIGINT mid-run then `--session-id` resume | OK: SIGINT sent after the first streamed `tool_call`; DSH catches the signal and self-exits with status 130 (documented convention), leaving a trailing `error` event; the persisted session resumed and answered `RESUMEDOK` in a new turn |
 | `failure-boundary` — unknown `--session-id` | OK: `{"type":"error"}` event with the exact reason, exit code 1 |
+| `approval` — `--approval-policy ask` with an out-of-sandbox write | see "Tool approval" below: the headless surface has no approval-response channel and fails closed |
 
 ## Decision
 
@@ -45,9 +46,21 @@ The DSH Adapter wraps the **official headless profile CLI**:
 - Tool approval: `--permission-mode` presets
   (`read-only`/`workspace-write`/`danger-full-access`) plus
   `--approval-policy ask|never`; `--add-dir` grants extra writable roots
-  under `workspace-write`. The bridge runs with `ask` and forwards
-  approval requests from the stream to the control-plane tool-approval
-  contract (B-12/B-19), never approving locally.
+  under `workspace-write`. **Boundary (verified against the shipped
+  v0.3.0-rc.4 sources and the `approval` PoC scenario): the headless
+  surface has no live approval-response channel.** The dsh-headless
+  README states it directly, and the approval service
+  (`@deepseek-ai/dsh-user-approval`) fails closed when no answerer is
+  configured: outcomes are `allowed-once`/`rejected`/`cancelled`/
+  `unavailable`, and headless composes no answerer, so a call that
+  requires approval under `ask` is denied in-process. The bridge
+  therefore **cannot** forward an interactive approval through the
+  headless CLI and have DSH wait for the control-plane decision.
+  kyfab-side tool approval must be enforced at the kyfab MCP tool layer
+  (Run-Token-scoped `McpToolCall` permission checks per B-19/B-07) or by
+  pre-selecting the permission mode per run; DSH-native approval is only
+  a denial signal on the event stream, never an interactive gate. The
+  bridge never approves locally.
 - Credentials: the model route is environment-provided
   (`DEEPSEEK_API_KEY` in the launching environment); missing credentials
   fail fast as a `MISSING_CREDENTIAL` final error. Credentials never
@@ -70,7 +83,12 @@ Boundary conditions recorded for the adapter:
   surface; no DSH fork, no internal API dependency, no asar patching.
 - The event mapping (`tool_call.callId` → tool approval id, `status`
   phase → run stream `seq`) becomes part of the adapter contract.
-- An upgrade to a newer DSH version re-runs the four PoC scenarios as
+- Tool-approval forwarding is NOT part of the adapter contract: kyfab
+  decides approvals at its own MCP/permission layer; the DSH-side
+  approval seam only contributes denial evidence (see the tool-approval
+  boundary above). B-07 and B-12 design against the kyfab contract, not
+  against a DSH interactive approval channel.
+- An upgrade to a newer DSH version re-runs the five PoC scenarios as
   the compatibility regression for this surface (feeds X-08).
 - Evidence files record session ids and workspace paths only; no
   credentials or prompt contents beyond the harness's fixed scripts.

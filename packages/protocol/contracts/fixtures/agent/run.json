@@ -10,6 +10,7 @@
   "agent_version_id": "0193f60f-0600-7200-8000-000000000004",
   "runtime_id": "0193f60f-0600-7700-8000-000000000001",
   "status": "running",
+  "state_version": 1,
   "trigger_type": "authorization_approved",
   "triggered_by": {
     "type": "user",

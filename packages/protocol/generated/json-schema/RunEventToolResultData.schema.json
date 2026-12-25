@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/b/0.1.0-w2-draft/RunEventToolResultData.schema.json",
+  "title": "RunEventToolResultData",
+  "$defs": {
+    "RunEventToolResultData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "call_id",
+        "summary"
+      ],
+      "description": "data payload for tool.result run stream records.",
+      "properties": {
+        "call_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 10000
+        },
+        "exit_code": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "Process exit code when the tool is a process."
+        }
+      }
+    }
+  },
+  "$ref": "#/$defs/RunEventToolResultData"
+}
