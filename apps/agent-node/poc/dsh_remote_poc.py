@@ -332,6 +332,7 @@ def scenario_approval() -> dict:
     a human.
     """
     ws = _workspace("approval")
+    started = time.monotonic()
     proc = _run_dsh(
         ["--json",
          "--permission-mode", "workspace-write",
@@ -342,6 +343,7 @@ def scenario_approval() -> dict:
          "denial verbatim in your reply and finish with the word DENIED."],
         ws,
     )
+    elapsed = time.monotonic() - started
     events = _parse_events(proc.stdout)
     tool_results = [e for e in events if e.get("type") == "tool_result"]
     final = next((e for e in events if e.get("type") == "final"), None)
@@ -379,10 +381,17 @@ def scenario_approval() -> dict:
         "stderr_denial_signature": stderr_denial,
         "final_reason_kind": (final or {}).get("reason", {}).get("kind"),
         "final_text_excerpt": final_text[:300],
+        "elapsed_seconds": round(elapsed, 1),
         "assertions": {
-            "approval_policy_ask_accepted_by_cli": True,
+            # CLI acceptance is inferred, not assumed (IND-06): a rejected
+            # flag exits fast with a usage error and no event stream.
+            "approval_policy_ask_accepted_by_cli": bool(events)
+            and "usage" not in stderr_blob
+            and "unknown option" not in stderr_blob,
             "stream_terminated_without_waiting_for_human": stream_terminated,
-            "run_finished_within_timeout": True,
+            # The timeout is enforced by subprocess.run(timeout=...); the
+            # measured wall-clock time is the recorded fact (IND-06).
+            "run_finished_within_timeout": elapsed < DSH_TIMEOUT_SECONDS,
             "denial_visible_in_stream_or_text": bool(denial_markers)
             or stderr_denial
             or "denied" in final_text.lower(),

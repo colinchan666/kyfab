@@ -41,6 +41,10 @@ export interface DshRunResult {
   outcome: DshRunOutcome;
   sessionId: string | null;
   exitCode: number | null;
+  /** Terminating signal when the child was killed by one (SIGKILL escalation, uncaught SIGINT). */
+  signal: string | null;
+  /** Tail of stderr for diagnostics on failed runs (last 500 chars). */
+  stderrTail?: string | null;
 }
 
 /** The documented DSH SIGINT self-exit convention (ADR 0005). */
@@ -48,6 +52,12 @@ export const DSH_SIGINT_EXIT_CODE = 130;
 
 /** Grace period before SIGKILL escalation, in milliseconds. */
 const CANCEL_GRACE_MS = 2_000;
+
+/** Diagnostic tail of the child's stderr (IND-04: no longer dropped). */
+function stderrTail(chunks: Buffer[]): string | null {
+  const text = Buffer.concat(chunks).toString("utf8").trim();
+  return text ? text.slice(-500) : null;
+}
 
 export class DshProcessDriver {
   private child: { stdout: Readable; stderr: Readable; kill(sig?: NodeJS.Signals): boolean; exitCode: number | null; signalCode: string | null; once(event: string, cb: () => void): void } | null = null;
@@ -130,7 +140,7 @@ export class DshProcessDriver {
       stdoutEvents.push(Promise.resolve(callbacks.onEvent(event)));
     });
     const stderrChunks: Buffer[] = [];
-    child.stderr.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
+    child.stderr.on("data", (chunk: Buffer) => stderrChunks.push(chunk)); // drained and surfaced as stderrTail (IND-04)
 
     const exited = new Promise<void>((resolve, reject) => {
       child.once("error", reject);
@@ -192,12 +202,20 @@ export class DshProcessDriver {
           },
           sessionId,
           exitCode: child.exitCode,
+          signal: child.signalCode,
+          stderrTail: stderrTail(stderrChunks),
         };
       }
 
       await Promise.allSettled(stdoutEvents);
-      const outcome = classifyOutcome(child.exitCode, finalEvent, errorEvent);
-      return { outcome, sessionId, exitCode: child.exitCode };
+      const outcome = classifyOutcome(child.exitCode, finalEvent, errorEvent, child.signalCode);
+      return {
+        outcome,
+        sessionId,
+        exitCode: child.exitCode,
+        signal: child.signalCode,
+        stderrTail: stderrTail(stderrChunks),
+      };
     } finally {
       // Spawn failures, rejections, and every normal path must release
       // the driver for the next run (B05-06).

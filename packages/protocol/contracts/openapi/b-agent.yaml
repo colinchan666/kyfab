@@ -1708,10 +1708,13 @@ components:
       required: [protocol_version, message_id, type, payload]
       description: |
         Common frame envelope. The payload schema is selected by type
-        from the Gateway*Payload schemas; commands (run.lease, run.cancel,
-        tool_approval.decision, message.deliver) additionally carry
-        command_id and the node must ack each command exactly once, with
-        duplicate command_ids treated idempotently.
+        from the Gateway*Payload schemas — machine-checked by the
+        per-type carriers (GatewayFrame*Carrier), the same allOf
+        pattern RunEvent uses for (type, data); commands (run.lease,
+        run.cancel, tool_approval.decision, message.deliver)
+        additionally carry command_id and the node must ack each
+        command exactly once, with duplicate command_ids treated
+        idempotently.
       properties:
         protocol_version:
           type: integer
@@ -1732,7 +1735,167 @@ components:
         payload:
           type: object
           additionalProperties: true
-          description: Type-specific payload; see the Gateway*Payload schemas.
+          description: Type-specific payload; the per-type carriers tighten it per frame type.
+      allOf:
+        - type: object
+          properties:
+            type:
+              type: string
+        - oneOf:
+            - $ref: "#/components/schemas/GatewayFrameNodeHelloCarrier"
+            - $ref: "#/components/schemas/GatewayFrameNodeWelcomeCarrier"
+            - $ref: "#/components/schemas/GatewayFrameNodeHeartbeatCarrier"
+            - $ref: "#/components/schemas/GatewayFrameRunStartedCarrier"
+            - $ref: "#/components/schemas/GatewayFrameRunEventCarrier"
+            - $ref: "#/components/schemas/GatewayFrameRunCompletedCarrier"
+            - $ref: "#/components/schemas/GatewayFrameRunCancelledCarrier"
+            - $ref: "#/components/schemas/GatewayFrameRunFailedCarrier"
+            - $ref: "#/components/schemas/GatewayFrameMessageSendCarrier"
+            - $ref: "#/components/schemas/GatewayFrameRunLeaseCarrier"
+            - $ref: "#/components/schemas/GatewayFrameRunCancelCarrier"
+            - $ref: "#/components/schemas/GatewayFrameToolApprovalDecisionCarrier"
+            - $ref: "#/components/schemas/GatewayFrameMessageDeliverCarrier"
+            - $ref: "#/components/schemas/GatewayFrameCommandAckCarrier"
+    GatewayFrameNodeHelloCarrier:
+      type: object
+      required: [type]
+      description: Carrier binding frame type=node.hello to its payload schema; applied as an allOf branch on GatewayFrame, so it constrains only type and payload and leaves envelope fields to the owning schema.
+      properties:
+        type:
+          type: string
+          enum: [node.hello]
+        payload:
+          $ref: "#/components/schemas/GatewayNodeHello"
+    GatewayFrameNodeWelcomeCarrier:
+      type: object
+      required: [type]
+      description: Carrier binding frame type=node.welcome to its payload schema.
+      properties:
+        type:
+          type: string
+          enum: [node.welcome]
+        payload:
+          $ref: "#/components/schemas/GatewayNodeWelcome"
+    GatewayFrameNodeHeartbeatCarrier:
+      type: object
+      required: [type]
+      description: Carrier binding frame type=node.heartbeat to its payload schema.
+      properties:
+        type:
+          type: string
+          enum: [node.heartbeat]
+        payload:
+          $ref: "#/components/schemas/GatewayNodeHeartbeat"
+    GatewayFrameRunStartedCarrier:
+      type: object
+      required: [type]
+      description: Carrier binding frame type=run.started to its payload schema.
+      properties:
+        type:
+          type: string
+          enum: [run.started]
+        payload:
+          $ref: "#/components/schemas/GatewayRunStarted"
+    GatewayFrameRunEventCarrier:
+      type: object
+      required: [type]
+      description: Carrier binding frame type=run.event to its payload schema.
+      properties:
+        type:
+          type: string
+          enum: [run.event]
+        payload:
+          $ref: "#/components/schemas/GatewayRunEvent"
+    GatewayFrameRunCompletedCarrier:
+      type: object
+      required: [type]
+      description: Carrier binding frame type=run.completed to its payload schema.
+      properties:
+        type:
+          type: string
+          enum: [run.completed]
+        payload:
+          $ref: "#/components/schemas/GatewayRunCompleted"
+    GatewayFrameRunCancelledCarrier:
+      type: object
+      required: [type]
+      description: Carrier binding frame type=run.cancelled to its payload schema.
+      properties:
+        type:
+          type: string
+          enum: [run.cancelled]
+        payload:
+          $ref: "#/components/schemas/GatewayRunCancelled"
+    GatewayFrameRunFailedCarrier:
+      type: object
+      required: [type]
+      description: Carrier binding frame type=run.failed to its payload schema.
+      properties:
+        type:
+          type: string
+          enum: [run.failed]
+        payload:
+          $ref: "#/components/schemas/GatewayRunFailed"
+    GatewayFrameMessageSendCarrier:
+      type: object
+      required: [type]
+      description: Carrier binding frame type=message.send to its payload schema.
+      properties:
+        type:
+          type: string
+          enum: [message.send]
+        payload:
+          $ref: "#/components/schemas/GatewayMessageSend"
+    GatewayFrameRunLeaseCarrier:
+      type: object
+      required: [type]
+      description: Carrier binding frame type=run.lease to its payload schema.
+      properties:
+        type:
+          type: string
+          enum: [run.lease]
+        payload:
+          $ref: "#/components/schemas/GatewayRunLease"
+    GatewayFrameRunCancelCarrier:
+      type: object
+      required: [type]
+      description: Carrier binding frame type=run.cancel to its payload schema.
+      properties:
+        type:
+          type: string
+          enum: [run.cancel]
+        payload:
+          $ref: "#/components/schemas/GatewayRunCancel"
+    GatewayFrameToolApprovalDecisionCarrier:
+      type: object
+      required: [type]
+      description: Carrier binding frame type=tool_approval.decision to its payload schema.
+      properties:
+        type:
+          type: string
+          enum: [tool_approval.decision]
+        payload:
+          $ref: "#/components/schemas/GatewayToolApprovalDecision"
+    GatewayFrameMessageDeliverCarrier:
+      type: object
+      required: [type]
+      description: Carrier binding frame type=message.deliver to its payload schema.
+      properties:
+        type:
+          type: string
+          enum: [message.deliver]
+        payload:
+          $ref: "#/components/schemas/GatewayMessageDeliver"
+    GatewayFrameCommandAckCarrier:
+      type: object
+      required: [type]
+      description: Carrier binding frame type=command.ack to its payload schema.
+      properties:
+        type:
+          type: string
+          enum: [command.ack]
+        payload:
+          $ref: "#/components/schemas/GatewayCommandAck"
     GatewayNodeHello:
       type: object
       additionalProperties: false

@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/b/0.1.0-w2-draft/GatewayFrameRunCancelledCarrier.schema.json",
+  "title": "GatewayFrameRunCancelledCarrier",
+  "$defs": {
+    "GatewayFrameRunCancelledCarrier": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "description": "Carrier binding frame type=run.cancelled to its payload schema.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "run.cancelled"
+          ]
+        },
+        "payload": {
+          "$ref": "#/$defs/GatewayRunCancelled"
+        }
+      }
+    },
+    "GatewayRunCancelled": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "run_id",
+        "lease_id",
+        "reason"
+      ],
+      "description": "run.cancelled payload; sent when a run ends by cancellation\n(server run.cancel command, timeout, or signal-driven exit per\nADR 0005). Distinct from run.failed: cancellation is terminal\nand must never be requeued; the persisted DSH session may be\nresumed through a new lease.\n",
+      "properties": {
+        "run_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "lease_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 500,
+          "description": "Where the cancellation came from (command reason, timeout, signal)."
+        }
+      }
+    }
+  },
+  "$ref": "#/$defs/GatewayFrameRunCancelledCarrier"
+}

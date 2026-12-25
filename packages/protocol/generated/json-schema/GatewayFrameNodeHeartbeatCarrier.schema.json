@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/b/0.1.0-w2-draft/GatewayFrameNodeHeartbeatCarrier.schema.json",
+  "title": "GatewayFrameNodeHeartbeatCarrier",
+  "$defs": {
+    "GatewayFrameNodeHeartbeatCarrier": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "description": "Carrier binding frame type=node.heartbeat to its payload schema.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "node.heartbeat"
+          ]
+        },
+        "payload": {
+          "$ref": "#/$defs/GatewayNodeHeartbeat"
+        }
+      }
+    },
+    "GatewayNodeHeartbeat": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "runtime_id",
+        "active_run_ids",
+        "load"
+      ],
+      "description": "node.heartbeat payload; carries the current lease scope and load.",
+      "properties": {
+        "runtime_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "active_run_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "load": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      }
+    }
+  },
+  "$ref": "#/$defs/GatewayFrameNodeHeartbeatCarrier"
+}

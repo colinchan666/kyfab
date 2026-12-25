@@ -880,10 +880,13 @@ export interface components {
         GatewayFrameType: "node.hello" | "node.welcome" | "node.heartbeat" | "run.started" | "run.event" | "run.completed" | "run.cancelled" | "run.failed" | "message.send" | "run.lease" | "run.cancel" | "tool_approval.decision" | "message.deliver" | "command.ack";
         /**
          * @description Common frame envelope. The payload schema is selected by type
-         *     from the Gateway*Payload schemas; commands (run.lease, run.cancel,
-         *     tool_approval.decision, message.deliver) additionally carry
-         *     command_id and the node must ack each command exactly once, with
-         *     duplicate command_ids treated idempotently.
+         *     from the Gateway*Payload schemas — machine-checked by the
+         *     per-type carriers (GatewayFrame*Carrier), the same allOf
+         *     pattern RunEvent uses for (type, data); commands (run.lease,
+         *     run.cancel, tool_approval.decision, message.deliver)
+         *     additionally carry command_id and the node must ack each
+         *     command exactly once, with duplicate command_ids treated
+         *     idempotently.
          */
         GatewayFrame: {
             protocol_version: number;
@@ -892,10 +895,96 @@ export interface components {
             /** @description Present on server-originated commands and their acks. */
             command_id?: string | null;
             correlation_id?: string | null;
-            /** @description Type-specific payload; see the Gateway*Payload schemas. */
+            /** @description Type-specific payload; the per-type carriers tighten it per frame type. */
             payload: {
                 [key: string]: unknown;
             };
+        } & ({
+            type: string;
+        } & (components["schemas"]["GatewayFrameNodeHelloCarrier"] | components["schemas"]["GatewayFrameNodeWelcomeCarrier"] | components["schemas"]["GatewayFrameNodeHeartbeatCarrier"] | components["schemas"]["GatewayFrameRunStartedCarrier"] | components["schemas"]["GatewayFrameRunEventCarrier"] | components["schemas"]["GatewayFrameRunCompletedCarrier"] | components["schemas"]["GatewayFrameRunCancelledCarrier"] | components["schemas"]["GatewayFrameRunFailedCarrier"] | components["schemas"]["GatewayFrameMessageSendCarrier"] | components["schemas"]["GatewayFrameRunLeaseCarrier"] | components["schemas"]["GatewayFrameRunCancelCarrier"] | components["schemas"]["GatewayFrameToolApprovalDecisionCarrier"] | components["schemas"]["GatewayFrameMessageDeliverCarrier"] | components["schemas"]["GatewayFrameCommandAckCarrier"]));
+        /** @description Carrier binding frame type=node.hello to its payload schema; applied as an allOf branch on GatewayFrame, so it constrains only type and payload and leaves envelope fields to the owning schema. */
+        GatewayFrameNodeHelloCarrier: {
+            /** @enum {string} */
+            type: "node.hello";
+            payload?: components["schemas"]["GatewayNodeHello"];
+        };
+        /** @description Carrier binding frame type=node.welcome to its payload schema. */
+        GatewayFrameNodeWelcomeCarrier: {
+            /** @enum {string} */
+            type: "node.welcome";
+            payload?: components["schemas"]["GatewayNodeWelcome"];
+        };
+        /** @description Carrier binding frame type=node.heartbeat to its payload schema. */
+        GatewayFrameNodeHeartbeatCarrier: {
+            /** @enum {string} */
+            type: "node.heartbeat";
+            payload?: components["schemas"]["GatewayNodeHeartbeat"];
+        };
+        /** @description Carrier binding frame type=run.started to its payload schema. */
+        GatewayFrameRunStartedCarrier: {
+            /** @enum {string} */
+            type: "run.started";
+            payload?: components["schemas"]["GatewayRunStarted"];
+        };
+        /** @description Carrier binding frame type=run.event to its payload schema. */
+        GatewayFrameRunEventCarrier: {
+            /** @enum {string} */
+            type: "run.event";
+            payload?: components["schemas"]["GatewayRunEvent"];
+        };
+        /** @description Carrier binding frame type=run.completed to its payload schema. */
+        GatewayFrameRunCompletedCarrier: {
+            /** @enum {string} */
+            type: "run.completed";
+            payload?: components["schemas"]["GatewayRunCompleted"];
+        };
+        /** @description Carrier binding frame type=run.cancelled to its payload schema. */
+        GatewayFrameRunCancelledCarrier: {
+            /** @enum {string} */
+            type: "run.cancelled";
+            payload?: components["schemas"]["GatewayRunCancelled"];
+        };
+        /** @description Carrier binding frame type=run.failed to its payload schema. */
+        GatewayFrameRunFailedCarrier: {
+            /** @enum {string} */
+            type: "run.failed";
+            payload?: components["schemas"]["GatewayRunFailed"];
+        };
+        /** @description Carrier binding frame type=message.send to its payload schema. */
+        GatewayFrameMessageSendCarrier: {
+            /** @enum {string} */
+            type: "message.send";
+            payload?: components["schemas"]["GatewayMessageSend"];
+        };
+        /** @description Carrier binding frame type=run.lease to its payload schema. */
+        GatewayFrameRunLeaseCarrier: {
+            /** @enum {string} */
+            type: "run.lease";
+            payload?: components["schemas"]["GatewayRunLease"];
+        };
+        /** @description Carrier binding frame type=run.cancel to its payload schema. */
+        GatewayFrameRunCancelCarrier: {
+            /** @enum {string} */
+            type: "run.cancel";
+            payload?: components["schemas"]["GatewayRunCancel"];
+        };
+        /** @description Carrier binding frame type=tool_approval.decision to its payload schema. */
+        GatewayFrameToolApprovalDecisionCarrier: {
+            /** @enum {string} */
+            type: "tool_approval.decision";
+            payload?: components["schemas"]["GatewayToolApprovalDecision"];
+        };
+        /** @description Carrier binding frame type=message.deliver to its payload schema. */
+        GatewayFrameMessageDeliverCarrier: {
+            /** @enum {string} */
+            type: "message.deliver";
+            payload?: components["schemas"]["GatewayMessageDeliver"];
+        };
+        /** @description Carrier binding frame type=command.ack to its payload schema. */
+        GatewayFrameCommandAckCarrier: {
+            /** @enum {string} */
+            type: "command.ack";
+            payload?: components["schemas"]["GatewayCommandAck"];
         };
         /** @description node.hello payload; registers or reconnects a runtime with a one-time registration token or node credential. */
         GatewayNodeHello: {

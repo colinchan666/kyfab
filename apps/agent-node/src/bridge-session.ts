@@ -6,8 +6,9 @@
  * Responsibilities:
  * - the worker-lease guard: a worker lease without an authorization id
  *   is rejected before any DSH process starts;
- * - run.started / run.event / run.completed / run.failed frame payloads
- *   with a contract-level monotonic seq per run;
+ * - run.started / run.event / run.completed / run.cancelled /
+ *   run.failed frame payloads with a contract-level monotonic seq per
+ *   run;
  * - run.cancel command handling: signal semantics map to a cancelled
  *   outcome, never a failed one (ADR 0005);
  * - command acks exactly once, idempotent on duplicate command ids.
@@ -24,6 +25,7 @@ import {
   type MappedRunEvent,
 } from "./event-mapping.ts";
 import type { DshRunSpec, DshRunResult, DriverCallbacks } from "./dsh-driver.ts";
+import { DSH_SIGINT_EXIT_CODE } from "./dsh-driver.ts";
 
 /** The driver surface the bridge session depends on. */
 export interface RunDriver {
@@ -102,6 +104,21 @@ function nextMessageId(): string {
   return `bridge-${Date.now().toString(36)}-${messageCounter.toString(36)}`;
 }
 
+/**
+ * Upper bound for command-id keyed caches (ackedCommands,
+ * commandFingerprints, executedLeases). The bridge is a long-lived
+ * process; these caches guard duplicate-command replay but must not
+ * grow without limit (IND-03). Insertion order gives FIFO eviction.
+ */
+const COMMAND_CACHE_LIMIT = 256;
+
+/** Contract maxLength for GatewayRunCancelled.reason. */
+const REASON_LIMIT = 500;
+
+function truncateReason(reason: string): string {
+  return reason.length <= REASON_LIMIT ? reason : reason.slice(0, REASON_LIMIT);
+}
+
 export class BridgeSession {
   private readonly driver: RunDriver;
   private readonly callbacks: BridgeCallbacks;
@@ -114,6 +131,8 @@ export class BridgeSession {
   /** command_id -> lease context for an accepted, already-executing run. */
   private readonly executedLeases = new Set<string>();
   private readonly activeRuns = new Set<string>();
+  /** run_id -> cancel reason recorded from a run.cancel command (IND-04). */
+  private readonly cancelReasons = new Map<string, string>();
 
   constructor(driver: RunDriver, callbacks: BridgeCallbacks, runTimeoutMs = 240_000) {
     this.driver = driver;
@@ -123,6 +142,31 @@ export class BridgeSession {
 
   get activeRunIds(): string[] {
     return [...this.activeRuns];
+  }
+
+  /** Insert then FIFO-evict past the cache bound (IND-03). */
+  private rememberAck(commandId: string, frame: GatewayFrame): void {
+    this.ackedCommands.set(commandId, frame);
+    if (this.ackedCommands.size > COMMAND_CACHE_LIMIT) {
+      const oldest = this.ackedCommands.keys().next().value;
+      if (oldest !== undefined) this.ackedCommands.delete(oldest);
+    }
+  }
+
+  private rememberFingerprint(commandId: string, fingerprint: string): void {
+    this.commandFingerprints.set(commandId, fingerprint);
+    if (this.commandFingerprints.size > COMMAND_CACHE_LIMIT) {
+      const oldest = this.commandFingerprints.keys().next().value;
+      if (oldest !== undefined) this.commandFingerprints.delete(oldest);
+    }
+  }
+
+  private rememberExecutedLease(commandId: string): void {
+    this.executedLeases.add(commandId);
+    if (this.executedLeases.size > COMMAND_CACHE_LIMIT) {
+      const oldest = this.executedLeases.values().next().value;
+      if (oldest !== undefined) this.executedLeases.delete(oldest);
+    }
   }
 
   /**
@@ -140,17 +184,25 @@ export class BridgeSession {
     return null;
   }
 
-  /** Ack a server command exactly once; duplicates replay the ack. */
+  /**
+   * Ack a server command exactly once; duplicates replay the ack.
+   *
+   * Only commands carrying a command_id are cached: contract-conformant
+   * commands always do, and an undefined id has no replay key — caching
+   * it under a "" key made one frame replay another's verdict (IND-02).
+   */
   ackCommand(
     commandId: string | undefined,
     status: "ok" | "rejected",
     errorCode?: string,
   ): GatewayFrame {
-    const key = commandId ?? "";
-    const cached = this.ackedCommands.get(key);
+    if (commandId === undefined) {
+      return this.newAckFrame(commandId, status, errorCode);
+    }
+    const cached = this.ackedCommands.get(commandId);
     if (cached !== undefined) return cached;
     const frame = this.newAckFrame(commandId, status, errorCode);
-    this.ackedCommands.set(key, frame);
+    this.rememberAck(commandId, frame);
     return frame;
   }
 
@@ -193,7 +245,7 @@ export class BridgeSession {
     const key = commandId;
     const previous = this.commandFingerprints.get(key);
     if (previous === undefined) {
-      this.commandFingerprints.set(key, payloadFingerprint);
+      this.rememberFingerprint(key, payloadFingerprint);
       return null;
     }
     return previous === payloadFingerprint ? null : "idempotency_conflict";
@@ -213,6 +265,18 @@ export class BridgeSession {
   async handleLease(lease: GatewayFrame): Promise<void> {
     const payload = lease.payload as unknown as RunLeasePayload;
     const commandId = lease.command_id ?? undefined;
+    // Payload shape guard (IND-04): a null/garbage payload must be
+    // rejected with an ack, not escape as a TypeError the transport
+    // layer would have to catch frame by frame.
+    if (
+      typeof payload !== "object" ||
+      payload === null ||
+      typeof payload.run_id !== "string" ||
+      typeof payload.lease_id !== "string"
+    ) {
+      this.callbacks.sendFrame(this.ackCommand(commandId, "rejected", "invalid_payload"));
+      return;
+    }
     const fingerprint = JSON.stringify([lease.type, payload]);
 
     // Conflict check first: a command id reused with a different
@@ -263,19 +327,29 @@ export class BridgeSession {
       return;
     }
     this.callbacks.sendFrame(this.ackCommand(commandId, "ok"));
-    if (commandId !== undefined) this.executedLeases.add(commandId);
+    if (commandId !== undefined) this.rememberExecutedLease(commandId);
     await this.startRun(payload.run_id, payload.lease_id, runSpec);
   }
 
   /**
    * Handle a server-originated run.cancel command: ack idempotently,
-   * verify the run is active, and cancel the driver. The run's own
-   * terminal result frame follows from the driver outcome (a
-   * signal-driven exit maps to the run.cancelled frame, ADR 0005).
+   * verify the run is active, record the cancel reason for the run's
+   * terminal frame (contract: reason_code + detail, IND-04), and
+   * cancel the driver. The run's own terminal result frame follows
+   * from the driver outcome (a signal-driven exit maps to the
+   * run.cancelled frame, ADR 0005).
    */
   async handleCancel(cancel: GatewayFrame): Promise<void> {
-    const payload = cancel.payload as unknown as { run_id?: string; reason?: string | null };
+    const payload = cancel.payload as unknown as {
+      run_id?: string;
+      reason_code?: string | null;
+      detail?: string | null;
+    };
     const commandId = cancel.command_id ?? undefined;
+    if (typeof payload !== "object" || payload === null) {
+      this.callbacks.sendFrame(this.ackCommand(commandId, "rejected", "invalid_payload"));
+      return;
+    }
     const fingerprint = JSON.stringify([cancel.type, payload]);
     const conflict = this.commandGuard(commandId, fingerprint);
     if (conflict !== null) {
@@ -296,6 +370,12 @@ export class BridgeSession {
       return;
     }
     this.callbacks.sendFrame(this.ackCommand(commandId, "ok"));
+    // Record the cancel reason (IND-04): the contract's GatewayRunCancel
+    // carries reason_code + optional detail; the run.cancelled terminal
+    // frame must report where the cancellation came from.
+    const reasonCode = typeof payload.reason_code === "string" ? payload.reason_code : null;
+    const detail = typeof payload.detail === "string" ? payload.detail : null;
+    this.cancelReasons.set(runId, detail !== null && reasonCode !== null ? `${reasonCode}: ${detail}` : (reasonCode ?? "unspecified"));
     await this.driver.cancel();
   }
 
@@ -356,6 +436,11 @@ export class BridgeSession {
       );
     } finally {
       this.activeRuns.delete(runId);
+      // Per-run state is reclaimable at terminal (IND-03): the contract
+      // seq restarts with a new run, and no new events can arrive for
+      // a terminal run.
+      this.eventSeqs.delete(runId);
+      this.cancelReasons.delete(runId);
     }
   }
 
@@ -398,11 +483,14 @@ export class BridgeSession {
       case "cancelled": {
         // ADR 0005 + B-19 run.cancelled frame: cancellations are a
         // distinct terminal result, never a recoverable failure; DSH
-        // has already persisted the session for a future resume.
+        // has already persisted the session for a future resume. The
+        // reason reports where the cancellation came from (command
+        // reason_code/detail, timeout, or signal) per GatewayRunCancelled
+        // (IND-04).
         const payload: RunCancelledPayload = {
           run_id: runId,
           lease_id: leaseId,
-          reason: "dsh process ended by cancellation",
+          reason: truncateReason(this.describeCancellation(runId, result)),
         };
         this.callbacks.sendFrame(this.frame("run.cancelled", payload));
         return;
@@ -413,11 +501,33 @@ export class BridgeSession {
           lease_id: leaseId,
           failure_code: result.outcome.code,
           recoverable: false,
-          log_ref: "message" in result.outcome ? result.outcome.message.slice(0, 500) : null,
+          // Prefer the outcome message; fall back to the child's stderr
+          // tail so diagnostics are never dropped (IND-04).
+          log_ref:
+            ("message" in result.outcome && result.outcome.message.slice(0, 500)) ||
+            result.stderrTail ||
+            null,
         };
         this.callbacks.sendFrame(this.frame("run.failed", payload));
       }
     }
+  }
+
+  /**
+   * Where a cancellation came from, per the GatewayRunCancelled
+   * description: a run.cancel command's reason_code/detail, a run
+   * timeout, or a signal-driven exit (IND-04).
+   */
+  private describeCancellation(runId: string, result: DshRunResult): string {
+    const commandReason = this.cancelReasons.get(runId);
+    if (commandReason !== undefined) return `run.cancel command: ${commandReason}`;
+    if (result.signal !== null && result.signal !== undefined) {
+      return `signal-driven exit (${result.signal})`;
+    }
+    if (result.exitCode === null || result.exitCode === DSH_SIGINT_EXIT_CODE) {
+      return "dsh process ended by cancellation";
+    }
+    return `dsh process ended by cancellation (exit code ${result.exitCode})`;
   }
 
   private frame(type: string, payload: object): GatewayFrame {

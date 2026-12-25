@@ -602,6 +602,72 @@ def test_b_run_event_type_is_machine_bound_to_its_data_payload() -> None:
             )
 
 
+def test_gateway_frame_type_is_machine_bound_to_its_payload() -> None:
+    """GatewayFrame.type alone must determine the accepted payload shape.
+
+    IND-05: the prose-only "payload schema is selected by type" rule is
+    now enforced by per-type carriers, the same allOf pattern RunEvent
+    uses for (type, data). A frame carrying one type's payload under
+    another type must be machine-rejected.
+    """
+    schema = json.loads(
+        (PROTOCOL_ROOT / "generated" / "json-schema" / "GatewayFrame.schema.json").read_text()
+    )
+    validator = Draft202012Validator(schema)
+    run_id = "0193f60f-0600-7800-8000-000000000002"
+    payloads: dict[str, dict] = {
+        "node.hello": {
+            "node_name": "Ada's MacBook Pro",
+            "dsh_version": "0.3.0-rc.4",
+            "os": "darwin",
+            "architecture": "arm64",
+            "capabilities": ["shell"],
+            "max_concurrent_runs": 4,
+            "active_run_ids": [run_id],
+        },
+        "run.started": {"run_id": run_id, "lease_id": "lease-1"},
+        "run.completed": {
+            "run_id": run_id,
+            "lease_id": "lease-1",
+            "summary": None,
+            "artifact_refs": [],
+        },
+        "run.cancelled": {
+            "run_id": run_id,
+            "lease_id": "lease-1",
+            "reason": "Owner stopped the run",
+        },
+        "run.failed": {
+            "run_id": run_id,
+            "lease_id": "lease-1",
+            "failure_code": "dsh_run_failed",
+            "recoverable": False,
+        },
+        "run.cancel": {"run_id": run_id, "reason_code": "owner_abort"},
+        "command.ack": {"command_id": "cmd-1", "status": "ok", "error_code": None},
+    }
+    envelope = {"protocol_version": 1, "message_id": "frame-1"}
+
+    def frame(frame_type: str, payload: dict) -> dict:
+        return {**envelope, "type": frame_type, "command_id": None, "correlation_id": None, "payload": payload}
+
+    # Matching (type, payload) pairs validate.
+    for frame_type, payload in payloads.items():
+        assert validator.is_valid(frame(frame_type, payload)), (
+            f"GatewayFrame type={frame_type!r} wrongly rejected its own payload"
+        )
+    # Every cross-type mismatch from the product is rejected.
+    for frame_type, payload in payloads.items():
+        for other_type, other_payload in payloads.items():
+            if frame_type == other_type:
+                continue
+            value = frame(other_type, payload)
+            assert not validator.is_valid(value), (
+                f"GatewayFrame type={other_type!r} wrongly accepted the "
+                f"{frame_type!r} payload"
+            )
+
+
 OPENAPI_SOURCE_FILES = [
     "a-control-plane.yaml",
     "b-agent.yaml",

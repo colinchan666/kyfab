@@ -3,6 +3,159 @@
   "$id": "https://contracts.kyfab.dev/b/0.1.0-w2-draft/GatewayFrame.schema.json",
   "title": "GatewayFrame",
   "$defs": {
+    "A2AMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "message_id",
+        "project_id",
+        "task_id",
+        "from",
+        "to",
+        "type",
+        "protocol_version",
+        "idempotency_key",
+        "created_at",
+        "payload"
+      ],
+      "description": "Project-scoped agent-to-agent inbox message; persisted, audited,\nand delivered by the control plane. Cross-project or removed/\npaused recipients are rejected. A message never changes task\nauthorization state.\n",
+      "properties": {
+        "message_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "project_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "task_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "from": {
+          "$ref": "#/$defs/A2ASender"
+        },
+        "to": {
+          "$ref": "#/$defs/A2ARecipient"
+        },
+        "type": {
+          "$ref": "#/$defs/A2AMessageType"
+        },
+        "protocol_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "correlation_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Type-specific payload; offers carry acceptance_id and expiry only."
+        }
+      }
+    },
+    "A2AMessageType": {
+      "type": "string",
+      "description": "Project-inbox message types. offer/accept never grant execution\npermission; only the C-slice human authorization does, and only\nthe control plane creates worker runs.\n",
+      "enum": [
+        "task.offer",
+        "task.accept",
+        "task.decline",
+        "task.progress",
+        "task.complete",
+        "task.cancel",
+        "message"
+      ]
+    },
+    "A2ARecipient": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "id"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "description": "Recipients are always project agents; humans never receive A2A messages.",
+          "enum": [
+            "agent"
+          ]
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        }
+      }
+    },
+    "A2ASender": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "id"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "agent",
+            "system"
+          ]
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        }
+      }
+    },
+    "GatewayCommandAck": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "command_id",
+        "status"
+      ],
+      "description": "command.ack payload; the node acks each server command exactly\nonce. Duplicate command_ids must not re-execute side effects.\n",
+      "properties": {
+        "command_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "ok",
+            "rejected"
+          ]
+        },
+        "error_code": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 100,
+          "description": "Present when status is rejected, for example missing_authorization."
+        }
+      }
+    },
     "GatewayFrame": {
       "type": "object",
       "additionalProperties": false,
@@ -12,7 +165,7 @@
         "type",
         "payload"
       ],
-      "description": "Common frame envelope. The payload schema is selected by type\nfrom the Gateway*Payload schemas; commands (run.lease, run.cancel,\ntool_approval.decision, message.deliver) additionally carry\ncommand_id and the node must ack each command exactly once, with\nduplicate command_ids treated idempotently.\n",
+      "description": "Common frame envelope. The payload schema is selected by type\nfrom the Gateway*Payload schemas — machine-checked by the\nper-type carriers (GatewayFrame*Carrier), the same allOf\npattern RunEvent uses for (type, data); commands (run.lease,\nrun.cancel, tool_approval.decision, message.deliver)\nadditionally carry command_id and the node must ack each\ncommand exactly once, with duplicate command_ids treated\nidempotently.\n",
       "properties": {
         "protocol_version": {
           "type": "integer",
@@ -44,7 +197,315 @@
         "payload": {
           "type": "object",
           "additionalProperties": true,
-          "description": "Type-specific payload; see the Gateway*Payload schemas."
+          "description": "Type-specific payload; the per-type carriers tighten it per frame type."
+        }
+      },
+      "allOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/GatewayFrameNodeHelloCarrier"
+            },
+            {
+              "$ref": "#/$defs/GatewayFrameNodeWelcomeCarrier"
+            },
+            {
+              "$ref": "#/$defs/GatewayFrameNodeHeartbeatCarrier"
+            },
+            {
+              "$ref": "#/$defs/GatewayFrameRunStartedCarrier"
+            },
+            {
+              "$ref": "#/$defs/GatewayFrameRunEventCarrier"
+            },
+            {
+              "$ref": "#/$defs/GatewayFrameRunCompletedCarrier"
+            },
+            {
+              "$ref": "#/$defs/GatewayFrameRunCancelledCarrier"
+            },
+            {
+              "$ref": "#/$defs/GatewayFrameRunFailedCarrier"
+            },
+            {
+              "$ref": "#/$defs/GatewayFrameMessageSendCarrier"
+            },
+            {
+              "$ref": "#/$defs/GatewayFrameRunLeaseCarrier"
+            },
+            {
+              "$ref": "#/$defs/GatewayFrameRunCancelCarrier"
+            },
+            {
+              "$ref": "#/$defs/GatewayFrameToolApprovalDecisionCarrier"
+            },
+            {
+              "$ref": "#/$defs/GatewayFrameMessageDeliverCarrier"
+            },
+            {
+              "$ref": "#/$defs/GatewayFrameCommandAckCarrier"
+            }
+          ]
+        }
+      ]
+    },
+    "GatewayFrameCommandAckCarrier": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "description": "Carrier binding frame type=command.ack to its payload schema.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "command.ack"
+          ]
+        },
+        "payload": {
+          "$ref": "#/$defs/GatewayCommandAck"
+        }
+      }
+    },
+    "GatewayFrameMessageDeliverCarrier": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "description": "Carrier binding frame type=message.deliver to its payload schema.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "message.deliver"
+          ]
+        },
+        "payload": {
+          "$ref": "#/$defs/GatewayMessageDeliver"
+        }
+      }
+    },
+    "GatewayFrameMessageSendCarrier": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "description": "Carrier binding frame type=message.send to its payload schema.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "message.send"
+          ]
+        },
+        "payload": {
+          "$ref": "#/$defs/GatewayMessageSend"
+        }
+      }
+    },
+    "GatewayFrameNodeHeartbeatCarrier": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "description": "Carrier binding frame type=node.heartbeat to its payload schema.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "node.heartbeat"
+          ]
+        },
+        "payload": {
+          "$ref": "#/$defs/GatewayNodeHeartbeat"
+        }
+      }
+    },
+    "GatewayFrameNodeHelloCarrier": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "description": "Carrier binding frame type=node.hello to its payload schema; applied as an allOf branch on GatewayFrame, so it constrains only type and payload and leaves envelope fields to the owning schema.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "node.hello"
+          ]
+        },
+        "payload": {
+          "$ref": "#/$defs/GatewayNodeHello"
+        }
+      }
+    },
+    "GatewayFrameNodeWelcomeCarrier": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "description": "Carrier binding frame type=node.welcome to its payload schema.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "node.welcome"
+          ]
+        },
+        "payload": {
+          "$ref": "#/$defs/GatewayNodeWelcome"
+        }
+      }
+    },
+    "GatewayFrameRunCancelCarrier": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "description": "Carrier binding frame type=run.cancel to its payload schema.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "run.cancel"
+          ]
+        },
+        "payload": {
+          "$ref": "#/$defs/GatewayRunCancel"
+        }
+      }
+    },
+    "GatewayFrameRunCancelledCarrier": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "description": "Carrier binding frame type=run.cancelled to its payload schema.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "run.cancelled"
+          ]
+        },
+        "payload": {
+          "$ref": "#/$defs/GatewayRunCancelled"
+        }
+      }
+    },
+    "GatewayFrameRunCompletedCarrier": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "description": "Carrier binding frame type=run.completed to its payload schema.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "run.completed"
+          ]
+        },
+        "payload": {
+          "$ref": "#/$defs/GatewayRunCompleted"
+        }
+      }
+    },
+    "GatewayFrameRunEventCarrier": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "description": "Carrier binding frame type=run.event to its payload schema.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "run.event"
+          ]
+        },
+        "payload": {
+          "$ref": "#/$defs/GatewayRunEvent"
+        }
+      }
+    },
+    "GatewayFrameRunFailedCarrier": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "description": "Carrier binding frame type=run.failed to its payload schema.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "run.failed"
+          ]
+        },
+        "payload": {
+          "$ref": "#/$defs/GatewayRunFailed"
+        }
+      }
+    },
+    "GatewayFrameRunLeaseCarrier": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "description": "Carrier binding frame type=run.lease to its payload schema.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "run.lease"
+          ]
+        },
+        "payload": {
+          "$ref": "#/$defs/GatewayRunLease"
+        }
+      }
+    },
+    "GatewayFrameRunStartedCarrier": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "description": "Carrier binding frame type=run.started to its payload schema.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "run.started"
+          ]
+        },
+        "payload": {
+          "$ref": "#/$defs/GatewayRunStarted"
+        }
+      }
+    },
+    "GatewayFrameToolApprovalDecisionCarrier": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "description": "Carrier binding frame type=tool_approval.decision to its payload schema.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "tool_approval.decision"
+          ]
+        },
+        "payload": {
+          "$ref": "#/$defs/GatewayToolApprovalDecision"
         }
       }
     },
@@ -66,6 +527,817 @@
         "tool_approval.decision",
         "message.deliver",
         "command.ack"
+      ]
+    },
+    "GatewayMessageDeliver": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "message"
+      ],
+      "description": "message.deliver payload; an inbound project-scoped A2A message for a local agent.",
+      "properties": {
+        "message": {
+          "$ref": "#/$defs/A2AMessage"
+        }
+      }
+    },
+    "GatewayMessageSend": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "message"
+      ],
+      "description": "message.send payload; the node relays a local agent's A2A message.\nThe control plane validates binding, project, and task context.\n",
+      "properties": {
+        "message": {
+          "$ref": "#/$defs/A2AMessage"
+        }
+      }
+    },
+    "GatewayNodeHeartbeat": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "runtime_id",
+        "active_run_ids",
+        "load"
+      ],
+      "description": "node.heartbeat payload; carries the current lease scope and load.",
+      "properties": {
+        "runtime_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "active_run_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "load": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      }
+    },
+    "GatewayNodeHello": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "node_name",
+        "dsh_version",
+        "os",
+        "architecture",
+        "capabilities",
+        "max_concurrent_runs",
+        "active_run_ids"
+      ],
+      "description": "node.hello payload; registers or reconnects a runtime with a one-time registration token or node credential.",
+      "properties": {
+        "node_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "dsh_version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "os": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "architecture": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          }
+        },
+        "max_concurrent_runs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64
+        },
+        "active_run_ids": {
+          "type": "array",
+          "description": "Runs in flight at (re)connect; the control plane reconciles them with leases and event seqs.",
+          "items": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      }
+    },
+    "GatewayNodeWelcome": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "runtime_id",
+        "heartbeat_interval_seconds",
+        "lease_ttl_seconds"
+      ],
+      "description": "node.welcome payload; the control plane resumes or creates the runtime and returns pacing.",
+      "properties": {
+        "runtime_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "heartbeat_interval_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 600
+        },
+        "lease_ttl_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 86400
+        }
+      }
+    },
+    "GatewayRunCancel": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "run_id",
+        "reason_code"
+      ],
+      "description": "run.cancel payload; task cancel, authorization revocation, or human abort.",
+      "properties": {
+        "run_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "reason_code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 500
+        }
+      }
+    },
+    "GatewayRunCancelled": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "run_id",
+        "lease_id",
+        "reason"
+      ],
+      "description": "run.cancelled payload; sent when a run ends by cancellation\n(server run.cancel command, timeout, or signal-driven exit per\nADR 0005). Distinct from run.failed: cancellation is terminal\nand must never be requeued; the persisted DSH session may be\nresumed through a new lease.\n",
+      "properties": {
+        "run_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "lease_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 500,
+          "description": "Where the cancellation came from (command reason, timeout, signal)."
+        }
+      }
+    },
+    "GatewayRunCompleted": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "run_id",
+        "lease_id",
+        "artifact_refs"
+      ],
+      "description": "run.completed payload; carries result references, never inline artifacts.",
+      "properties": {
+        "run_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "lease_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "summary": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 2000
+        },
+        "artifact_refs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        }
+      }
+    },
+    "GatewayRunEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "run_id",
+        "seq",
+        "type",
+        "occurred_at",
+        "data"
+      ],
+      "description": "run.event payload; monotonic seq per run. The control plane\npersists then acks; the node retransmits unacked sequence numbers\nafter reconnect. The (type, data) pair must match one of the\nRunEvent*Record carriers, same as the persisted RunEvent.\n",
+      "properties": {
+        "run_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "type": {
+          "$ref": "#/$defs/RunStreamEventType"
+        },
+        "occurred_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "data": {
+          "$ref": "#/$defs/RunEventDataUnion"
+        }
+      },
+      "allOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/RunEventStatusRecord"
+            },
+            {
+              "$ref": "#/$defs/RunEventMessageRecord"
+            },
+            {
+              "$ref": "#/$defs/RunEventToolCallRecord"
+            },
+            {
+              "$ref": "#/$defs/RunEventToolResultRecord"
+            },
+            {
+              "$ref": "#/$defs/RunEventApprovalRequestedRecord"
+            },
+            {
+              "$ref": "#/$defs/RunEventArtifactUploadedRecord"
+            },
+            {
+              "$ref": "#/$defs/RunEventLogRecord"
+            }
+          ]
+        }
+      ]
+    },
+    "GatewayRunFailed": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "run_id",
+        "lease_id",
+        "failure_code",
+        "recoverable"
+      ],
+      "description": "run.failed payload; failure code plus recoverability for queueing decisions.",
+      "properties": {
+        "run_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "lease_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "failure_code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "recoverable": {
+          "type": "boolean",
+          "description": "Recoverable failures may requeue the run before any execution side effect."
+        },
+        "log_ref": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "GatewayRunLease": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "run_id",
+        "kind",
+        "lease_id",
+        "lease_expires_at",
+        "agent_id",
+        "agent_version_id",
+        "project_id"
+      ],
+      "description": "run.lease payload; the only run start entry point. Worker leases\nmust carry a valid authorization_id; nodes reject leases without\none.\n",
+      "properties": {
+        "run_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "kind": {
+          "$ref": "#/$defs/RunKind"
+        },
+        "lease_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "lease_expires_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "project_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "task_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "authorization_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid",
+          "description": "Required on worker leases; its absence is a node-side rejection reason."
+        },
+        "project_agent_binding_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "agent_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "agent_version_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "dsh_session_spec": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Control-plane-assembled DSH session inputs (instructions, scope snapshot, tool policy)."
+        }
+      }
+    },
+    "GatewayRunStarted": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "run_id",
+        "lease_id"
+      ],
+      "description": "run.started payload; the node confirms the DSH session began.",
+      "properties": {
+        "run_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "lease_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      }
+    },
+    "GatewayToolApprovalDecision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "run_id",
+        "tool_call_id",
+        "decision"
+      ],
+      "description": "tool_approval.decision payload; the node applies the human decision and never approves locally.",
+      "properties": {
+        "run_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "tool_call_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "decision": {
+          "type": "string",
+          "enum": [
+            "approve",
+            "reject"
+          ]
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 500
+        }
+      }
+    },
+    "RunEventApprovalRequestedData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tool_call_id",
+        "tool"
+      ],
+      "description": "data payload for approval.requested run stream records.",
+      "properties": {
+        "tool_call_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "tool": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        }
+      }
+    },
+    "RunEventApprovalRequestedRecord": {
+      "type": "object",
+      "required": [
+        "type",
+        "data"
+      ],
+      "description": "Carrier binding type=approval.requested to its payload schema.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "approval.requested"
+          ]
+        },
+        "data": {
+          "$ref": "#/$defs/RunEventApprovalRequestedData"
+        }
+      }
+    },
+    "RunEventArtifactUploadedData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "object_key",
+        "bytes",
+        "sha256"
+      ],
+      "description": "data payload for artifact.uploaded run stream records.",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "object_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500,
+          "description": "Object storage reference; payloads are never inlined."
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sha256": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "description": "Hex-encoded SHA-256 of the stored object."
+        }
+      }
+    },
+    "RunEventArtifactUploadedRecord": {
+      "type": "object",
+      "required": [
+        "type",
+        "data"
+      ],
+      "description": "Carrier binding type=artifact.uploaded to its payload schema.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "artifact.uploaded"
+          ]
+        },
+        "data": {
+          "$ref": "#/$defs/RunEventArtifactUploadedData"
+        }
+      }
+    },
+    "RunEventDataUnion": {
+      "description": "Type-specific payload for run stream records. The chosen branch\nmust match the enclosing record's type: the per-type carriers\n(RunEventStatusRecord, ...RunEventLogRecord) bind them together\nmachine-checkably, and RunEvent/GatewayRunEvent select among the\ncarriers by the type constant.\n",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/RunEventStatusData"
+        },
+        {
+          "$ref": "#/$defs/RunEventMessageData"
+        },
+        {
+          "$ref": "#/$defs/RunEventToolCallData"
+        },
+        {
+          "$ref": "#/$defs/RunEventToolResultData"
+        },
+        {
+          "$ref": "#/$defs/RunEventApprovalRequestedData"
+        },
+        {
+          "$ref": "#/$defs/RunEventArtifactUploadedData"
+        },
+        {
+          "$ref": "#/$defs/RunEventLogData"
+        }
+      ]
+    },
+    "RunEventLogData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "level",
+        "message"
+      ],
+      "description": "data payload for log run stream records.",
+      "properties": {
+        "level": {
+          "type": "string",
+          "enum": [
+            "debug",
+            "info",
+            "warn",
+            "error"
+          ]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 10000
+        }
+      }
+    },
+    "RunEventLogRecord": {
+      "type": "object",
+      "required": [
+        "type",
+        "data"
+      ],
+      "description": "Carrier binding type=log to its payload schema.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "log"
+          ]
+        },
+        "data": {
+          "$ref": "#/$defs/RunEventLogData"
+        }
+      }
+    },
+    "RunEventMessageData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "summary"
+      ],
+      "description": "data payload for message run stream records.",
+      "properties": {
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 10000
+        }
+      }
+    },
+    "RunEventMessageRecord": {
+      "type": "object",
+      "required": [
+        "type",
+        "data"
+      ],
+      "description": "Carrier binding type=message to its payload schema.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "message"
+          ]
+        },
+        "data": {
+          "$ref": "#/$defs/RunEventMessageData"
+        }
+      }
+    },
+    "RunEventStatusData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status"
+      ],
+      "description": "data payload for status run stream records.",
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/RunStatus"
+        }
+      }
+    },
+    "RunEventStatusRecord": {
+      "type": "object",
+      "required": [
+        "type",
+        "data"
+      ],
+      "description": "Carrier binding type=status to its payload schema; applied as an\nallOf branch on the full record, so it constrains only type and\ndata and leaves envelope fields to the owning schema.\n",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "status"
+          ]
+        },
+        "data": {
+          "$ref": "#/$defs/RunEventStatusData"
+        }
+      }
+    },
+    "RunEventToolCallData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tool",
+        "call_id"
+      ],
+      "description": "data payload for tool.call run stream records.",
+      "properties": {
+        "tool": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "call_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "argv_summary": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Redacted human-readable argument summary."
+        }
+      }
+    },
+    "RunEventToolCallRecord": {
+      "type": "object",
+      "required": [
+        "type",
+        "data"
+      ],
+      "description": "Carrier binding type=tool.call to its payload schema.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "tool.call"
+          ]
+        },
+        "data": {
+          "$ref": "#/$defs/RunEventToolCallData"
+        }
+      }
+    },
+    "RunEventToolResultData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "call_id",
+        "summary"
+      ],
+      "description": "data payload for tool.result run stream records.",
+      "properties": {
+        "call_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 10000
+        },
+        "exit_code": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "Process exit code when the tool is a process."
+        }
+      }
+    },
+    "RunEventToolResultRecord": {
+      "type": "object",
+      "required": [
+        "type",
+        "data"
+      ],
+      "description": "Carrier binding type=tool.result to its payload schema.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "tool.result"
+          ]
+        },
+        "data": {
+          "$ref": "#/$defs/RunEventToolResultData"
+        }
+      }
+    },
+    "RunKind": {
+      "type": "string",
+      "description": "worker runs require task+authorization; scheduler runs bind the manager.",
+      "enum": [
+        "worker",
+        "scheduler"
+      ]
+    },
+    "RunStatus": {
+      "type": "string",
+      "description": "Terminal statuses never return to non-terminal; retries create new runs.",
+      "enum": [
+        "queued",
+        "leased",
+        "running",
+        "waiting_approval",
+        "completed",
+        "failed",
+        "cancelled",
+        "lost"
+      ]
+    },
+    "RunStreamEventType": {
+      "type": "string",
+      "description": "Run event record types on the persisted per-run stream.",
+      "enum": [
+        "status",
+        "message",
+        "tool.call",
+        "tool.result",
+        "approval.requested",
+        "artifact.uploaded",
+        "log"
       ]
     }
   },

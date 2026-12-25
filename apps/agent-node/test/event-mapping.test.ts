@@ -90,7 +90,7 @@ test("message summaries are truncated at the contract limit", () => {
 });
 
 test("exit 0 + completed final maps to completed", () => {
-  const outcome = classifyOutcome(0, { type: "final", text: "POCOK", reason: { kind: "completed" } }, null);
+  const outcome = classifyOutcome(0, { type: "final", text: "POCOK", reason: { kind: "completed" } }, null, null);
   assert.deepEqual(outcome, { kind: "completed", text: "POCOK" });
 });
 
@@ -98,22 +98,28 @@ test("exit 130 maps to cancelled regardless of other events", () => {
   const outcome = classifyOutcome(130, null, {
     type: "error",
     message: "flush on a closed handle",
-  });
+  }, null);
   assert.deepEqual(outcome, { kind: "cancelled" });
 });
 
 test("non-zero non-130 exits map to failed with the error message", () => {
-  const outcome = classifyOutcome(1, null, { type: "error", message: "MISSING_CREDENTIAL" });
+  const outcome = classifyOutcome(1, null, { type: "error", message: "MISSING_CREDENTIAL" }, null);
   assert.deepEqual(outcome, {
     kind: "failed",
     code: "dsh_run_failed",
     message: "MISSING_CREDENTIAL",
   });
-  const noError = classifyOutcome(2, null, null);
+  const noError = classifyOutcome(2, null, null, null);
   assert.equal(noError.kind, "failed");
 });
 
-test("a live process maps to a failed sentinel, not cancelled", () => {
-  const outcome = classifyOutcome(null, null, null);
+test("a signal-driven exit maps to cancelled, never dsh_unexpected_exit (IND-01)", () => {
+  // The SIGKILL escalation path: the child is killed by a signal, so
+  // exitCode is null and signalCode carries the truth. ADR 0005 says a
+  // signal-triggered exit is run.cancelled, not run.failed.
+  assert.deepEqual(classifyOutcome(null, null, null, "SIGKILL"), { kind: "cancelled" });
+  assert.deepEqual(classifyOutcome(null, null, null, "SIGINT"), { kind: "cancelled" });
+  // a live process (no signal, no exit) still maps to the failed sentinel
+  const outcome = classifyOutcome(null, null, null, null);
   assert.equal(outcome.kind, "failed");
 });

@@ -14,9 +14,9 @@ lifecycle between a gateway lease and the DSH child process.
 
 | Module | Role |
 |---|---|
-| `src/dsh-driver.ts` | Child-process driver over `dsh --profile headless --json`: spawn, stream, SIGINT → cancelled (exit 130 convention), timeout escalation to SIGKILL after a grace period, NODE_PATH scrub |
+| `src/dsh-driver.ts` | Child-process driver over `dsh --profile headless --json`: spawn, stream, SIGINT → cancelled (exit 130 convention), timeout/cancel escalation to SIGKILL after a grace period (signal-driven exits stay cancelled, ADR 0005), NODE_PATH scrub |
 | `src/event-mapping.ts` | DSH event types → `RunStreamEventType` payloads (message/tool.call/tool.result/status); ADR 0005 outcome classification (completed / failed / cancelled) |
-| `src/bridge-session.ts` | Gateway-frame session: worker-lease authorization guard, `run.started`/`run.event`/`run.completed`/`run.failed` payloads with per-run monotonic seq, idempotent command acks |
+| `src/bridge-session.ts` | Gateway-frame session: worker-lease authorization guard, `run.started`/`run.event`/`run.completed`/`run.cancelled`/`run.failed` payloads with per-run monotonic seq, cancel-reason passthrough, idempotent command acks |
 | `poc/` | B-01 PoC harness and evidence (kept as the compatibility regression source for X-08) |
 
 ## Commands
@@ -33,8 +33,11 @@ network are required. Real-CLI evidence stays in `poc/evidence/`.
 ## Contract alignment
 
 - Frames and payloads target the B-19 `GatewayFrame` /
-  `GatewayRunEvent` / `GatewayRunCompleted` / `GatewayRunFailed`
-  schemas (`packages/protocol/contracts/openapi/b-agent.yaml`).
+  `GatewayRunEvent` / `GatewayRunCompleted` / `GatewayRunCancelled` /
+  `GatewayRunFailed` / `GatewayCommandAck` schemas
+  (`packages/protocol/contracts/openapi/b-agent.yaml`); the frame
+  envelope's per-type carriers machine-bind each frame type to its
+  payload schema.
 - The `(type, data)` pair of every emitted run event validates against
   the `RunEventDataUnion` carriers.
 - Tool approvals are decided at the kyfab MCP/permission layer (ADR

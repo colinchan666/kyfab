@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/b/0.1.0-w2-draft/GatewayFrameRunStartedCarrier.schema.json",
+  "title": "GatewayFrameRunStartedCarrier",
+  "$defs": {
+    "GatewayFrameRunStartedCarrier": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "description": "Carrier binding frame type=run.started to its payload schema.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "run.started"
+          ]
+        },
+        "payload": {
+          "$ref": "#/$defs/GatewayRunStarted"
+        }
+      }
+    },
+    "GatewayRunStarted": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "run_id",
+        "lease_id"
+      ],
+      "description": "run.started payload; the node confirms the DSH session began.",
+      "properties": {
+        "run_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "lease_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      }
+    }
+  },
+  "$ref": "#/$defs/GatewayFrameRunStartedCarrier"
+}

@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/b/0.1.0-w2-draft/GatewayFrameNodeHelloCarrier.schema.json",
+  "title": "GatewayFrameNodeHelloCarrier",
+  "$defs": {
+    "GatewayFrameNodeHelloCarrier": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "description": "Carrier binding frame type=node.hello to its payload schema; applied as an allOf branch on GatewayFrame, so it constrains only type and payload and leaves envelope fields to the owning schema.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "node.hello"
+          ]
+        },
+        "payload": {
+          "$ref": "#/$defs/GatewayNodeHello"
+        }
+      }
+    },
+    "GatewayNodeHello": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "node_name",
+        "dsh_version",
+        "os",
+        "architecture",
+        "capabilities",
+        "max_concurrent_runs",
+        "active_run_ids"
+      ],
+      "description": "node.hello payload; registers or reconnects a runtime with a one-time registration token or node credential.",
+      "properties": {
+        "node_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "dsh_version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "os": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "architecture": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          }
+        },
+        "max_concurrent_runs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64
+        },
+        "active_run_ids": {
+          "type": "array",
+          "description": "Runs in flight at (re)connect; the control plane reconciles them with leases and event seqs.",
+          "items": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      }
+    }
+  },
+  "$ref": "#/$defs/GatewayFrameNodeHelloCarrier"
+}

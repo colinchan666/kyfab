@@ -105,6 +105,40 @@ test("cancel: SIGINT self-exit 130 classifies as cancelled", async () => {
   assert.ok(events.some((e) => e.type === "error"));
 });
 
+test("cancel escalation: a child ignoring SIGINT is SIGKILLed and still classifies as cancelled (IND-01)", async () => {
+  // The child traps SIGINT to `true` — it never honors the convention.
+  // The driver must escalate to SIGKILL after the grace period, and the
+  // signal-driven exit is cancelled per ADR 0005 (never
+  // dsh_unexpected_exit), with the signal surfaced in the result.
+  const { dir, bin } = await writeFakeDsh(
+    `trap 'true' INT
+    printf '%s\\n' '{"type":"session","sessionId":"s6"}'
+    while true; do sleep 0.2; done`,
+  );
+  const driver = driverWithBin(bin);
+  const events: DshStreamEvent[] = [];
+  const sessionSeen = new Promise<void>((resolve) => {
+    const interval = setInterval(() => {
+      if (events.some((e) => e.type === "session")) {
+        clearInterval(interval);
+        resolve();
+      }
+    }, 10);
+  });
+  const inFlight = driver.run(
+    spec(dir, bin),
+    { onEvent: (e) => events.push(e) },
+    60_000,
+  );
+  await sessionSeen;
+  const cancelDone = driver.cancel();
+  const result = await inFlight;
+  await cancelDone;
+  assert.equal(result.outcome.kind, "cancelled", "a signal-killed child is cancelled, never failed");
+  assert.equal(result.signal, "SIGKILL");
+  assert.equal(result.exitCode, null);
+});
+
 test("timeout: a wedged run is cancelled without hanging past the timeout", async () => {
   const { dir, bin } = await writeFakeDsh(
     `printf '%s\\n' '{"type":"session","sessionId":"s4"}'

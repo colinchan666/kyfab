@@ -191,6 +191,8 @@ export function mapDshEvent(event: DshStreamEvent): MappedRunEvent[] {
 
 /**
  * Classify how the DSH process ended, per ADR 0005:
+ * - a signal-driven exit (killed by SIGKILL escalation, or any other
+ *   signal) → cancelled, never failed
  * - exit 0 + final.reason.kind === "completed" → completed
  * - SIGINT-driven self-exit (exit code 130, the documented convention)
  *   → cancelled (never failed)
@@ -200,7 +202,14 @@ export function classifyOutcome(
   returncode: number | null,
   finalEvent: DshStreamEvent | null,
   errorEvent: DshStreamEvent | null,
+  signal: string | null,
 ): DshRunOutcome {
+  // ADR 0005: "The bridge treats a signal-triggered exit as
+  // run.cancelled, not run.failed." This covers the SIGINT
+  // self-exit convention (130) and the SIGKILL escalation when DSH
+  // ignores SIGINT (IND-01): a signal-killed child reports
+  // exitCode=null, which previously fell into the failed branch.
+  if (signal !== null) return { kind: "cancelled" };
   if (returncode === null) return { kind: "failed", code: "dsh_unexpected_exit", message: "process has not exited" };
   if (returncode === 130) return { kind: "cancelled" };
   const finalKind = finalEvent?.reason?.kind ?? null;

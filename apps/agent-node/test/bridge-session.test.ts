@@ -13,6 +13,7 @@ class FakeDriver implements RunDriver {
     outcome: { kind: "completed", text: "POCOK" },
     sessionId: "s1",
     exitCode: 0,
+    signal: null,
   };
   get running(): boolean {
     return false;
@@ -119,6 +120,7 @@ test("a cancelled outcome sends the run.cancelled terminal frame", async () => {
     outcome: { kind: "cancelled" },
     sessionId: "s1",
     exitCode: 130,
+    signal: null,
   };
   const { session, frames } = sessionWith(driver);
   await session.handleLease(leaseFrame("auth-1"));
@@ -227,7 +229,7 @@ test("run.cancel command acks, cancels the driver, and rejects unknown runs (B05
     type: "run.cancel",
     command_id: "cmd-cancel-1",
     correlation_id: null,
-    payload: { run_id: "run-1", reason: "Owner stopped the run" },
+    payload: { run_id: "run-1", reason_code: "owner_abort", detail: "Owner stopped the run" },
   };
   await session.handleCancel(cancelFrame);
   assert.equal(cancelCalled, 1);
@@ -288,6 +290,7 @@ test("run.completed.summary is truncated to the 2000-character contract limit (B
     outcome: { kind: "completed", text: "y".repeat(5000) },
     sessionId: "s1",
     exitCode: 0,
+    signal: null,
   };
   const { session, frames } = sessionWith(driver);
   await session.handleLease(leaseFrame("auth-1"));
@@ -302,6 +305,7 @@ test("an empty completed summary is sent as null (B05-08)", async () => {
     outcome: { kind: "completed", text: "" },
     sessionId: "s1",
     exitCode: 0,
+    signal: null,
   };
   const { session, frames } = sessionWith(driver);
   await session.handleLease(leaseFrame("auth-1"));
@@ -402,4 +406,132 @@ test("the bridge synthesizes a legal running status event at run start (B05-11)"
   // it is the first stream record, right after run.started
   const firstEvent = frames.find((f) => f.type === "run.event");
   assert.equal((firstEvent?.payload as Record<string, unknown>).seq, 1);
+});
+
+test("a lease with a null payload is rejected, never a TypeError escape (IND-04)", async () => {
+  const driver = new FakeDriver();
+  const { session, frames } = sessionWith(driver);
+  const bad = leaseFrame("auth-1");
+  bad.payload = null;
+  await session.handleLease(bad);
+  assert.equal(driver.spec, null);
+  const ack = frames.find((f) => f.type === "command.ack");
+  assert.equal((ack?.payload as Record<string, unknown>).error_code, "invalid_payload");
+  assert.equal(frames.filter((f) => f.type === "run.started").length, 0);
+
+  const badCancel = { ...bad, type: "run.cancel" };
+  await session.handleCommand(badCancel);
+  const cancelAck = frames
+    .filter((f) => f.type === "command.ack")
+    .map((f) => (f.payload as Record<string, unknown>).error_code);
+  assert.ok(cancelAck.includes("invalid_payload"));
+});
+
+test("command_id-less leases never replay another frame's ack (IND-02)", async () => {
+  const driver = new FakeDriver();
+  const { session, frames } = sessionWith(driver);
+  // First frame: no command_id, worker lease without authorization.
+  const rejected = leaseFrame(null);
+  (rejected as { command_id?: string | null }).command_id = null;
+  await session.handleLease(rejected);
+  const firstAck = frames.find((f) => f.type === "command.ack")?.payload as Record<string, unknown>;
+  assert.equal(firstAck.status, "rejected");
+  assert.equal(firstAck.error_code, "missing_authorization");
+
+  // Second frame: no command_id, authorized — must get a FRESH ok ack,
+  // not a replay of the first frame's rejected verdict.
+  const accepted = leaseFrame("auth-1");
+  (accepted as { command_id?: string | null }).command_id = null;
+  await session.handleLease(accepted);
+  const acks = frames.filter((f) => f.type === "command.ack").map((f) => f.payload as Record<string, unknown>);
+  assert.equal(acks.length, 2);
+  assert.equal(acks[1]?.status, "ok");
+  assert.equal(acks[1]?.error_code, null);
+  assert.ok(frames.some((f) => f.type === "run.started"), "the accepted lease starts the run");
+});
+
+test("the run.cancel reason_code and detail are carried into the run.cancelled frame (IND-04)", async () => {
+  const driver = new FakeDriver();
+  let release: () => void = () => {};
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  driver.runResult = {
+    outcome: { kind: "cancelled" },
+    sessionId: "s1",
+    exitCode: null,
+    signal: "SIGKILL",
+  };
+  const originalRun = driver.run.bind(driver);
+  driver.run = async (spec, cb, t) => {
+    await gate;
+    return originalRun(spec, cb, t);
+  };
+  const { session, frames } = sessionWith(driver);
+  const inFlight = session.handleLease(leaseFrame("auth-1"));
+  await new Promise((r) => setTimeout(r, 20));
+
+  await session.handleCommand({
+    protocol_version: 1,
+    message_id: "m-c",
+    type: "run.cancel",
+    command_id: "cmd-c",
+    correlation_id: null,
+    payload: { run_id: "run-1", reason_code: "owner_abort", detail: "Owner stopped the run" },
+  });
+  release();
+  await inFlight;
+  const cancelled = frames.find((f) => f.type === "run.cancelled");
+  assert.ok(cancelled);
+  // command reason wins over the signal-driven exit description
+  assert.equal(
+    (cancelled?.payload as Record<string, unknown>).reason,
+    "run.cancel command: owner_abort: Owner stopped the run",
+  );
+});
+
+test("a signal-killed run describes its cancellation by signal, not a misleading failure (IND-01/04)", async () => {
+  const driver = new FakeDriver();
+  driver.runResult = {
+    outcome: { kind: "cancelled" },
+    sessionId: "s1",
+    exitCode: null,
+    signal: "SIGKILL",
+  };
+  const { session, frames } = sessionWith(driver);
+  await session.handleLease(leaseFrame("auth-1"));
+  const cancelled = frames.find((f) => f.type === "run.cancelled");
+  assert.ok(cancelled);
+  assert.equal(
+    (cancelled?.payload as Record<string, unknown>).reason,
+    "signal-driven exit (SIGKILL)",
+  );
+  assert.equal(frames.find((f) => f.type === "run.failed"), undefined);
+});
+
+test("per-run seq state is reclaimed at terminal; command caches stay bounded (IND-03)", async () => {
+  const driver = new FakeDriver();
+  const { session } = sessionWith(driver);
+  await session.handleLease(leaseFrame("auth-1"));
+  // after the terminal frame, the run's seq state is gone
+  // (a second run restarts seq at 1)
+  const { session: s2, frames: f2 } = sessionWith(driver);
+  await s2.handleLease(leaseFrame("auth-1"));
+  const events = f2.filter((f) => f.type === "run.event");
+  assert.deepEqual(
+    events.map((f) => (f.payload as Record<string, unknown>).seq),
+    [1],
+  );
+
+  // the command-id caches are FIFO-bounded: cmd-0 is evicted after
+  // enough later inserts, so acking it again must build a NEW frame
+  // (a live cache would replay the original object identity).
+  const loopFirst = session.ackCommand("cmd-0", "ok");
+  for (let i = 1; i < 300; i += 1) {
+    session.ackCommand(`cmd-${i}`, "ok");
+  }
+  const rebuilt = session.ackCommand("cmd-0", "ok");
+  assert.notEqual(rebuilt, loopFirst, "an evicted ack is rebuilt, not replayed");
+  // a live entry still replays its frame
+  assert.equal(session.ackCommand("cmd-299", "ok"), session.ackCommand("cmd-299", "ok"));
 });

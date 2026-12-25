@@ -22,6 +22,15 @@ const RUN_EVENT_SCHEMA = JSON.parse(
     "utf8",
   ),
 ) as { $defs: Record<string, unknown> };
+const COMMAND_ACK_SCHEMA = JSON.parse(
+  readFileSync(
+    join(
+      HERE,
+      "../../../packages/protocol/generated/json-schema/GatewayCommandAck.schema.json",
+    ),
+    "utf8",
+  ),
+) as { $defs: Record<string, unknown> };
 
 interface ValidatorError {
   instancePath: string;
@@ -256,4 +265,41 @@ test("the generated schema declares the RunStatus enum the mapping must respect"
     "cancelled",
     "lost",
   ]);
+});
+
+test("bridge command.ack payloads validate against the B-19 GatewayCommandAck schema (IND-02)", () => {
+  // an ok ack for a defined command id
+  const okErrors: ValidatorError[] = [];
+  validate(
+    COMMAND_ACK_SCHEMA.$defs?.GatewayCommandAck,
+    { command_id: "cmd-1", status: "ok", error_code: null },
+    COMMAND_ACK_SCHEMA,
+    okErrors,
+    "",
+  );
+  assert.deepEqual(okErrors.map((e) => e.message), []);
+
+  // a rejected ack carrying an error code
+  const rejectedErrors: ValidatorError[] = [];
+  validate(
+    COMMAND_ACK_SCHEMA.$defs?.GatewayCommandAck,
+    { command_id: "cmd-1", status: "rejected", error_code: "missing_authorization" },
+    COMMAND_ACK_SCHEMA,
+    rejectedErrors,
+    "",
+  );
+  assert.deepEqual(rejectedErrors.map((e) => e.message), []);
+
+  // a null command_id (the defensive path for command_id-less frames)
+  // must fail the schema: the replay-confusion bug once let one
+  // frame's rejected verdict be attributed to another frame.
+  const nullErrors: ValidatorError[] = [];
+  validate(
+    COMMAND_ACK_SCHEMA.$defs?.GatewayCommandAck,
+    { command_id: null, status: "ok", error_code: null },
+    COMMAND_ACK_SCHEMA,
+    nullErrors,
+    "",
+  );
+  assert.ok(nullErrors.length > 0, "command_id: null must not validate against GatewayCommandAck");
 });
