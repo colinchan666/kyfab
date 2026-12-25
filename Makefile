@@ -13,7 +13,7 @@ SSH_COMMAND += -i "$(KYFAB_VM_SSH_KEY)" -o IdentitiesOnly=yes
 endif
 PROVISION_ENV = $(if $(KYFAB_GITHUB_RELEASE_PREFIX),GITHUB_RELEASE_PREFIX='$(KYFAB_GITHUB_RELEASE_PREFIX)')
 
-.PHONY: dev-vm-provision dev-vm-tunnel control-sync control-migrate control-check control-integration protocol-generate protocol-check protocol-test protocol-mock agent-node-poc-test keycloak-provision keycloak-seed keycloak-smoke
+.PHONY: dev-vm-provision dev-vm-tunnel control-sync control-migrate control-check control-integration protocol-generate protocol-check protocol-test protocol-mock agent-node-test agent-node-poc-test keycloak-provision keycloak-seed keycloak-smoke
 
 dev-vm-provision:
 	@test -n "$(KYFAB_VM_SSH)" || { echo "Set KYFAB_VM_SSH=user@vm-ip (for example: make dev-vm-provision KYFAB_VM_SSH=user@192.168.64.10)."; exit 1; }
@@ -54,6 +54,11 @@ protocol-check:
 	pnpm run protocol:check
 	cd apps/control-plane && uv run pytest ../../packages/protocol/tests
 	$(MAKE) agent-node-poc-test
+	$(MAKE) agent-node-test
+
+agent-node-test:
+	pnpm --filter @kyfab/agent-node run build
+	pnpm --filter @kyfab/agent-node run test
 
 agent-node-poc-test:
 	python3 apps/agent-node/poc/test_bounded_reader.py
