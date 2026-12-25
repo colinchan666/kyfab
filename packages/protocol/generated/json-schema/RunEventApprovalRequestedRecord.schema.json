@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/b/0.1.0-w2-draft/RunEventApprovalRequestedRecord.schema.json",
+  "title": "RunEventApprovalRequestedRecord",
+  "$defs": {
+    "RunEventApprovalRequestedData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tool_call_id",
+        "tool"
+      ],
+      "description": "data payload for approval.requested run stream records.",
+      "properties": {
+        "tool_call_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "tool": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        }
+      }
+    },
+    "RunEventApprovalRequestedRecord": {
+      "type": "object",
+      "required": [
+        "type",
+        "data"
+      ],
+      "description": "Carrier binding type=approval.requested to its payload schema.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "approval.requested"
+          ]
+        },
+        "data": {
+          "$ref": "#/$defs/RunEventApprovalRequestedData"
+        }
+      }
+    }
+  },
+  "$ref": "#/$defs/RunEventApprovalRequestedRecord"
+}

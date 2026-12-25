@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/b/0.1.0-w2-draft/RunEventLogRecord.schema.json",
+  "title": "RunEventLogRecord",
+  "$defs": {
+    "RunEventLogData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "level",
+        "message"
+      ],
+      "description": "data payload for log run stream records.",
+      "properties": {
+        "level": {
+          "type": "string",
+          "enum": [
+            "debug",
+            "info",
+            "warn",
+            "error"
+          ]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 10000
+        }
+      }
+    },
+    "RunEventLogRecord": {
+      "type": "object",
+      "required": [
+        "type",
+        "data"
+      ],
+      "description": "Carrier binding type=log to its payload schema.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "log"
+          ]
+        },
+        "data": {
+          "$ref": "#/$defs/RunEventLogData"
+        }
+      }
+    }
+  },
+  "$ref": "#/$defs/RunEventLogRecord"
+}

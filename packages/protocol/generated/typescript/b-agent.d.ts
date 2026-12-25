@@ -647,14 +647,64 @@ export interface components {
         };
         /**
          * @description Type-specific payload for run stream records. The chosen branch
-         *     must match the enclosing record's type; shared by the persisted
-         *     RunEvent and the gateway GatewayRunEvent so the two cannot drift.
+         *     must match the enclosing record's type: the per-type carriers
+         *     (RunEventStatusRecord, ...RunEventLogRecord) bind them together
+         *     machine-checkably, and RunEvent/GatewayRunEvent select among the
+         *     carriers by the type constant.
          */
         RunEventDataUnion: components["schemas"]["RunEventStatusData"] | components["schemas"]["RunEventMessageData"] | components["schemas"]["RunEventToolCallData"] | components["schemas"]["RunEventToolResultData"] | components["schemas"]["RunEventApprovalRequestedData"] | components["schemas"]["RunEventArtifactUploadedData"] | components["schemas"]["RunEventLogData"];
         /**
+         * @description Carrier binding type=status to its payload schema; applied as an
+         *     allOf branch on the full record, so it constrains only type and
+         *     data and leaves envelope fields to the owning schema.
+         */
+        RunEventStatusRecord: {
+            /** @enum {string} */
+            type: "status";
+            data: components["schemas"]["RunEventStatusData"];
+        };
+        /** @description Carrier binding type=message to its payload schema. */
+        RunEventMessageRecord: {
+            /** @enum {string} */
+            type: "message";
+            data: components["schemas"]["RunEventMessageData"];
+        };
+        /** @description Carrier binding type=tool.call to its payload schema. */
+        RunEventToolCallRecord: {
+            /** @enum {string} */
+            type: "tool.call";
+            data: components["schemas"]["RunEventToolCallData"];
+        };
+        /** @description Carrier binding type=tool.result to its payload schema. */
+        RunEventToolResultRecord: {
+            /** @enum {string} */
+            type: "tool.result";
+            data: components["schemas"]["RunEventToolResultData"];
+        };
+        /** @description Carrier binding type=approval.requested to its payload schema. */
+        RunEventApprovalRequestedRecord: {
+            /** @enum {string} */
+            type: "approval.requested";
+            data: components["schemas"]["RunEventApprovalRequestedData"];
+        };
+        /** @description Carrier binding type=artifact.uploaded to its payload schema. */
+        RunEventArtifactUploadedRecord: {
+            /** @enum {string} */
+            type: "artifact.uploaded";
+            data: components["schemas"]["RunEventArtifactUploadedData"];
+        };
+        /** @description Carrier binding type=log to its payload schema. */
+        RunEventLogRecord: {
+            /** @enum {string} */
+            type: "log";
+            data: components["schemas"]["RunEventLogData"];
+        };
+        /**
          * @description Append-only per-run event records with a monotonic seq; consumers
          *     resume with after_seq. Large payloads live in object storage
-         *     references inside data, never inlined.
+         *     references inside data, never inlined. The (type, data) pair must
+         *     match one of the RunEvent*Record carriers; a payload shape from a
+         *     different event type is a validation error.
          */
         RunEvent: {
             /** Format: uuid */
@@ -664,7 +714,9 @@ export interface components {
             /** Format: date-time */
             occurred_at: string;
             data: components["schemas"]["RunEventDataUnion"];
-        };
+        } & ({
+            type: string;
+        } & (components["schemas"]["RunEventStatusRecord"] | components["schemas"]["RunEventMessageRecord"] | components["schemas"]["RunEventToolCallRecord"] | components["schemas"]["RunEventToolResultRecord"] | components["schemas"]["RunEventApprovalRequestedRecord"] | components["schemas"]["RunEventArtifactUploadedRecord"] | components["schemas"]["RunEventLogRecord"]));
         RunEventListResponse: {
             items: components["schemas"]["RunEvent"][];
             next_cursor: string | null;
@@ -911,7 +963,8 @@ export interface components {
         /**
          * @description run.event payload; monotonic seq per run. The control plane
          *     persists then acks; the node retransmits unacked sequence numbers
-         *     after reconnect.
+         *     after reconnect. The (type, data) pair must match one of the
+         *     RunEvent*Record carriers, same as the persisted RunEvent.
          */
         GatewayRunEvent: {
             /** Format: uuid */
@@ -921,7 +974,9 @@ export interface components {
             /** Format: date-time */
             occurred_at: string;
             data: components["schemas"]["RunEventDataUnion"];
-        };
+        } & ({
+            type: string;
+        } & (components["schemas"]["RunEventStatusRecord"] | components["schemas"]["RunEventMessageRecord"] | components["schemas"]["RunEventToolCallRecord"] | components["schemas"]["RunEventToolResultRecord"] | components["schemas"]["RunEventApprovalRequestedRecord"] | components["schemas"]["RunEventArtifactUploadedRecord"] | components["schemas"]["RunEventLogRecord"]));
         /** @description run.completed payload; carries result references, never inline artifacts. */
         GatewayRunCompleted: {
             /** Format: uuid */

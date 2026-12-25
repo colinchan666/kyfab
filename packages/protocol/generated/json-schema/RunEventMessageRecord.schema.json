@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/b/0.1.0-w2-draft/RunEventMessageRecord.schema.json",
+  "title": "RunEventMessageRecord",
+  "$defs": {
+    "RunEventMessageData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "summary"
+      ],
+      "description": "data payload for message run stream records.",
+      "properties": {
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 10000
+        }
+      }
+    },
+    "RunEventMessageRecord": {
+      "type": "object",
+      "required": [
+        "type",
+        "data"
+      ],
+      "description": "Carrier binding type=message to its payload schema.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "message"
+          ]
+        },
+        "data": {
+          "$ref": "#/$defs/RunEventMessageData"
+        }
+      }
+    }
+  },
+  "$ref": "#/$defs/RunEventMessageRecord"
+}

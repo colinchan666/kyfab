@@ -1997,7 +1997,7 @@
         }
       },
       "RunEventDataUnion": {
-        "description": "Type-specific payload for run stream records. The chosen branch\nmust match the enclosing record's type; shared by the persisted\nRunEvent and the gateway GatewayRunEvent so the two cannot drift.\n",
+        "description": "Type-specific payload for run stream records. The chosen branch\nmust match the enclosing record's type: the per-type carriers\n(RunEventStatusRecord, ...RunEventLogRecord) bind them together\nmachine-checkably, and RunEvent/GatewayRunEvent select among the\ncarriers by the type constant.\n",
         "oneOf": [
           {
             "$ref": "#/components/schemas/RunEventStatusData"
@@ -2022,6 +2022,139 @@
           }
         ]
       },
+      "RunEventStatusRecord": {
+        "type": "object",
+        "required": [
+          "type",
+          "data"
+        ],
+        "description": "Carrier binding type=status to its payload schema; applied as an\nallOf branch on the full record, so it constrains only type and\ndata and leaves envelope fields to the owning schema.\n",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "status"
+            ]
+          },
+          "data": {
+            "$ref": "#/components/schemas/RunEventStatusData"
+          }
+        }
+      },
+      "RunEventMessageRecord": {
+        "type": "object",
+        "required": [
+          "type",
+          "data"
+        ],
+        "description": "Carrier binding type=message to its payload schema.",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "message"
+            ]
+          },
+          "data": {
+            "$ref": "#/components/schemas/RunEventMessageData"
+          }
+        }
+      },
+      "RunEventToolCallRecord": {
+        "type": "object",
+        "required": [
+          "type",
+          "data"
+        ],
+        "description": "Carrier binding type=tool.call to its payload schema.",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "tool.call"
+            ]
+          },
+          "data": {
+            "$ref": "#/components/schemas/RunEventToolCallData"
+          }
+        }
+      },
+      "RunEventToolResultRecord": {
+        "type": "object",
+        "required": [
+          "type",
+          "data"
+        ],
+        "description": "Carrier binding type=tool.result to its payload schema.",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "tool.result"
+            ]
+          },
+          "data": {
+            "$ref": "#/components/schemas/RunEventToolResultData"
+          }
+        }
+      },
+      "RunEventApprovalRequestedRecord": {
+        "type": "object",
+        "required": [
+          "type",
+          "data"
+        ],
+        "description": "Carrier binding type=approval.requested to its payload schema.",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "approval.requested"
+            ]
+          },
+          "data": {
+            "$ref": "#/components/schemas/RunEventApprovalRequestedData"
+          }
+        }
+      },
+      "RunEventArtifactUploadedRecord": {
+        "type": "object",
+        "required": [
+          "type",
+          "data"
+        ],
+        "description": "Carrier binding type=artifact.uploaded to its payload schema.",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "artifact.uploaded"
+            ]
+          },
+          "data": {
+            "$ref": "#/components/schemas/RunEventArtifactUploadedData"
+          }
+        }
+      },
+      "RunEventLogRecord": {
+        "type": "object",
+        "required": [
+          "type",
+          "data"
+        ],
+        "description": "Carrier binding type=log to its payload schema.",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "log"
+            ]
+          },
+          "data": {
+            "$ref": "#/components/schemas/RunEventLogData"
+          }
+        }
+      },
       "RunEvent": {
         "type": "object",
         "additionalProperties": false,
@@ -2032,7 +2165,7 @@
           "occurred_at",
           "data"
         ],
-        "description": "Append-only per-run event records with a monotonic seq; consumers\nresume with after_seq. Large payloads live in object storage\nreferences inside data, never inlined.\n",
+        "description": "Append-only per-run event records with a monotonic seq; consumers\nresume with after_seq. Large payloads live in object storage\nreferences inside data, never inlined. The (type, data) pair must\nmatch one of the RunEvent*Record carriers; a payload shape from a\ndifferent event type is a validation error.\n",
         "properties": {
           "run_id": {
             "type": "string",
@@ -2052,7 +2185,42 @@
           "data": {
             "$ref": "#/components/schemas/RunEventDataUnion"
           }
-        }
+        },
+        "allOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RunEventStatusRecord"
+              },
+              {
+                "$ref": "#/components/schemas/RunEventMessageRecord"
+              },
+              {
+                "$ref": "#/components/schemas/RunEventToolCallRecord"
+              },
+              {
+                "$ref": "#/components/schemas/RunEventToolResultRecord"
+              },
+              {
+                "$ref": "#/components/schemas/RunEventApprovalRequestedRecord"
+              },
+              {
+                "$ref": "#/components/schemas/RunEventArtifactUploadedRecord"
+              },
+              {
+                "$ref": "#/components/schemas/RunEventLogRecord"
+              }
+            ]
+          }
+        ]
       },
       "RunEventListResponse": {
         "type": "object",
@@ -2764,7 +2932,7 @@
           "occurred_at",
           "data"
         ],
-        "description": "run.event payload; monotonic seq per run. The control plane\npersists then acks; the node retransmits unacked sequence numbers\nafter reconnect.\n",
+        "description": "run.event payload; monotonic seq per run. The control plane\npersists then acks; the node retransmits unacked sequence numbers\nafter reconnect. The (type, data) pair must match one of the\nRunEvent*Record carriers, same as the persisted RunEvent.\n",
         "properties": {
           "run_id": {
             "type": "string",
@@ -2784,7 +2952,42 @@
           "data": {
             "$ref": "#/components/schemas/RunEventDataUnion"
           }
-        }
+        },
+        "allOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RunEventStatusRecord"
+              },
+              {
+                "$ref": "#/components/schemas/RunEventMessageRecord"
+              },
+              {
+                "$ref": "#/components/schemas/RunEventToolCallRecord"
+              },
+              {
+                "$ref": "#/components/schemas/RunEventToolResultRecord"
+              },
+              {
+                "$ref": "#/components/schemas/RunEventApprovalRequestedRecord"
+              },
+              {
+                "$ref": "#/components/schemas/RunEventArtifactUploadedRecord"
+              },
+              {
+                "$ref": "#/components/schemas/RunEventLogRecord"
+              }
+            ]
+          }
+        ]
       },
       "GatewayRunCompleted": {
         "type": "object",

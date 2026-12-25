@@ -4,6 +4,7 @@ import sys
 from pathlib import Path
 
 import yaml
+from jsonschema import Draft202012Validator
 
 PROTOCOL_ROOT = Path(__file__).resolve().parents[1]
 
@@ -558,3 +559,43 @@ def test_b_run_event_data_union_covers_every_stream_event_type() -> None:
     # The persisted RunEvent and the gateway GatewayRunEvent share the union.
     for carrier in ["RunEvent", "GatewayRunEvent"]:
         assert schemas[carrier]["properties"]["data"]["$ref"].endswith("RunEventDataUnion")
+
+
+def test_b_run_event_type_is_machine_bound_to_its_data_payload() -> None:
+    """RunEvent.type alone must determine the accepted data shape."""
+    schema = json.loads(
+        (PROTOCOL_ROOT / "generated" / "json-schema" / "RunEvent.schema.json").read_text()
+    )
+    validator = Draft202012Validator(schema)
+    envelope = {
+        "run_id": "0193f60f-0600-7800-8000-000000000002",
+        "seq": 1,
+        "type": "status",
+        "occurred_at": "2026-12-18T08:23:02Z",
+    }
+    payloads = {
+        "status": {"status": "running"},
+        "message": {"summary": "Reading the provider facade module."},
+        "tool.call": {"tool": "shell", "call_id": "call-1", "argv_summary": "pnpm test"},
+        "tool.result": {"call_id": "call-1", "summary": "tests passed", "exit_code": 0},
+        "approval.requested": {"tool_call_id": "call-1", "tool": "shell"},
+        "artifact.uploaded": {
+            "name": "coverage.txt",
+            "object_key": "runs/r1/artifacts/coverage.txt",
+            "bytes": 118,
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        },
+        "log": {"level": "info", "message": "workspace persisted"},
+    }
+    # A record with matching type and data validates.
+    assert validator.is_valid({**envelope, "type": "status", "data": payloads["status"]})
+    # Every type/payload mismatch from the cross product is rejected.
+    for event_type, payload in payloads.items():
+        for other_type, other_payload in payloads.items():
+            if event_type == other_type:
+                continue
+            value = {**envelope, "type": other_type, "data": payload}
+            assert not validator.is_valid(value), (
+                f"RunEvent type={other_type!r} wrongly accepted the "
+                f"{event_type!r} payload"
+            )

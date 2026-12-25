@@ -13,7 +13,7 @@
         "occurred_at",
         "data"
       ],
-      "description": "Append-only per-run event records with a monotonic seq; consumers\nresume with after_seq. Large payloads live in object storage\nreferences inside data, never inlined.\n",
+      "description": "Append-only per-run event records with a monotonic seq; consumers\nresume with after_seq. Large payloads live in object storage\nreferences inside data, never inlined. The (type, data) pair must\nmatch one of the RunEvent*Record carriers; a payload shape from a\ndifferent event type is a validation error.\n",
       "properties": {
         "run_id": {
           "type": "string",
@@ -33,7 +33,42 @@
         "data": {
           "$ref": "#/$defs/RunEventDataUnion"
         }
-      }
+      },
+      "allOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/RunEventStatusRecord"
+            },
+            {
+              "$ref": "#/$defs/RunEventMessageRecord"
+            },
+            {
+              "$ref": "#/$defs/RunEventToolCallRecord"
+            },
+            {
+              "$ref": "#/$defs/RunEventToolResultRecord"
+            },
+            {
+              "$ref": "#/$defs/RunEventApprovalRequestedRecord"
+            },
+            {
+              "$ref": "#/$defs/RunEventArtifactUploadedRecord"
+            },
+            {
+              "$ref": "#/$defs/RunEventLogRecord"
+            }
+          ]
+        }
+      ]
     },
     "RunEventApprovalRequestedData": {
       "type": "object",
@@ -53,6 +88,25 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 100
+        }
+      }
+    },
+    "RunEventApprovalRequestedRecord": {
+      "type": "object",
+      "required": [
+        "type",
+        "data"
+      ],
+      "description": "Carrier binding type=approval.requested to its payload schema.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "approval.requested"
+          ]
+        },
+        "data": {
+          "$ref": "#/$defs/RunEventApprovalRequestedData"
         }
       }
     },
@@ -90,8 +144,27 @@
         }
       }
     },
+    "RunEventArtifactUploadedRecord": {
+      "type": "object",
+      "required": [
+        "type",
+        "data"
+      ],
+      "description": "Carrier binding type=artifact.uploaded to its payload schema.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "artifact.uploaded"
+          ]
+        },
+        "data": {
+          "$ref": "#/$defs/RunEventArtifactUploadedData"
+        }
+      }
+    },
     "RunEventDataUnion": {
-      "description": "Type-specific payload for run stream records. The chosen branch\nmust match the enclosing record's type; shared by the persisted\nRunEvent and the gateway GatewayRunEvent so the two cannot drift.\n",
+      "description": "Type-specific payload for run stream records. The chosen branch\nmust match the enclosing record's type: the per-type carriers\n(RunEventStatusRecord, ...RunEventLogRecord) bind them together\nmachine-checkably, and RunEvent/GatewayRunEvent select among the\ncarriers by the type constant.\n",
       "oneOf": [
         {
           "$ref": "#/$defs/RunEventStatusData"
@@ -141,6 +214,25 @@
         }
       }
     },
+    "RunEventLogRecord": {
+      "type": "object",
+      "required": [
+        "type",
+        "data"
+      ],
+      "description": "Carrier binding type=log to its payload schema.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "log"
+          ]
+        },
+        "data": {
+          "$ref": "#/$defs/RunEventLogData"
+        }
+      }
+    },
     "RunEventMessageData": {
       "type": "object",
       "additionalProperties": false,
@@ -156,6 +248,25 @@
         }
       }
     },
+    "RunEventMessageRecord": {
+      "type": "object",
+      "required": [
+        "type",
+        "data"
+      ],
+      "description": "Carrier binding type=message to its payload schema.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "message"
+          ]
+        },
+        "data": {
+          "$ref": "#/$defs/RunEventMessageData"
+        }
+      }
+    },
     "RunEventStatusData": {
       "type": "object",
       "additionalProperties": false,
@@ -166,6 +277,25 @@
       "properties": {
         "status": {
           "$ref": "#/$defs/RunStatus"
+        }
+      }
+    },
+    "RunEventStatusRecord": {
+      "type": "object",
+      "required": [
+        "type",
+        "data"
+      ],
+      "description": "Carrier binding type=status to its payload schema; applied as an\nallOf branch on the full record, so it constrains only type and\ndata and leaves envelope fields to the owning schema.\n",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "status"
+          ]
+        },
+        "data": {
+          "$ref": "#/$defs/RunEventStatusData"
         }
       }
     },
@@ -195,6 +325,25 @@
         }
       }
     },
+    "RunEventToolCallRecord": {
+      "type": "object",
+      "required": [
+        "type",
+        "data"
+      ],
+      "description": "Carrier binding type=tool.call to its payload schema.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "tool.call"
+          ]
+        },
+        "data": {
+          "$ref": "#/$defs/RunEventToolCallData"
+        }
+      }
+    },
     "RunEventToolResultData": {
       "type": "object",
       "additionalProperties": false,
@@ -220,6 +369,25 @@
             "null"
           ],
           "description": "Process exit code when the tool is a process."
+        }
+      }
+    },
+    "RunEventToolResultRecord": {
+      "type": "object",
+      "required": [
+        "type",
+        "data"
+      ],
+      "description": "Carrier binding type=tool.result to its payload schema.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "tool.result"
+          ]
+        },
+        "data": {
+          "$ref": "#/$defs/RunEventToolResultData"
         }
       }
     },

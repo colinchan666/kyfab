@@ -142,24 +142,44 @@ def scenario_artifact() -> dict:
 def _stream_until_first_tool_call(proc, deadline_seconds: float = 120.0):
     """Read stdout lines until the first tool_call event is observed.
 
-    Returns (lines, saw_tool_call). The deadline bounds the wait so a
-    slow or wedged model stream cannot block the scenario forever.
+    Returns (lines, saw_tool_call). Uses a selector so a process that
+    starts but never emits a complete line cannot block past the
+    deadline: the wait is bounded per read, not per line.
     """
+    import selectors
+
     lines: list[str] = []
     saw_tool_call = False
+    buffer = ""
     started = time.monotonic()
-    while time.monotonic() - started < deadline_seconds:
-        line = proc.stdout.readline()
-        if not line:
-            break  # EOF: the process ended before any tool_call.
-        lines.append(line)
-        try:
-            event = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if event.get("type") == "tool_call":
-            saw_tool_call = True
-            break
+    selector = selectors.DefaultSelector()
+    selector.register(proc.stdout, selectors.EVENT_READ)
+    try:
+        while time.monotonic() - started < deadline_seconds:
+            remaining = deadline_seconds - (time.monotonic() - started)
+            events = selector.select(timeout=max(remaining, 0.0))
+            if not events:
+                break  # deadline elapsed with no readable data
+            chunk = proc.stdout.readline()
+            if not chunk:
+                break  # EOF: the process ended before any tool_call
+            buffer += chunk
+            while "\n" in buffer:
+                line, buffer = buffer.split("\n", 1)
+                if line.strip():
+                    lines.append(line + "\n")
+                    try:
+                        event = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if event.get("type") == "tool_call":
+                        saw_tool_call = True
+                        return lines, saw_tool_call
+        # flush a trailing partial line
+        if buffer.strip():
+            lines.append(buffer)
+    finally:
+        selector.close()
     return lines, saw_tool_call
 
 

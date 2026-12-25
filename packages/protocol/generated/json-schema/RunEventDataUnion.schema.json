@@ -59,7 +59,7 @@
       }
     },
     "RunEventDataUnion": {
-      "description": "Type-specific payload for run stream records. The chosen branch\nmust match the enclosing record's type; shared by the persisted\nRunEvent and the gateway GatewayRunEvent so the two cannot drift.\n",
+      "description": "Type-specific payload for run stream records. The chosen branch\nmust match the enclosing record's type: the per-type carriers\n(RunEventStatusRecord, ...RunEventLogRecord) bind them together\nmachine-checkably, and RunEvent/GatewayRunEvent select among the\ncarriers by the type constant.\n",
       "oneOf": [
         {
           "$ref": "#/$defs/RunEventStatusData"
