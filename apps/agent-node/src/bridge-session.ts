@@ -237,10 +237,13 @@ export class BridgeSession {
       return;
     }
     // Active-run guard (B05-09): the bridge drives one DSH run at a
-    // time; a lease for a different run while one is executing must be
-    // rejected before the ack/started sequence, not fail inside the
-    // driver afterwards.
-    if (this.activeRuns.size > 0 && !this.activeRuns.has(payload.run_id)) {
+    // time. Any *new* lease (a command id we have not already
+    // accepted) is rejected while a run is executing — including a
+    // same-run_id lease with a different command_id, which would
+    // otherwise ack ok, double-start, and corrupt the active-run
+    // tracking. Duplicate command ids already returned above, so only
+    // genuinely new leases reach this check.
+    if (this.activeRuns.size > 0) {
       this.callbacks.sendFrame(this.ackCommand(commandId, "rejected", "run_already_active"));
       return;
     }

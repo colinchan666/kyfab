@@ -346,6 +346,47 @@ test("a lease for a different run while one is executing is rejected before ack 
   await first;
 });
 
+test("a same-run lease with a different command id is also rejected while executing (B05-09)", async () => {
+  const driver = new FakeDriver();
+  let release: () => void = () => {};
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  driver.events = [];
+  const originalRun = driver.run.bind(driver);
+  driver.run = async (spec, cb, t) => {
+    await gate;
+    return originalRun(spec, cb, t);
+  };
+  const { session, frames } = sessionWith(driver);
+  const first = session.handleLease(leaseFrame("auth-1"));
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(session.activeRunIds, ["run-1"]);
+
+  // same run_id, different command_id: the old guard missed this case
+  // and double-started; the new guard must reject it outright.
+  const second = { ...leaseFrame("auth-2"), command_id: "cmd-2" };
+  await session.handleLease(second);
+  const ack = frames
+    .filter((f) => f.type === "command.ack")
+    .map((f) => (f.payload as Record<string, unknown>));
+  const rejected = ack.find((a) => a.command_id === "cmd-2");
+  assert.equal(rejected?.status, "rejected");
+  assert.equal(rejected?.error_code, "run_already_active");
+  // exactly one run.started for run-1, and the original run stays
+  // tracked as active (no activeRuns corruption).
+  const startedRuns = frames
+    .filter((f) => f.type === "run.started")
+    .map((f) => (f.payload as Record<string, unknown>).run_id);
+  assert.deepEqual(startedRuns, ["run-1"]);
+  assert.deepEqual(session.activeRunIds, ["run-1"]);
+  assert.equal(frames.filter((f) => f.type === "run.failed").length, 0);
+
+  release();
+  await first;
+  assert.deepEqual(session.activeRunIds, []);
+});
+
 test("the bridge synthesizes a legal running status event at run start (B05-11)", async () => {
   const driver = new FakeDriver();
   driver.events = [];

@@ -55,12 +55,14 @@ function validate(schema: unknown, value: unknown, root: unknown, errors: Valida
     return;
   }
   if (s.allOf !== undefined) {
-    // All branches are validated independently (B05-13: without this,
-    // the type/data binding carriers were skipped).
+    // All branches are validated independently, and — per JSON Schema
+    // semantics — the allOf constraints COMBINE with the owning
+    // schema's own type/required/properties constraints, so there is
+    // no early return here (B05-13 round 2): fall through to the
+    // sibling keyword handling below.
     for (const branch of s.allOf as unknown[]) {
       validate(branch, value, root, errors, path);
     }
-    return;
   }
   if (s.type === "object") {
     if (typeof value !== "object" || value === null || Array.isArray(value)) {
@@ -204,6 +206,38 @@ test("type/data mismatch is rejected by the allOf carrier binding (B05-13)", () 
     "",
   );
   assert.ok(inverseErrors.length > 0, "type=message with a status payload must fail the carrier binding");
+});
+
+test("envelope constraints still apply alongside allOf carriers (B05-13 round 2)", () => {
+  // A record missing envelope fields must fail even though its
+  // (type, data) pair matches a carrier.
+  const missing: ValidatorError[] = [];
+  validate(
+    RUN_EVENT_SCHEMA.$defs?.RunEvent,
+    { type: "status", data: { status: "running" } },
+    RUN_EVENT_SCHEMA,
+    missing,
+    "",
+  );
+  assert.ok(missing.some((e) => e.message.includes("missing required")), "missing envelope fields must fail");
+
+  // A record with an additional envelope field must fail.
+  const extra: ValidatorError[] = [];
+  validate(
+    RUN_EVENT_SCHEMA.$defs?.RunEvent,
+    {
+      run_id: "x",
+      seq: 1,
+      type: "status",
+      occurred_at: "t",
+      data: { status: "running" },
+      extra_field: true,
+    },
+    RUN_EVENT_SCHEMA,
+    extra,
+    "",
+  );
+  assert.ok(extra.some((e) => e.message.includes("additional property")), "additional envelope fields must fail");
 });
 
 test("the generated schema declares the RunStatus enum the mapping must respect", () => {
