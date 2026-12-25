@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/b/0.1.0-w2-draft/GatewayFrame.schema.json",
+  "title": "GatewayFrame",
+  "$defs": {
+    "GatewayFrame": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "protocol_version",
+        "message_id",
+        "type",
+        "payload"
+      ],
+      "description": "Common frame envelope. The payload schema is selected by type\nfrom the Gateway*Payload schemas; commands (run.lease, run.cancel,\ntool_approval.decision, message.deliver) additionally carry\ncommand_id and the node must ack each command exactly once, with\nduplicate command_ids treated idempotently.\n",
+      "properties": {
+        "protocol_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "message_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "type": {
+          "$ref": "#/$defs/GatewayFrameType"
+        },
+        "command_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Present on server-originated commands and their acks."
+        },
+        "correlation_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Type-specific payload; see the Gateway*Payload schemas."
+        }
+      }
+    },
+    "GatewayFrameType": {
+      "type": "string",
+      "description": "Agent Gateway frame types. All frames are JSON objects with\nprotocol_version, message_id, type, and a type-specific payload;\nserver-originated commands additionally carry command_id and\nrequire an ack. Frames flow only on the node-initiated\nauthenticated WebSocket at /api/v1/agent-gateway.\n",
+      "enum": [
+        "node.hello",
+        "node.welcome",
+        "node.heartbeat",
+        "run.started",
+        "run.event",
+        "run.completed",
+        "run.failed",
+        "message.send",
+        "run.lease",
+        "run.cancel",
+        "tool_approval.decision",
+        "message.deliver",
+        "command.ack"
+      ]
+    }
+  },
+  "$ref": "#/$defs/GatewayFrame"
+}

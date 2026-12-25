@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stateful X-01 mock server for the A and C contract slices.
+"""Stateful X-01 mock server for the A, B, and C contract slices.
 
 Run with the control-plane development environment:
 
@@ -9,17 +9,22 @@ Run with the control-plane development environment:
 The mock implements the happy path and representative failure responses for
 OIDC login, enterprise/team/user/member APIs, audit-event reads, the A-05
 permission-query decision contract, A-06 runtime registration credentials,
-A-07 quota policies, A-09 inbox notifications, and the C-16 work slice:
+A-07 quota policies, A-09 inbox notifications, the C-16 work slice:
 projects, project membership, the in-memory task state machine (offers,
 acceptance, human execution authorization, review, cancel), acceptance and
 authorization history, comments, knowledge mounts, spaces, collections, and
-project-scoped knowledge search.
+project-scoped knowledge search — plus the B-19 agent slice: user agents
+and immutable versions, the project Agent directory with worker bindings
+and atomic manager replacement, visible runtimes, run status, the
+resumable run event stream, run cancel, and the human tool-approval
+decision.
 
 The task transitions import the same policy table as the C-01 control-plane
-implementation. The mock stops the Agent path at authorized: starting and
-finishing worker Runs is owned by the B slice and enters through X-02.
-Domain events emitted by task transitions are recorded in memory only.
-B slices will be added alongside this file as their contracts arrive.
+implementation. The mock stops the Agent path at authorized: the worker Run
+lifecycle itself is B-owned; REST here exposes reads, cancel, and the
+approval decision while the gateway drives the rest (X-02). Run and
+tool-approval transitions follow docs/architecture/state-machines.md
+section 4; domain events are recorded in memory only.
 """
 
 from __future__ import annotations
@@ -336,6 +341,114 @@ class KnowledgeSearchRequest(BaseModel):
     collection_ids: list[str] | None = None
 
 
+# ---------------------------------------------------------------------------
+# B-19 agent slice models and run/tool-approval transition tables
+# (docs/architecture/state-machines.md sections 4.2/4.3)
+# ---------------------------------------------------------------------------
+
+
+class AgentVersionCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    runtime_id: str
+    instructions: str = Field(max_length=50000)
+    skills: list[str] = Field(default_factory=list)
+    model_ref: str = Field(min_length=1, max_length=200)
+    config: dict = Field(default_factory=dict)
+    dsh_version: str = Field(min_length=1, max_length=32)
+
+
+class AgentCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=100)
+    description: str = Field(default="", max_length=2000)
+    first_version: AgentVersionCreate
+
+
+class AgentUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+    description: str | None = Field(default=None, max_length=2000)
+    status: Literal["active", "paused", "archived"] | None = None
+
+
+class WorkerBindingCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    agent_id: str
+    agent_version_id: str
+    auto_accept: bool = False
+    max_concurrent_runs: int = Field(default=1, ge=1, le=64)
+    subscriptions: list[str] = Field(default_factory=list)
+
+
+class BindingUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    auto_accept: bool | None = None
+    max_concurrent_runs: int | None = Field(default=None, ge=1, le=64)
+    subscriptions: list[str] | None = None
+    status: Literal["active", "paused"] | None = None
+
+
+class ManagerAgentReplace(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    agent_id: str
+    agent_version_id: str
+
+
+class RunCancel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str | None = Field(default=None, max_length=500)
+
+
+class ToolApprovalDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    decision: Literal["approve", "reject"]
+    reason: str | None = Field(default=None, max_length=500)
+
+
+# Run lifecycle mirrors docs/architecture/state-machines.md 4.2. The mock
+# only drives run.cancelled and run.resumed from REST; the gateway frames
+# (B-05/X-02) drive the rest. The full table stays here so the mock and the
+# contract cannot drift on the terminal set or allowed sources.
+RUN_EVENT_TARGET_STATE: dict[str, str] = {
+    "run.created": "queued",
+    "run.leased": "leased",
+    "run.started": "running",
+    "run.lease_requeued": "queued",
+    "run.approval_requested": "waiting_approval",
+    "run.resumed": "running",
+    "run.completed": "completed",
+    "run.failed": "failed",
+    "run.cancelled": "cancelled",
+    "run.lost": "lost",
+}
+RUN_EVENT_ALLOWED_FROM: dict[str, tuple[str, ...]] = {
+    "run.leased": ("queued",),
+    "run.started": ("leased",),
+    "run.lease_requeued": ("leased",),
+    "run.approval_requested": ("running",),
+    "run.resumed": ("waiting_approval",),
+    "run.completed": ("running",),
+    "run.failed": ("queued", "leased", "running", "waiting_approval"),
+    "run.cancelled": ("queued", "leased", "running", "waiting_approval"),
+    "run.lost": ("leased", "running", "waiting_approval"),
+}
+RUN_TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled", "lost"})
+
+# Tool-approval lifecycle mirrors state-machines.md 4.3.
+TOOL_APPROVAL_DECISION_TARGET: dict[str, str] = {
+    "approve": "approved",
+    "reject": "rejected",
+}
+
+
 # Task transitions reuse the C-01 policy tables (TASK_COMMAND_POLICIES,
 # EVENT_TARGET_STATE imported above from kyfab.modules.work.state_machine)
 # so the mock and the control-plane implementation agree by construction;
@@ -409,6 +522,36 @@ class MockState:
     knowledge_search_results: list[dict] = field(
         default_factory=lambda: copy.deepcopy(_fixture("knowledge/search-response.json")["items"])
     )
+    agents: list[dict] = field(
+        default_factory=lambda: copy.deepcopy(_fixture("agent/agents.json")["items"])
+    )
+    agent_versions: list[dict] = field(
+        default_factory=lambda: [
+            _fixture("agent/agent-manager-version.json"),
+            _fixture("agent/agent-version.json"),
+        ]
+    )
+    agent_bindings: list[dict] = field(
+        default_factory=lambda: [
+            _fixture("agent/project-manager-binding.json"),
+            _fixture("agent/project-agent-binding.json"),
+        ]
+    )
+    runtimes: list[dict] = field(
+        default_factory=lambda: copy.deepcopy(_fixture("agent/runtimes.json")["items"])
+    )
+    runs: list[dict] = field(
+        default_factory=lambda: [
+            _fixture("agent/run.json"),
+            _fixture("agent/run-waiting-approval.json"),
+        ]
+    )
+    run_events: list[dict] = field(
+        default_factory=lambda: copy.deepcopy(_fixture("agent/run-events.json")["items"])
+    )
+    tool_approvals: list[dict] = field(
+        default_factory=lambda: [_fixture("agent/tool-approval.json")]
+    )
     domain_events: list[dict] = field(default_factory=list)
     transactions: dict[str, dict] = field(default_factory=dict)
     tickets: dict[str, dict] = field(default_factory=dict)
@@ -451,7 +594,7 @@ def create_mock_app() -> FastAPI:
 
     mock_state = MockState()
     app = FastAPI(
-        title="Kyfab A/C-slice mock server",
+        title="Kyfab A/B/C-slice mock server",
         version="0.1.0",
         docs_url="/mock/docs",
         openapi_url="/mock/openapi.json",
@@ -653,7 +796,7 @@ def create_mock_app() -> FastAPI:
 
     @app.get("/mock/health")
     async def health() -> dict[str, str]:
-        return {"status": "ok", "service": "kyfab-a-slice-mock"}
+        return {"status": "ok", "service": "kyfab-abc-slice-mock"}
 
     @app.post("/api/v1/auth/oidc/start")
     async def start_login(payload: OIDCStartRequest, request: Request) -> JSONResponse:
@@ -2365,6 +2508,614 @@ def create_mock_app() -> FastAPI:
         total = len(matched)
         items = copy.deepcopy(matched[: payload.top_k])
         return {"items": items, "total": total}
+
+    # ------------------------------------------------------------------
+    # B-19 agent slice: agents, versions, runtimes, the project Agent
+    # directory with bindings and manager replacement, runs, run events,
+    # cancel, and tool-approval decisions.
+    # ------------------------------------------------------------------
+
+    def _require_agent(agent_id: str) -> dict:
+        agent = next(
+            (item for item in mock_state.agents if item["id"] == agent_id), None
+        )
+        if agent is None:
+            raise MockError(404, "not_found", "Agent not found")
+        return agent
+
+    def _require_agent_owner(agent: dict, session: MockSession) -> None:
+        if agent["owner_user_id"] != session.user_id:
+            raise MockError(403, "forbidden", "Agent ownership required")
+
+    def _require_agent_version(agent_id: str, agent_version_id: str) -> dict:
+        version = next(
+            (
+                item
+                for item in mock_state.agent_versions
+                if item["id"] == agent_version_id and item["agent_id"] == agent_id
+            ),
+            None,
+        )
+        if version is None:
+            raise MockError(
+                409,
+                "version_mismatch",
+                "AgentVersion does not belong to the Agent",
+            )
+        return version
+
+    def _append_agent_version(
+        agent: dict, payload: AgentVersionCreate, session: MockSession
+    ) -> dict:
+        version_no = max(
+            (
+                item["version_no"]
+                for item in mock_state.agent_versions
+                if item["agent_id"] == agent["id"]
+            ),
+            default=0,
+        ) + 1
+        now = _iso(_utcnow())
+        version = {
+            "id": new_id(),
+            "enterprise_id": agent["enterprise_id"],
+            "agent_id": agent["id"],
+            "version_no": version_no,
+            "runtime_id": payload.runtime_id,
+            "instructions": payload.instructions,
+            "skills": payload.skills,
+            "model_ref": payload.model_ref,
+            "config": payload.config,
+            "dsh_version": payload.dsh_version,
+            "created_by_user_id": session.user_id,
+            "created_at": now,
+        }
+        mock_state.agent_versions.append(version)
+        agent["latest_version_id"] = version["id"]
+        agent["updated_at"] = now
+        return version
+
+    def _agent_detail(agent: dict) -> dict:
+        versions = [
+            copy.deepcopy(item)
+            for item in mock_state.agent_versions
+            if item["agent_id"] == agent["id"]
+        ]
+        versions.sort(key=lambda item: item["version_no"])
+        detail = copy.deepcopy(agent)
+        detail["versions"] = versions
+        return detail
+
+    def _require_binding(project_id: str, binding_id: str) -> dict:
+        binding = next(
+            (
+                item
+                for item in mock_state.agent_bindings
+                if item["id"] == binding_id and item["project_id"] == project_id
+            ),
+            None,
+        )
+        if binding is None:
+            raise MockError(404, "not_found", "Agent binding not found")
+        return binding
+
+    def _require_run(project_id: str, run_id: str) -> dict:
+        run = next(
+            (
+                item
+                for item in mock_state.runs
+                if item["id"] == run_id and item["project_id"] == project_id
+            ),
+            None,
+        )
+        if run is None:
+            raise MockError(404, "not_found", "Run not found")
+        return run
+
+    def _require_tool_approval(project_id: str, approval_id: str) -> dict:
+        approval = next(
+            (
+                item
+                for item in mock_state.tool_approvals
+                if item["id"] == approval_id and item["project_id"] == project_id
+            ),
+            None,
+        )
+        if approval is None:
+            raise MockError(404, "not_found", "Tool approval not found")
+        return approval
+
+    def _emit_run_event(run: dict, event_type: str, data: dict) -> None:
+        """Append a run stream record and the matching domain event."""
+        seq = max(
+            (item["seq"] for item in mock_state.run_events if item["run_id"] == run["id"]),
+            default=0,
+        ) + 1
+        now = _iso(_utcnow())
+        mock_state.run_events.append(
+            {
+                "run_id": run["id"],
+                "seq": seq,
+                "type": "status",
+                "occurred_at": now,
+                "data": {"status": RUN_EVENT_TARGET_STATE[event_type]},
+            }
+        )
+        event_data = {
+            "run_id": run["id"],
+            "project_id": run["project_id"],
+            "kind": run["kind"],
+            "from_status": run["status"],
+            "to_status": RUN_EVENT_TARGET_STATE[event_type],
+            "task_id": run["task_id"],
+            "authorization_id": run["authorization_id"],
+            "project_agent_binding_id": run["project_agent_binding_id"],
+            "runtime_id": run["runtime_id"],
+            "tool_approval_id": None,
+            "failure_code": None,
+            "ended_at": None,
+        }
+        event_data.update(data)
+        mock_state.domain_events.append(
+            {
+                "event_id": new_id(),
+                "type": event_type,
+                "version": 1,
+                "occurred_at": now,
+                "enterprise_id": run["enterprise_id"],
+                "project_id": run["project_id"],
+                "actor": {"type": "user", "id": new_id()},
+                "subject": {"type": "run", "id": run["id"]},
+                "correlation_id": None,
+                "causation_id": None,
+                "data": event_data,
+            }
+        )
+
+    def _transition_run(
+        run: dict,
+        event_type: str,
+        *,
+        data: dict | None = None,
+    ) -> None:
+        allowed_from = RUN_EVENT_ALLOWED_FROM[event_type]
+        if run["status"] not in allowed_from:
+            raise MockError(
+                409,
+                "state_conflict",
+                f"run.{run['status']} cannot transition to "
+                f"{RUN_EVENT_TARGET_STATE[event_type]}",
+            )
+        if RUN_EVENT_TARGET_STATE[event_type] in RUN_TERMINAL_STATUSES:
+            run["ended_at"] = _iso(_utcnow())
+        if event_type == "run.started":
+            run["started_at"] = _iso(_utcnow())
+        _emit_run_event(run, event_type, data or {})
+        run["status"] = RUN_EVENT_TARGET_STATE[event_type]
+
+    def _require_run_controller(run: dict, session: MockSession) -> None:
+        if run["kind"] == "worker" and run["task_id"]:
+            task = next(
+                (item for item in mock_state.tasks if item["id"] == run["task_id"]),
+                None,
+            )
+            if task is not None and task["human_owner_id"] == session.user_id:
+                return
+        _require_project_admin(run["project_id"], session)
+
+    @app.post("/api/v1/agents", status_code=201)
+    async def create_agent(
+        payload: AgentCreate,
+        request: Request,
+        idempotency_key: IdempotencyKey,
+    ) -> Response:
+        session = _require_session(request)
+        fingerprint = _fingerprint(payload)
+        scope = "agents.create"
+        replay = _idempotency_replay(session, scope, idempotency_key, fingerprint)
+        if replay is not None:
+            return _idempotent_result(replay)
+        now = _iso(_utcnow())
+        agent = {
+            "id": new_id(),
+            "enterprise_id": mock_state.enterprise["id"],
+            "owner_user_id": session.user_id,
+            "name": payload.name,
+            "description": payload.description,
+            "status": "active",
+            "latest_version_id": None,
+            "created_at": now,
+            "updated_at": now,
+        }
+        mock_state.agents.append(agent)
+        _append_agent_version(agent, payload.first_version, session)
+        body = _agent_detail(agent)
+        _remember_idempotency(session, scope, idempotency_key, fingerprint, 201, body)
+        return JSONResponse(status_code=201, content=body)
+
+    @app.get("/api/v1/agents")
+    async def list_agents(
+        request: Request,
+        limit: int = Query(default=50, ge=1, le=200),
+        cursor: str | None = None,
+    ) -> dict:
+        session = _require_session(request)
+        items = [
+            item for item in mock_state.agents if item["owner_user_id"] == session.user_id
+        ]
+        page, next_cursor = _paginate(items, cursor, limit)
+        return {"items": copy.deepcopy(page), "next_cursor": next_cursor}
+
+    @app.get("/api/v1/agents/{agent_id}")
+    async def get_agent(agent_id: str, request: Request) -> dict:
+        session = _require_session(request)
+        agent = _require_agent(agent_id)
+        _require_agent_owner(agent, session)
+        return _agent_detail(agent)
+
+    @app.patch("/api/v1/agents/{agent_id}")
+    async def update_agent(agent_id: str, payload: AgentUpdate, request: Request) -> dict:
+        session = _require_session(request)
+        agent = _require_agent(agent_id)
+        _require_agent_owner(agent, session)
+        if agent["status"] == "archived":
+            raise MockError(409, "state_conflict", "Archived agents are terminal")
+        if payload.name is not None:
+            agent["name"] = payload.name
+        if payload.description is not None:
+            agent["description"] = payload.description
+        if payload.status is not None:
+            agent["status"] = payload.status
+        agent["updated_at"] = _iso(_utcnow())
+        return copy.deepcopy(agent)
+
+    @app.post("/api/v1/agents/{agent_id}/versions", status_code=201)
+    async def append_agent_version(
+        agent_id: str,
+        payload: AgentVersionCreate,
+        request: Request,
+        idempotency_key: IdempotencyKey,
+    ) -> Response:
+        session = _require_session(request)
+        agent = _require_agent(agent_id)
+        _require_agent_owner(agent, session)
+        if agent["status"] == "archived":
+            raise MockError(409, "state_conflict", "Archived agents accept no versions")
+        fingerprint = _fingerprint(payload)
+        scope = f"agent-versions.create:{agent_id}"
+        replay = _idempotency_replay(session, scope, idempotency_key, fingerprint)
+        if replay is not None:
+            return _idempotent_result(replay)
+        version = _append_agent_version(agent, payload, session)
+        body = copy.deepcopy(version)
+        _remember_idempotency(session, scope, idempotency_key, fingerprint, 201, body)
+        return JSONResponse(status_code=201, content=body)
+
+    @app.get("/api/v1/enterprises/{enterprise_id}/runtimes")
+    async def list_runtimes(
+        enterprise_id: str,
+        request: Request,
+        limit: int = Query(default=50, ge=1, le=200),
+        cursor: str | None = None,
+    ) -> dict:
+        session = _require_session(request)
+        _require_enterprise(enterprise_id)
+        items = [
+            item
+            for item in mock_state.runtimes
+            if item["enterprise_id"] == enterprise_id
+            and (
+                item["owner_type"] != "user"
+                or item["owner_id"] == session.user_id
+            )
+        ]
+        page, next_cursor = _paginate(items, cursor, limit)
+        return {"items": copy.deepcopy(page), "next_cursor": next_cursor}
+
+    @app.get("/api/v1/projects/{project_id}/agents")
+    async def list_project_agents(
+        project_id: str,
+        request: Request,
+        limit: int = Query(default=50, ge=1, le=200),
+        cursor: str | None = None,
+    ) -> dict:
+        session = _require_session(request)
+        _require_project_member(project_id, session)
+        entries: list[dict] = []
+        for binding in mock_state.agent_bindings:
+            if binding["project_id"] != project_id or binding["status"] == "removed":
+                continue
+            entries.append(
+                {
+                    "entry_type": binding["role"],
+                    "binding": copy.deepcopy(binding),
+                    "member": None,
+                }
+            )
+        for member in mock_state.project_members:
+            if member["project_id"] != project_id:
+                continue
+            entries.append({"entry_type": "human", "binding": None, "member": copy.deepcopy(member)})
+        page, next_cursor = _paginate(entries, cursor, limit)
+        return {"items": page, "next_cursor": next_cursor}
+
+    @app.post("/api/v1/projects/{project_id}/agents", status_code=201)
+    async def join_project_as_worker(
+        project_id: str,
+        payload: WorkerBindingCreate,
+        request: Request,
+        idempotency_key: IdempotencyKey,
+    ) -> Response:
+        session = _require_session(request)
+        _require_project_member(project_id, session)
+        agent = _require_agent(payload.agent_id)
+        _require_agent_owner(agent, session)
+        fingerprint = _fingerprint(payload)
+        scope = f"project-agents.join:{project_id}"
+        replay = _idempotency_replay(session, scope, idempotency_key, fingerprint)
+        if replay is not None:
+            return _idempotent_result(replay)
+        _require_agent_version(agent["id"], payload.agent_version_id)
+        if agent["status"] == "archived":
+            raise MockError(409, "state_conflict", "Archived agents cannot join projects")
+        already = next(
+            (
+                item
+                for item in mock_state.agent_bindings
+                if item["project_id"] == project_id
+                and item["agent_id"] == payload.agent_id
+                and item["status"] != "removed"
+            ),
+            None,
+        )
+        if already is not None:
+            raise MockError(
+                409,
+                "agent_already_bound",
+                "Agent already holds an unremoved binding in this project",
+            )
+        now = _iso(_utcnow())
+        binding = {
+            "id": new_id(),
+            "enterprise_id": mock_state.enterprise["id"],
+            "project_id": project_id,
+            "agent_id": agent["id"],
+            "agent_version_id": payload.agent_version_id,
+            "owner_user_id": session.user_id,
+            "role": "worker",
+            "status": "active",
+            "auto_accept": payload.auto_accept,
+            "max_concurrent_runs": payload.max_concurrent_runs,
+            "subscriptions": payload.subscriptions,
+            "removed_at": None,
+            "created_at": now,
+            "updated_at": now,
+        }
+        mock_state.agent_bindings.append(binding)
+        body = copy.deepcopy(binding)
+        _remember_idempotency(session, scope, idempotency_key, fingerprint, 201, body)
+        return JSONResponse(status_code=201, content=body)
+
+    @app.patch("/api/v1/projects/{project_id}/agents/{binding_id}")
+    async def update_project_agent_binding(
+        project_id: str,
+        binding_id: str,
+        payload: BindingUpdate,
+        request: Request,
+    ) -> dict:
+        session = _require_session(request)
+        binding = _require_binding(project_id, binding_id)
+        if binding["status"] == "removed":
+            raise MockError(409, "state_conflict", "Removed bindings are terminal")
+        is_admin = _project_role(project_id, session.user_id) in ("owner", "admin")
+        if not is_admin and binding["owner_user_id"] != session.user_id:
+            raise MockError(403, "forbidden", "Binding owner or project admin required")
+        if payload.status == "paused" and binding["role"] == "manager":
+            raise MockError(
+                409,
+                "state_conflict",
+                "Manager bindings cannot be paused; replace the manager instead",
+            )
+        if payload.auto_accept is not None:
+            binding["auto_accept"] = payload.auto_accept
+        if payload.max_concurrent_runs is not None:
+            binding["max_concurrent_runs"] = payload.max_concurrent_runs
+        if payload.subscriptions is not None:
+            binding["subscriptions"] = payload.subscriptions
+        if payload.status is not None:
+            binding["status"] = payload.status
+        binding["updated_at"] = _iso(_utcnow())
+        return copy.deepcopy(binding)
+
+    @app.delete(
+        "/api/v1/projects/{project_id}/agents/{binding_id}",
+        status_code=204,
+    )
+    async def remove_project_agent_binding(
+        project_id: str,
+        binding_id: str,
+        request: Request,
+    ) -> Response:
+        session = _require_session(request)
+        binding = _require_binding(project_id, binding_id)
+        if binding["role"] == "manager":
+            raise MockError(
+                409,
+                "state_conflict",
+                "Manager bindings are removed through manager replacement",
+            )
+        is_admin = _project_role(project_id, session.user_id) in ("owner", "admin")
+        if not is_admin and binding["owner_user_id"] != session.user_id:
+            raise MockError(403, "forbidden", "Binding owner or project admin required")
+        now = _iso(_utcnow())
+        binding["status"] = "removed"
+        binding["removed_at"] = now
+        binding["updated_at"] = now
+        return Response(status_code=204)
+
+    @app.put("/api/v1/projects/{project_id}/manager-agent")
+    async def replace_manager_agent(
+        project_id: str,
+        payload: ManagerAgentReplace,
+        request: Request,
+        idempotency_key: IdempotencyKey,
+    ) -> Response:
+        session = _require_session(request)
+        _require_project_admin(project_id, session)
+        agent = _require_agent(payload.agent_id)
+        _require_agent_owner(agent, session)
+        fingerprint = _fingerprint(payload)
+        scope = f"manager-agent.replace:{project_id}"
+        replay = _idempotency_replay(session, scope, idempotency_key, fingerprint)
+        if replay is not None:
+            return _idempotent_result(replay)
+        _require_agent_version(agent["id"], payload.agent_version_id)
+        conflicting = next(
+            (
+                item
+                for item in mock_state.agent_bindings
+                if item["project_id"] == project_id
+                and item["agent_id"] == payload.agent_id
+                and item["status"] != "removed"
+            ),
+            None,
+        )
+        if conflicting is not None:
+            raise MockError(
+                409,
+                "agent_already_bound",
+                "Agent already holds an unremoved binding in this project",
+            )
+        now = _iso(_utcnow())
+        new_binding = {
+            "id": new_id(),
+            "enterprise_id": mock_state.enterprise["id"],
+            "project_id": project_id,
+            "agent_id": agent["id"],
+            "agent_version_id": payload.agent_version_id,
+            "owner_user_id": session.user_id,
+            "role": "manager",
+            "status": "active",
+            "auto_accept": False,
+            "max_concurrent_runs": 1,
+            "subscriptions": [],
+            "removed_at": None,
+            "created_at": now,
+            "updated_at": now,
+        }
+        # Atomic replacement: retire the current manager, then activate the
+        # new binding so the project never has zero or two active managers.
+        for binding in mock_state.agent_bindings:
+            if binding["project_id"] == project_id and binding["role"] == "manager":
+                if binding["status"] != "removed":
+                    binding["status"] = "removed"
+                    binding["removed_at"] = now
+                    binding["updated_at"] = now
+        mock_state.agent_bindings.append(new_binding)
+        body = copy.deepcopy(new_binding)
+        _remember_idempotency(session, scope, idempotency_key, fingerprint, 200, body)
+        return JSONResponse(status_code=200, content=body)
+
+    @app.get("/api/v1/projects/{project_id}/runs/{run_id}")
+    async def get_run(project_id: str, run_id: str, request: Request) -> dict:
+        session = _require_session(request)
+        _require_project_member(project_id, session)
+        run = _require_run(project_id, run_id)
+        return copy.deepcopy(run)
+
+    @app.get("/api/v1/projects/{project_id}/runs/{run_id}/events")
+    async def list_run_events(
+        project_id: str,
+        run_id: str,
+        request: Request,
+        after_seq: int = Query(default=0, ge=0),
+        limit: int = Query(default=50, ge=1, le=200),
+        cursor: str | None = None,
+    ) -> dict:
+        session = _require_session(request)
+        _require_project_member(project_id, session)
+        _require_run(project_id, run_id)
+        items = sorted(
+            (
+                item
+                for item in mock_state.run_events
+                if item["run_id"] == run_id and item["seq"] > after_seq
+            ),
+            key=lambda item: item["seq"],
+        )
+        page, next_cursor = _paginate(items, cursor, limit)
+        return {"items": copy.deepcopy(page), "next_cursor": next_cursor}
+
+    @app.post("/api/v1/projects/{project_id}/runs/{run_id}/cancel")
+    async def cancel_run(
+        project_id: str,
+        run_id: str,
+        payload: RunCancel,
+        request: Request,
+        idempotency_key: IdempotencyKey,
+    ) -> Response:
+        session = _require_session(request)
+        run = _require_run(project_id, run_id)
+        _require_run_controller(run, session)
+        fingerprint = _fingerprint(payload)
+        scope = f"runs.cancel:{project_id}:{run_id}"
+        replay = _idempotency_replay(session, scope, idempotency_key, fingerprint)
+        if replay is not None:
+            return _idempotent_result(replay)
+        # Cancel pending tool approvals on this run alongside the run.
+        for approval in mock_state.tool_approvals:
+            if approval["run_id"] == run["id"] and approval["status"] == "pending":
+                approval["status"] = "cancelled"
+                approval["decided_by_user_id"] = session.user_id
+                approval["decided_at"] = _iso(_utcnow())
+        _transition_run(run, "run.cancelled")
+        body = copy.deepcopy(run)
+        _remember_idempotency(session, scope, idempotency_key, fingerprint, 200, body)
+        return JSONResponse(status_code=200, content=body)
+
+    @app.post("/api/v1/projects/{project_id}/tool-approvals/{approval_id}/decision")
+    async def decide_tool_approval(
+        project_id: str,
+        approval_id: str,
+        payload: ToolApprovalDecision,
+        request: Request,
+        idempotency_key: IdempotencyKey,
+    ) -> Response:
+        session = _require_session(request)
+        approval = _require_tool_approval(project_id, approval_id)
+        run = _require_run(project_id, approval["run_id"])
+        _require_run_controller(run, session)
+        fingerprint = _fingerprint(payload)
+        scope = f"tool-approvals.decision:{project_id}:{approval_id}"
+        replay = _idempotency_replay(session, scope, idempotency_key, fingerprint)
+        if replay is not None:
+            return _idempotent_result(replay)
+        if approval["status"] != "pending":
+            raise MockError(
+                409,
+                "state_conflict",
+                f"Tool approval is already {approval['status']}",
+            )
+        if run["status"] in RUN_TERMINAL_STATUSES:
+            raise MockError(409, "state_conflict", f"Run is already {run['status']}")
+        approval["status"] = TOOL_APPROVAL_DECISION_TARGET[payload.decision]
+        approval["decided_by_user_id"] = session.user_id
+        approval["decided_at"] = _iso(_utcnow())
+        pending_left = any(
+            item["run_id"] == run["id"]
+            and item["id"] != approval["id"]
+            and item["status"] == "pending"
+            for item in mock_state.tool_approvals
+        )
+        if run["status"] == "waiting_approval" and not pending_left:
+            _transition_run(
+                run,
+                "run.resumed",
+                data={"tool_approval_id": approval["id"]},
+            )
+        body = {"approval": copy.deepcopy(approval), "run": copy.deepcopy(run)}
+        _remember_idempotency(session, scope, idempotency_key, fingerprint, 200, body)
+        return JSONResponse(status_code=200, content=body)
 
     return app
 

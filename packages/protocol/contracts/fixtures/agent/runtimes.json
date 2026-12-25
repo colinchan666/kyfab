@@ -1,0 +1,25 @@
+{
+  "items": [
+    {
+      "id": "0193f60f-0600-7700-8000-000000000001",
+      "enterprise_id": "0193f60f-0600-73ba-8dba-25e5d557e71d",
+      "owner_type": "user",
+      "owner_id": "0193f60f-0600-782e-a20d-ac88d8caede3",
+      "kind": "local",
+      "name": "Ada's MacBook Pro",
+      "dsh_version": "0.3.0-rc.4",
+      "os": "darwin",
+      "architecture": "arm64",
+      "capabilities": [
+        "shell",
+        "git",
+        "file",
+        "browser"
+      ],
+      "status": "online",
+      "last_seen_at": "2026-12-18T08:24:00Z",
+      "registered_at": "2026-12-18T08:08:00Z"
+    }
+  ],
+  "next_cursor": null
+}

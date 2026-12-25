@@ -1,0 +1,112 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/b/0.1.0-w2-draft/Runtime.schema.json",
+  "title": "Runtime",
+  "$defs": {
+    "Runtime": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "enterprise_id",
+        "owner_type",
+        "owner_id",
+        "kind",
+        "name",
+        "dsh_version",
+        "os",
+        "architecture",
+        "capabilities",
+        "status",
+        "last_seen_at",
+        "registered_at"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "enterprise_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "owner_type": {
+          "$ref": "#/$defs/RuntimeOwnerType"
+        },
+        "owner_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "kind": {
+          "$ref": "#/$defs/RuntimeKind"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "dsh_version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "os": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "architecture": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          }
+        },
+        "status": {
+          "$ref": "#/$defs/RuntimeStatus"
+        },
+        "last_seen_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "registered_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "RuntimeKind": {
+      "type": "string",
+      "description": "local nodes register per user; managed nodes are team-deployed (B-06).",
+      "enum": [
+        "local",
+        "managed"
+      ]
+    },
+    "RuntimeOwnerType": {
+      "type": "string",
+      "enum": [
+        "user",
+        "team"
+      ]
+    },
+    "RuntimeStatus": {
+      "type": "string",
+      "description": "Derived from gateway heartbeats; never a stored liveness flag.",
+      "enum": [
+        "online",
+        "offline"
+      ]
+    }
+  },
+  "$ref": "#/$defs/Runtime"
+}

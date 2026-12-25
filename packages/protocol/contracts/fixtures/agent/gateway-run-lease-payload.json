@@ -1,0 +1,20 @@
+{
+  "run_id": "0193f60f-0600-7800-8000-000000000002",
+  "kind": "worker",
+  "lease_id": "lease-0193f60f-0600-7802",
+  "lease_expires_at": "2026-12-18T08:50:00Z",
+  "project_id": "0193f60f-0600-7100-8000-000000000001",
+  "task_id": "0193f60f-0600-7400-8000-000000000001",
+  "authorization_id": "0193f60f-0600-7600-8000-000000000002",
+  "project_agent_binding_id": "0193f60f-0600-7300-8000-000000000002",
+  "agent_id": "0193f60f-0600-7200-8000-000000000003",
+  "agent_version_id": "0193f60f-0600-7200-8000-000000000004",
+  "dsh_session_spec": {
+    "instructions": "Complete the payment facade task.",
+    "allowed_tools": [
+      "shell",
+      "git",
+      "file"
+    ]
+  }
+}

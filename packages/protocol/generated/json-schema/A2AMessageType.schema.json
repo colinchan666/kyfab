@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/b/0.1.0-w2-draft/A2AMessageType.schema.json",
+  "title": "A2AMessageType",
+  "$defs": {
+    "A2AMessageType": {
+      "type": "string",
+      "description": "Project-inbox message types. offer/accept never grant execution\npermission; only the C-slice human authorization does, and only\nthe control plane creates worker runs.\n",
+      "enum": [
+        "task.offer",
+        "task.accept",
+        "task.decline",
+        "task.progress",
+        "task.complete",
+        "task.cancel",
+        "message"
+      ]
+    }
+  },
+  "$ref": "#/$defs/A2AMessageType"
+}

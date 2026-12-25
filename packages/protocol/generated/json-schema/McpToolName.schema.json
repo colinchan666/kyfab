@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/b/0.1.0-w2-draft/McpToolName.schema.json",
+  "title": "McpToolName",
+  "$defs": {
+    "McpToolName": {
+      "type": "string",
+      "description": "v0.1 minimal MCP tool set. Forbidden actions (authorization\ndecisions, review, membership, binding, ACLs, settings, cross\nproject) have no tool at all; denylists are not the mechanism.\n",
+      "enum": [
+        "project.agents.list",
+        "tasks.list",
+        "tasks.get",
+        "tasks.create",
+        "tasks.offer",
+        "messages.send",
+        "knowledge.search",
+        "artifacts.upload",
+        "knowledge.create_personal_draft"
+      ]
+    }
+  },
+  "$ref": "#/$defs/McpToolName"
+}

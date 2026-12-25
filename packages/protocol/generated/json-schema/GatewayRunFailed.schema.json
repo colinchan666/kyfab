@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/b/0.1.0-w2-draft/GatewayRunFailed.schema.json",
+  "title": "GatewayRunFailed",
+  "$defs": {
+    "GatewayRunFailed": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "run_id",
+        "lease_id",
+        "failure_code",
+        "recoverable"
+      ],
+      "description": "run.failed payload; failure code plus recoverability for queueing decisions.",
+      "properties": {
+        "run_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "lease_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "failure_code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "recoverable": {
+          "type": "boolean",
+          "description": "Recoverable failures may requeue the run before any execution side effect."
+        },
+        "log_ref": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    }
+  },
+  "$ref": "#/$defs/GatewayRunFailed"
+}

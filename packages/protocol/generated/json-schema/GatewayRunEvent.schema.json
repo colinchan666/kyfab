@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/b/0.1.0-w2-draft/GatewayRunEvent.schema.json",
+  "title": "GatewayRunEvent",
+  "$defs": {
+    "GatewayRunEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "run_id",
+        "seq",
+        "type",
+        "occurred_at",
+        "data"
+      ],
+      "description": "run.event payload; monotonic seq per run. The control plane\npersists then acks; the node retransmits unacked sequence numbers\nafter reconnect.\n",
+      "properties": {
+        "run_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "type": {
+          "$ref": "#/$defs/RunStreamEventType"
+        },
+        "occurred_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "data": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      }
+    },
+    "RunStreamEventType": {
+      "type": "string",
+      "description": "Run event record types on the persisted per-run stream.",
+      "enum": [
+        "status",
+        "message",
+        "tool.call",
+        "tool.result",
+        "approval.requested",
+        "artifact.uploaded",
+        "log"
+      ]
+    }
+  },
+  "$ref": "#/$defs/GatewayRunEvent"
+}

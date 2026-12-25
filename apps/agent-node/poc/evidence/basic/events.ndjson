@@ -1,0 +1,8 @@
+{"type":"session","sessionId":"session-fa404be8-de34-4aab-b2d6-64af8598c68b","cwd":"/Users/cc/.qwenworkcn/workspace/my2cf8h7bcd64u1f/kyfab/apps/agent-node/poc/workspaces/basic"}
+{"type":"status","phase":"turn_start","turn":1}
+{"type":"status","phase":"step_start","turn":1,"step":1}
+{"type":"thinking","text":"The user wants exactly the single word: POCOK. Just respond."}
+{"type":"text","text":"POCOK"}
+{"type":"status","phase":"step_end","turn":1,"step":1,"usage":{"inputTokens":6208,"outputTokens":19,"cacheReadTokens":0,"cacheWriteTokens":0,"totalTokens":6227}}
+{"type":"status","phase":"turn_end","turn":1,"reason":{"kind":"completed"}}
+{"type":"final","sessionId":"session-fa404be8-de34-4aab-b2d6-64af8598c68b","reason":{"kind":"completed"},"text":"POCOK"}

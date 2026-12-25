@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/b/0.1.0-w2-draft/RunEvent.schema.json",
+  "title": "RunEvent",
+  "$defs": {
+    "RunEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "run_id",
+        "seq",
+        "type",
+        "occurred_at",
+        "data"
+      ],
+      "description": "Append-only per-run event records with a monotonic seq; consumers\nresume with after_seq. Large payloads live in object storage\nreferences inside data, never inlined.\n",
+      "properties": {
+        "run_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "type": {
+          "$ref": "#/$defs/RunStreamEventType"
+        },
+        "occurred_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "data": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Type-specific payload; declared per RunStreamEventType."
+        }
+      }
+    },
+    "RunStreamEventType": {
+      "type": "string",
+      "description": "Run event record types on the persisted per-run stream.",
+      "enum": [
+        "status",
+        "message",
+        "tool.call",
+        "tool.result",
+        "approval.requested",
+        "artifact.uploaded",
+        "log"
+      ]
+    }
+  },
+  "$ref": "#/$defs/RunEvent"
+}

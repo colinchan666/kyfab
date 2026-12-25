@@ -1,0 +1,265 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/b/0.1.0-w2-draft/ProjectAgentDirectoryResponse.schema.json",
+  "title": "ProjectAgentDirectoryResponse",
+  "$defs": {
+    "BindingRole": {
+      "type": "string",
+      "description": "Project role; a project has exactly one active manager at a time.",
+      "enum": [
+        "manager",
+        "worker"
+      ]
+    },
+    "BindingStatus": {
+      "type": "string",
+      "description": "Manager bindings are never paused; removed keeps history.",
+      "enum": [
+        "active",
+        "paused",
+        "removed"
+      ]
+    },
+    "EnterpriseRole": {
+      "type": "string",
+      "enum": [
+        "owner",
+        "admin",
+        "member"
+      ]
+    },
+    "ProjectAgentBinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "enterprise_id",
+        "project_id",
+        "agent_id",
+        "agent_version_id",
+        "owner_user_id",
+        "role",
+        "status",
+        "auto_accept",
+        "max_concurrent_runs",
+        "subscriptions",
+        "created_at",
+        "updated_at"
+      ],
+      "description": "Fixed-version project role binding. auto_accept applies to\nworkers only and never replaces human execution authorization.\nThe binding owner must be the Agent owner.\n",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "enterprise_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "project_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "agent_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "agent_version_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "owner_user_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "role": {
+          "$ref": "#/$defs/BindingRole"
+        },
+        "status": {
+          "$ref": "#/$defs/BindingStatus"
+        },
+        "auto_accept": {
+          "type": "boolean"
+        },
+        "max_concurrent_runs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64
+        },
+        "subscriptions": {
+          "type": "array",
+          "description": "Topic filters the scheduler matches worker bindings against.",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          }
+        },
+        "removed_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "ProjectAgentDirectoryEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "entry_type",
+        "binding",
+        "member"
+      ],
+      "description": "Manager/worker entries carry the binding; human entries carry the\nproject member available for assignment. Exactly one of the two\nis non-null per entry type.\n",
+      "properties": {
+        "entry_type": {
+          "$ref": "#/$defs/ProjectAgentDirectoryEntryType"
+        },
+        "binding": {
+          "description": "Present for manager/worker entries; null for human entries.",
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/ProjectAgentBinding"
+            }
+          ]
+        },
+        "member": {
+          "description": "Present for human entries; null for agent entries.",
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/ProjectMember"
+            }
+          ]
+        }
+      }
+    },
+    "ProjectAgentDirectoryEntryType": {
+      "type": "string",
+      "enum": [
+        "manager",
+        "worker",
+        "human"
+      ]
+    },
+    "ProjectAgentDirectoryResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "items",
+        "next_cursor"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProjectAgentDirectoryEntry"
+          }
+        },
+        "next_cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "ProjectMember": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "enterprise_id",
+        "project_id",
+        "user_id",
+        "role",
+        "created_at",
+        "user"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "enterprise_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "project_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "user_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "role": {
+          "$ref": "#/$defs/ProjectRole"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "user": {
+          "$ref": "#/$defs/UserProfile"
+        }
+      }
+    },
+    "ProjectRole": {
+      "type": "string",
+      "enum": [
+        "owner",
+        "admin",
+        "member",
+        "viewer"
+      ]
+    },
+    "UserProfile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "enterprise_id",
+        "email",
+        "display_name",
+        "enterprise_role"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "enterprise_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "email": {
+          "type": "string",
+          "format": "email"
+        },
+        "display_name": {
+          "type": "string"
+        },
+        "enterprise_role": {
+          "$ref": "#/$defs/EnterpriseRole"
+        }
+      }
+    }
+  },
+  "$ref": "#/$defs/ProjectAgentDirectoryResponse"
+}

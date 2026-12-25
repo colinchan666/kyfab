@@ -1,0 +1,32 @@
+{
+  "event_id": "0193f60f-0600-7e00-8000-000000000001",
+  "type": "run.completed",
+  "version": 1,
+  "occurred_at": "2026-12-18T08:31:00Z",
+  "enterprise_id": "0193f60f-0600-73ba-8dba-25e5d557e71d",
+  "project_id": "0193f60f-0600-7100-8000-000000000001",
+  "actor": {
+    "type": "agent",
+    "id": "0193f60f-0600-7200-8000-000000000003"
+  },
+  "subject": {
+    "type": "run",
+    "id": "0193f60f-0600-7800-8000-000000000002"
+  },
+  "correlation_id": null,
+  "causation_id": null,
+  "data": {
+    "run_id": "0193f60f-0600-7800-8000-000000000002",
+    "project_id": "0193f60f-0600-7100-8000-000000000001",
+    "kind": "worker",
+    "from_status": "running",
+    "to_status": "completed",
+    "task_id": "0193f60f-0600-7400-8000-000000000001",
+    "authorization_id": "0193f60f-0600-7600-8000-000000000002",
+    "project_agent_binding_id": "0193f60f-0600-7300-8000-000000000002",
+    "runtime_id": "0193f60f-0600-7700-8000-000000000001",
+    "tool_approval_id": null,
+    "failure_code": null,
+    "ended_at": "2026-12-18T08:31:00Z"
+  }
+}

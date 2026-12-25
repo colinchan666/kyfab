@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/b/0.1.0-w2-draft/GatewayFrameType.schema.json",
+  "title": "GatewayFrameType",
+  "$defs": {
+    "GatewayFrameType": {
+      "type": "string",
+      "description": "Agent Gateway frame types. All frames are JSON objects with\nprotocol_version, message_id, type, and a type-specific payload;\nserver-originated commands additionally carry command_id and\nrequire an ack. Frames flow only on the node-initiated\nauthenticated WebSocket at /api/v1/agent-gateway.\n",
+      "enum": [
+        "node.hello",
+        "node.welcome",
+        "node.heartbeat",
+        "run.started",
+        "run.event",
+        "run.completed",
+        "run.failed",
+        "message.send",
+        "run.lease",
+        "run.cancel",
+        "tool_approval.decision",
+        "message.deliver",
+        "command.ack"
+      ]
+    }
+  },
+  "$ref": "#/$defs/GatewayFrameType"
+}

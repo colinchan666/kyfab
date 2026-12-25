@@ -1,0 +1,3026 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Kyfab control plane — B-owned agent and execution slice",
+    "version": "0.1.0-w2-draft",
+    "description": "B-owned public slices for the W2 contract cut: user Agent assets and\nimmutable versions, the project Agent directory (manager and worker\nProjectAgentBindings plus human members available for assignment),\nmanager replacement, visible Runtimes, the Run lifecycle surface\n(status, event stream, cancel) and the human tool-approval decision\nendpoint. The Agent Gateway frame protocol, the A2A message contract,\nand the MCP tool contract are published here as component schemas;\ntheir transports (WebSocket gateway, MCP server) are not REST paths.\n\nThe semantic source is docs/architecture/interface-contracts.md\n(sections 3.2, 3.5, 6, 7, 8), docs/architecture/data-model.md\n(sections 4.3/4.4), and docs/architecture/state-machines.md\n(sections 4/5). Shared envelopes, actors, error and pagination\ncomponents are owned by the A slice (a-control-plane.yaml) and\nreferenced here; ProjectId and ProjectMember are owned by the C slice\n(c-work.yaml). This slice never redefines them.\n\nRun creation is not public: worker Runs are created by the control\nplane only after a human execution-authorization approval (C slice),\nand scheduler Runs only under a project manager binding. Run and\ntool-approval endpoints live here; the C slice only records run\nreferences on Task state.\n",
+    "x-contract-owner": "B",
+    "x-contract-status": "w2-draft",
+    "x-contract-change-control": "docs/architecture/interface-contracts.md"
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:4010",
+      "description": "X-01 mock server"
+    },
+    {
+      "url": "http://127.0.0.1:8000",
+      "description": "Local control plane"
+    }
+  ],
+  "security": [
+    {
+      "bearerAuth": []
+    }
+  ],
+  "tags": [
+    {
+      "name": "agents",
+      "description": "User-owned Agent assets and immutable versions"
+    },
+    {
+      "name": "runtimes",
+      "description": "Visible execution runtimes and node inventory"
+    },
+    {
+      "name": "project-agents",
+      "description": "Project Agent directory, worker bindings, and manager replacement"
+    },
+    {
+      "name": "runs",
+      "description": "Run lifecycle reads, event stream, and cancel"
+    },
+    {
+      "name": "tool-approvals",
+      "description": "Human decisions for high-risk DSH tool approvals"
+    }
+  ],
+  "paths": {
+    "/api/v1/agents": {
+      "post": {
+        "tags": [
+          "agents"
+        ],
+        "operationId": "createAgent",
+        "summary": "Create an Agent and its first immutable version",
+        "description": "Creates the Agent owned by the caller and its first\nAgentVersion in one transaction. There is no enterprise-level\nAgent registry; Agents belong to users.\n",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Agent created with its first version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "agents"
+        ],
+        "operationId": "listAgents",
+        "summary": "Agents owned by the current user",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Owned agents",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
+    },
+    "/api/v1/agents/{agent_id}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/AgentId"
+        }
+      ],
+      "get": {
+        "tags": [
+          "agents"
+        ],
+        "operationId": "getAgent",
+        "summary": "Agent detail with its versions",
+        "description": "Requires Agent ownership.",
+        "responses": {
+          "200": {
+            "description": "Agent detail",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentDetail"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "agents"
+        ],
+        "operationId": "updateAgent",
+        "summary": "Rename, describe, pause, or archive an Agent",
+        "description": "Partial update owned by the Agent owner. Archiving is terminal;\npaused Agents stop accepting new offers or scheduling while\nin-flight Runs finish per project policy.\n",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated Agent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Agent"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
+    },
+    "/api/v1/agents/{agent_id}/versions": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/AgentId"
+        }
+      ],
+      "post": {
+        "tags": [
+          "agents"
+        ],
+        "operationId": "appendAgentVersion",
+        "summary": "Append an immutable Agent version",
+        "description": "Appends the next version. Versions are immutable and never\nrepublished; a binding upgrades by explicit update or rebind,\nnever in mid-Run. Model credentials are never stored.\n",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentVersionCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Appended version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentVersion"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
+    },
+    "/api/v1/enterprises/{enterprise_id}/runtimes": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/EnterpriseId"
+        }
+      ],
+      "get": {
+        "tags": [
+          "runtimes"
+        ],
+        "operationId": "listRuntimes",
+        "summary": "Visible runtimes and execution nodes",
+        "description": "Enterprise-scoped read of B-owned runtimes, filtered by ownership\nor team authorization for the caller. Runtime resources are\nregistered by Agent Nodes through the gateway; the one-time\nregistration tokens are issued by the A slice (A-06). Online\nstatus is derived from gateway heartbeats, not stored flags.\n",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Visible runtimes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/agents": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProjectId"
+        }
+      ],
+      "get": {
+        "tags": [
+          "project-agents"
+        ],
+        "operationId": "listProjectAgents",
+        "summary": "Project Agent directory",
+        "description": "Manager and worker bindings plus human members available for\nassignment. Requires project membership. There is no\nenterprise-level Agent search; discovery happens per project.\n",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Directory entries",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectAgentDirectoryResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "project-agents"
+        ],
+        "operationId": "joinProjectAsWorker",
+        "summary": "Join an owned Agent into the project as a worker",
+        "description": "A project member binds their own Agent as a worker at a fixed\nversion. The Agent must not already hold an unremoved binding in\nthe project; the same Agent cannot be both manager and worker.\nauto_accept defaults to false and never grants execution\nauthorization.\n",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkerBindingCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created worker binding",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectAgentBinding"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/agents/{binding_id}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProjectId"
+        },
+        {
+          "$ref": "#/components/parameters/BindingId"
+        }
+      ],
+      "patch": {
+        "tags": [
+          "project-agents"
+        ],
+        "operationId": "updateProjectAgentBinding",
+        "summary": "Update a worker binding",
+        "description": "The Agent owner may change auto_accept, subscriptions, and\nconcurrency, or pause/activate the worker binding; project admins\nmay do the same. Manager bindings cannot be paused here and are\nonly replaced through the manager replacement endpoint. Version\nchanges require an explicit rebind, never a silent upgrade.\n",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BindingUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated binding",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectAgentBinding"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "project-agents"
+        ],
+        "operationId": "removeProjectAgentBinding",
+        "summary": "Remove a worker binding",
+        "description": "Removes a worker binding; the binding keeps history with status\nremoved. Requires the Agent owner or a project admin. Manager\nbindings are only removable through manager replacement.\n",
+        "responses": {
+          "204": {
+            "description": "Binding removed"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/manager-agent": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProjectId"
+        }
+      ],
+      "put": {
+        "tags": [
+          "project-agents"
+        ],
+        "operationId": "replaceManagerAgent",
+        "summary": "Replace the project manager Agent",
+        "description": "Atomically moves the project from the current manager binding to\na new one: the old binding becomes removed and the new binding\nbecomes active in one transaction; the project never has zero or\ntwo active managers. Requires a project admin who owns the new\nAgent.\n",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManagerAgentReplace"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The new active manager binding",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectAgentBinding"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/runs/{run_id}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProjectId"
+        },
+        {
+          "$ref": "#/components/parameters/RunId"
+        }
+      ],
+      "get": {
+        "tags": [
+          "runs"
+        ],
+        "operationId": "getRun",
+        "summary": "Run status with authorization and node references",
+        "description": "Requires project membership. Worker runs always carry task and\nauthorization references; scheduler runs bind the active manager\nbinding instead. Run creation is not public.\n",
+        "responses": {
+          "200": {
+            "description": "Run detail",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Run"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/runs/{run_id}/events": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProjectId"
+        },
+        {
+          "$ref": "#/components/parameters/RunId"
+        }
+      ],
+      "get": {
+        "tags": [
+          "runs"
+        ],
+        "operationId": "listRunEvents",
+        "summary": "Run event stream, resumable by sequence",
+        "description": "Monotonic per-run sequence numbers; clients reconnect with\nafter_seq and treat push as a cache hint only. Large logs and\nattachments are referenced through object storage, never inlined.\n",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AfterSeq"
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Run events in ascending sequence order",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunEventListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/runs/{run_id}/cancel": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProjectId"
+        },
+        {
+          "$ref": "#/components/parameters/RunId"
+        }
+      ],
+      "post": {
+        "tags": [
+          "runs"
+        ],
+        "operationId": "cancelRun",
+        "summary": "Cancel a run",
+        "description": "Requires the task human owner or a project admin. Terminal runs\ncannot be cancelled; task state changes are driven by the C-slice\ntask commands, not by this endpoint.\n",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunCancel"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Cancelled run",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Run"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/tool-approvals/{approval_id}/decision": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProjectId"
+        },
+        {
+          "$ref": "#/components/parameters/ToolApprovalId"
+        }
+      ],
+      "post": {
+        "tags": [
+          "tool-approvals"
+        ],
+        "operationId": "decideToolApproval",
+        "summary": "Human decision on a high-risk tool approval",
+        "description": "Requires the task human owner or a project admin; Agents can\nnever decide, and a Run only resumes when every pending approval\nis decided. Approval affects this tool call only; it never\ncreates a new worker Run and is separate from the C-slice\nexecution authorization.\n",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ToolApprovalDecision"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Decided approval and the resulting run state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ToolApprovalDecisionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "parameters": {
+      "AgentId": {
+        "name": "agent_id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "BindingId": {
+        "name": "binding_id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "RunId": {
+        "name": "run_id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "ToolApprovalId": {
+        "name": "approval_id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "AfterSeq": {
+        "name": "after_seq",
+        "in": "query",
+        "required": false,
+        "description": "Resume the event stream after this sequence number.",
+        "schema": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0
+        }
+      },
+      "Cursor": {
+        "name": "cursor",
+        "in": "query",
+        "required": false,
+        "schema": {
+          "type": "string"
+        }
+      },
+      "EnterpriseId": {
+        "name": "enterprise_id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "IdempotencyKey": {
+        "name": "Idempotency-Key",
+        "in": "header",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        }
+      },
+      "Limit": {
+        "name": "limit",
+        "in": "query",
+        "required": false,
+        "schema": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200,
+          "default": 50
+        }
+      },
+      "ProjectId": {
+        "name": "project_id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "format": "uuid"
+        }
+      }
+    },
+    "schemas": {
+      "AgentStatus": {
+        "type": "string",
+        "description": "Agent lifecycle; paused stops new offers/scheduling, archived is terminal.",
+        "enum": [
+          "active",
+          "paused",
+          "archived"
+        ]
+      },
+      "Agent": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "enterprise_id",
+          "owner_user_id",
+          "name",
+          "description",
+          "status",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "enterprise_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "owner_user_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 2000
+          },
+          "status": {
+            "$ref": "#/components/schemas/AgentStatus"
+          },
+          "latest_version_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Newest immutable version; null only before the first version exists."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "AgentVersion": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "enterprise_id",
+          "agent_id",
+          "version_no",
+          "runtime_id",
+          "instructions",
+          "skills",
+          "model_ref",
+          "config",
+          "dsh_version",
+          "created_by_user_id",
+          "created_at"
+        ],
+        "description": "Immutable version; unique (agent_id, version_no); never republished.",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "enterprise_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "agent_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "version_no": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "runtime_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Runtime capability baseline the version was authored against."
+          },
+          "instructions": {
+            "type": "string",
+            "maxLength": 50000
+          },
+          "skills": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            }
+          },
+          "model_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "config": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "Non-secret runtime configuration; model credentials are never stored."
+          },
+          "dsh_version": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "created_by_user_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "AgentCreate": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "description",
+          "first_version"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 2000
+          },
+          "first_version": {
+            "$ref": "#/components/schemas/AgentVersionCreate"
+          }
+        }
+      },
+      "AgentVersionCreate": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "runtime_id",
+          "instructions",
+          "skills",
+          "model_ref",
+          "dsh_version"
+        ],
+        "properties": {
+          "runtime_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "instructions": {
+            "type": "string",
+            "maxLength": 50000
+          },
+          "skills": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            }
+          },
+          "model_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "config": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "dsh_version": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          }
+        }
+      },
+      "AgentUpdate": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 2000
+          },
+          "status": {
+            "$ref": "#/components/schemas/AgentStatus"
+          }
+        }
+      },
+      "AgentDetail": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Agent plus its full version history. Field-parity with Agent is\nasserted by test_contracts.py: flattened on purpose because the\ncontract-wide additionalProperties: false rule (unknown fields\nare rejected) does not compose with allOf inheritance in JSON\nSchema semantics.\n",
+        "required": [
+          "id",
+          "enterprise_id",
+          "owner_user_id",
+          "name",
+          "description",
+          "status",
+          "versions",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "enterprise_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "owner_user_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 2000
+          },
+          "status": {
+            "$ref": "#/components/schemas/AgentStatus"
+          },
+          "latest_version_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Newest immutable version; null only before the first version exists."
+          },
+          "versions": {
+            "type": "array",
+            "description": "Full version history in ascending version_no order.",
+            "items": {
+              "$ref": "#/components/schemas/AgentVersion"
+            }
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "AgentListResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Agent"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "BindingRole": {
+        "type": "string",
+        "description": "Project role; a project has exactly one active manager at a time.",
+        "enum": [
+          "manager",
+          "worker"
+        ]
+      },
+      "BindingStatus": {
+        "type": "string",
+        "description": "Manager bindings are never paused; removed keeps history.",
+        "enum": [
+          "active",
+          "paused",
+          "removed"
+        ]
+      },
+      "ProjectAgentBinding": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "enterprise_id",
+          "project_id",
+          "agent_id",
+          "agent_version_id",
+          "owner_user_id",
+          "role",
+          "status",
+          "auto_accept",
+          "max_concurrent_runs",
+          "subscriptions",
+          "created_at",
+          "updated_at"
+        ],
+        "description": "Fixed-version project role binding. auto_accept applies to\nworkers only and never replaces human execution authorization.\nThe binding owner must be the Agent owner.\n",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "enterprise_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "agent_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "agent_version_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "owner_user_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "role": {
+            "$ref": "#/components/schemas/BindingRole"
+          },
+          "status": {
+            "$ref": "#/components/schemas/BindingStatus"
+          },
+          "auto_accept": {
+            "type": "boolean"
+          },
+          "max_concurrent_runs": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 64
+          },
+          "subscriptions": {
+            "type": "array",
+            "description": "Topic filters the scheduler matches worker bindings against.",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            }
+          },
+          "removed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "WorkerBindingCreate": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "agent_id",
+          "agent_version_id"
+        ],
+        "properties": {
+          "agent_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "agent_version_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "auto_accept": {
+            "type": "boolean",
+            "default": false
+          },
+          "max_concurrent_runs": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 64,
+            "default": 1
+          },
+          "subscriptions": {
+            "type": "array",
+            "default": [],
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            }
+          }
+        }
+      },
+      "BindingUpdate": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "auto_accept": {
+            "type": "boolean"
+          },
+          "max_concurrent_runs": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 64
+          },
+          "subscriptions": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            }
+          },
+          "status": {
+            "type": "string",
+            "description": "Worker pause/activate; manager bindings reject pause.",
+            "enum": [
+              "active",
+              "paused"
+            ]
+          }
+        }
+      },
+      "ManagerAgentReplace": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "agent_id",
+          "agent_version_id"
+        ],
+        "properties": {
+          "agent_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "agent_version_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "ProjectAgentDirectoryEntryType": {
+        "type": "string",
+        "enum": [
+          "manager",
+          "worker",
+          "human"
+        ]
+      },
+      "ProjectAgentDirectoryEntry": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "entry_type",
+          "binding",
+          "member"
+        ],
+        "description": "Manager/worker entries carry the binding; human entries carry the\nproject member available for assignment. Exactly one of the two\nis non-null per entry type.\n",
+        "properties": {
+          "entry_type": {
+            "$ref": "#/components/schemas/ProjectAgentDirectoryEntryType"
+          },
+          "binding": {
+            "description": "Present for manager/worker entries; null for human entries.",
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ProjectAgentBinding"
+              }
+            ]
+          },
+          "member": {
+            "description": "Present for human entries; null for agent entries.",
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ProjectMember"
+              }
+            ]
+          }
+        }
+      },
+      "ProjectAgentDirectoryResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProjectAgentDirectoryEntry"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "RuntimeKind": {
+        "type": "string",
+        "description": "local nodes register per user; managed nodes are team-deployed (B-06).",
+        "enum": [
+          "local",
+          "managed"
+        ]
+      },
+      "RuntimeStatus": {
+        "type": "string",
+        "description": "Derived from gateway heartbeats; never a stored liveness flag.",
+        "enum": [
+          "online",
+          "offline"
+        ]
+      },
+      "Runtime": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "enterprise_id",
+          "owner_type",
+          "owner_id",
+          "kind",
+          "name",
+          "dsh_version",
+          "os",
+          "architecture",
+          "capabilities",
+          "status",
+          "last_seen_at",
+          "registered_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "enterprise_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "owner_type": {
+            "$ref": "#/components/schemas/RuntimeOwnerType"
+          },
+          "owner_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/RuntimeKind"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "dsh_version": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "os": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "architecture": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            }
+          },
+          "status": {
+            "$ref": "#/components/schemas/RuntimeStatus"
+          },
+          "last_seen_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "registered_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "RuntimeListResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Runtime"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "RunKind": {
+        "type": "string",
+        "description": "worker runs require task+authorization; scheduler runs bind the manager.",
+        "enum": [
+          "worker",
+          "scheduler"
+        ]
+      },
+      "RunStatus": {
+        "type": "string",
+        "description": "Terminal statuses never return to non-terminal; retries create new runs.",
+        "enum": [
+          "queued",
+          "leased",
+          "running",
+          "waiting_approval",
+          "completed",
+          "failed",
+          "cancelled",
+          "lost"
+        ]
+      },
+      "Run": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "enterprise_id",
+          "project_id",
+          "kind",
+          "task_id",
+          "authorization_id",
+          "project_agent_binding_id",
+          "agent_id",
+          "agent_version_id",
+          "runtime_id",
+          "status",
+          "created_at",
+          "started_at",
+          "ended_at"
+        ],
+        "description": "Worker runs carry a task and an approved authorization; scheduler\nruns leave both null and bind the active manager binding. The\nbinding, agent version, runtime, and DSH version must stay\ntraceable on the run record.\n",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "enterprise_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/RunKind"
+          },
+          "task_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "authorization_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "project_agent_binding_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "agent_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "agent_version_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "runtime_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "status": {
+            "$ref": "#/components/schemas/RunStatus"
+          },
+          "trigger_type": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What created the run, for example authorization_approved or manager_schedule."
+          },
+          "triggered_by": {
+            "description": "Actor that triggered the run, using the shared Actor object.",
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Actor"
+              }
+            ]
+          },
+          "lease_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lease_expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "heartbeat_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "failure_code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 100
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "started_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "ended_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "RunCancel": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "type": "string",
+            "maxLength": 500
+          }
+        }
+      },
+      "RunStreamEventType": {
+        "type": "string",
+        "description": "Run event record types on the persisted per-run stream.",
+        "enum": [
+          "status",
+          "message",
+          "tool.call",
+          "tool.result",
+          "approval.requested",
+          "artifact.uploaded",
+          "log"
+        ]
+      },
+      "RunEvent": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "run_id",
+          "seq",
+          "type",
+          "occurred_at",
+          "data"
+        ],
+        "description": "Append-only per-run event records with a monotonic seq; consumers\nresume with after_seq. Large payloads live in object storage\nreferences inside data, never inlined.\n",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "seq": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "type": {
+            "$ref": "#/components/schemas/RunStreamEventType"
+          },
+          "occurred_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "Type-specific payload; declared per RunStreamEventType."
+          }
+        }
+      },
+      "RunEventListResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RunEvent"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ToolApprovalStatus": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "approved",
+          "rejected",
+          "expired",
+          "cancelled"
+        ]
+      },
+      "RunToolApproval": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "enterprise_id",
+          "project_id",
+          "run_id",
+          "tool_call_id",
+          "tool_name",
+          "request_payload",
+          "status",
+          "expires_at",
+          "decided_by_user_id",
+          "decided_at",
+          "created_at"
+        ],
+        "description": "Independent from the C-slice execution authorization; deciding\nnever spawns a run and Agents can never decide.\n",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "enterprise_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "tool_call_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "tool_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "request_payload": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "Redacted tool-call arguments as requested by the DSH session."
+          },
+          "status": {
+            "$ref": "#/components/schemas/ToolApprovalStatus"
+          },
+          "expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "decided_by_user_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "decided_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "ToolApprovalDecision": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "decision"
+        ],
+        "properties": {
+          "decision": {
+            "type": "string",
+            "enum": [
+              "approve",
+              "reject"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 500
+          }
+        }
+      },
+      "ToolApprovalDecisionResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "approval",
+          "run"
+        ],
+        "description": "The updated approval plus the resulting run; a waiting_approval\nrun resumes to running only when no other pending approval\nremains.\n",
+        "properties": {
+          "approval": {
+            "$ref": "#/components/schemas/RunToolApproval"
+          },
+          "run": {
+            "$ref": "#/components/schemas/Run"
+          }
+        }
+      },
+      "RunEventType": {
+        "type": "string",
+        "description": "run.* domain event types carried by the shared DomainEventEnvelope\n(contracts/asyncapi/platform-events.yaml). The payload for each\ntype matches RunEventData; consumers re-read the run by subject\ninstead of trusting the event as state.\n",
+        "enum": [
+          "run.created",
+          "run.leased",
+          "run.started",
+          "run.lease_requeued",
+          "run.approval_requested",
+          "run.resumed",
+          "run.completed",
+          "run.failed",
+          "run.cancelled",
+          "run.lost"
+        ]
+      },
+      "RunEventData": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "run_id",
+          "project_id",
+          "kind",
+          "from_status",
+          "to_status"
+        ],
+        "description": "Event-specific data for run.* events on the shared domain-event stream.",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/RunKind"
+          },
+          "from_status": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "description": "Null for run.created, which has no source status."
+          },
+          "to_status": {
+            "$ref": "#/components/schemas/RunStatus"
+          },
+          "task_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "authorization_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "project_agent_binding_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "runtime_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "tool_approval_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "failure_code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 100
+          },
+          "ended_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "MessageEventType": {
+        "type": "string",
+        "description": "message.* domain event types carried by the shared DomainEventEnvelope.",
+        "enum": [
+          "message.delivered",
+          "message.failed"
+        ]
+      },
+      "MessageEventData": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "message_id",
+          "project_id",
+          "recipient_agent_id",
+          "status"
+        ],
+        "description": "Event-specific data for message.* events on the shared domain-event stream.",
+        "properties": {
+          "message_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "recipient_agent_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "task_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "delivered",
+              "failed"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 500
+          }
+        }
+      },
+      "A2ASender": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "id"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "agent",
+              "system"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "A2ARecipient": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "id"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Recipients are always project agents; humans never receive A2A messages.",
+            "enum": [
+              "agent"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "A2AMessageType": {
+        "type": "string",
+        "description": "Project-inbox message types. offer/accept never grant execution\npermission; only the C-slice human authorization does, and only\nthe control plane creates worker runs.\n",
+        "enum": [
+          "task.offer",
+          "task.accept",
+          "task.decline",
+          "task.progress",
+          "task.complete",
+          "task.cancel",
+          "message"
+        ]
+      },
+      "A2AMessage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "message_id",
+          "project_id",
+          "task_id",
+          "from",
+          "to",
+          "type",
+          "protocol_version",
+          "idempotency_key",
+          "created_at",
+          "payload"
+        ],
+        "description": "Project-scoped agent-to-agent inbox message; persisted, audited,\nand delivered by the control plane. Cross-project or removed/\npaused recipients are rejected. A message never changes task\nauthorization state.\n",
+        "properties": {
+          "message_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "task_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "from": {
+            "$ref": "#/components/schemas/A2ASender"
+          },
+          "to": {
+            "$ref": "#/components/schemas/A2ARecipient"
+          },
+          "type": {
+            "$ref": "#/components/schemas/A2AMessageType"
+          },
+          "protocol_version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "correlation_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "idempotency_key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "payload": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "Type-specific payload; offers carry acceptance_id and expiry only."
+          }
+        }
+      },
+      "GatewayFrameType": {
+        "type": "string",
+        "description": "Agent Gateway frame types. All frames are JSON objects with\nprotocol_version, message_id, type, and a type-specific payload;\nserver-originated commands additionally carry command_id and\nrequire an ack. Frames flow only on the node-initiated\nauthenticated WebSocket at /api/v1/agent-gateway.\n",
+        "enum": [
+          "node.hello",
+          "node.welcome",
+          "node.heartbeat",
+          "run.started",
+          "run.event",
+          "run.completed",
+          "run.failed",
+          "message.send",
+          "run.lease",
+          "run.cancel",
+          "tool_approval.decision",
+          "message.deliver",
+          "command.ack"
+        ]
+      },
+      "GatewayFrame": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "protocol_version",
+          "message_id",
+          "type",
+          "payload"
+        ],
+        "description": "Common frame envelope. The payload schema is selected by type\nfrom the Gateway*Payload schemas; commands (run.lease, run.cancel,\ntool_approval.decision, message.deliver) additionally carry\ncommand_id and the node must ack each command exactly once, with\nduplicate command_ids treated idempotently.\n",
+        "properties": {
+          "protocol_version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "message_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "type": {
+            "$ref": "#/components/schemas/GatewayFrameType"
+          },
+          "command_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Present on server-originated commands and their acks."
+          },
+          "correlation_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "payload": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "Type-specific payload; see the Gateway*Payload schemas."
+          }
+        }
+      },
+      "GatewayNodeHello": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "node_name",
+          "dsh_version",
+          "os",
+          "architecture",
+          "capabilities",
+          "max_concurrent_runs",
+          "active_run_ids"
+        ],
+        "description": "node.hello payload; registers or reconnects a runtime with a one-time registration token or node credential.",
+        "properties": {
+          "node_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "dsh_version": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "os": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "architecture": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            }
+          },
+          "max_concurrent_runs": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 64
+          },
+          "active_run_ids": {
+            "type": "array",
+            "description": "Runs in flight at (re)connect; the control plane reconciles them with leases and event seqs.",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        }
+      },
+      "GatewayNodeWelcome": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "runtime_id",
+          "heartbeat_interval_seconds",
+          "lease_ttl_seconds"
+        ],
+        "description": "node.welcome payload; the control plane resumes or creates the runtime and returns pacing.",
+        "properties": {
+          "runtime_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "heartbeat_interval_seconds": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 600
+          },
+          "lease_ttl_seconds": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 86400
+          }
+        }
+      },
+      "GatewayNodeHeartbeat": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "runtime_id",
+          "active_run_ids",
+          "load"
+        ],
+        "description": "node.heartbeat payload; carries the current lease scope and load.",
+        "properties": {
+          "runtime_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "active_run_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "load": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          }
+        }
+      },
+      "GatewayRunLease": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "run_id",
+          "kind",
+          "lease_id",
+          "lease_expires_at",
+          "agent_id",
+          "agent_version_id",
+          "project_id"
+        ],
+        "description": "run.lease payload; the only run start entry point. Worker leases\nmust carry a valid authorization_id; nodes reject leases without\none.\n",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/RunKind"
+          },
+          "lease_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "lease_expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "task_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "authorization_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Required on worker leases; its absence is a node-side rejection reason."
+          },
+          "project_agent_binding_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "agent_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "agent_version_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "dsh_session_spec": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "Control-plane-assembled DSH session inputs (instructions, scope snapshot, tool policy)."
+          }
+        }
+      },
+      "GatewayRunStarted": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "run_id",
+          "lease_id"
+        ],
+        "description": "run.started payload; the node confirms the DSH session began.",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "lease_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        }
+      },
+      "GatewayRunEvent": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "run_id",
+          "seq",
+          "type",
+          "occurred_at",
+          "data"
+        ],
+        "description": "run.event payload; monotonic seq per run. The control plane\npersists then acks; the node retransmits unacked sequence numbers\nafter reconnect.\n",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "seq": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "type": {
+            "$ref": "#/components/schemas/RunStreamEventType"
+          },
+          "occurred_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        }
+      },
+      "GatewayRunCompleted": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "run_id",
+          "lease_id",
+          "artifact_refs"
+        ],
+        "description": "run.completed payload; carries result references, never inline artifacts.",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "lease_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "summary": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 2000
+          },
+          "artifact_refs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          }
+        }
+      },
+      "GatewayRunFailed": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "run_id",
+          "lease_id",
+          "failure_code",
+          "recoverable"
+        ],
+        "description": "run.failed payload; failure code plus recoverability for queueing decisions.",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "lease_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "failure_code": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "recoverable": {
+            "type": "boolean",
+            "description": "Recoverable failures may requeue the run before any execution side effect."
+          },
+          "log_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "GatewayMessageSend": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "message"
+        ],
+        "description": "message.send payload; the node relays a local agent's A2A message.\nThe control plane validates binding, project, and task context.\n",
+        "properties": {
+          "message": {
+            "$ref": "#/components/schemas/A2AMessage"
+          }
+        }
+      },
+      "GatewayRunCancel": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "run_id",
+          "reason_code"
+        ],
+        "description": "run.cancel payload; task cancel, authorization revocation, or human abort.",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "reason_code": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 500
+          }
+        }
+      },
+      "GatewayToolApprovalDecision": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "run_id",
+          "tool_call_id",
+          "decision"
+        ],
+        "description": "tool_approval.decision payload; the node applies the human decision and never approves locally.",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "tool_call_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "decision": {
+            "type": "string",
+            "enum": [
+              "approve",
+              "reject"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 500
+          }
+        }
+      },
+      "GatewayMessageDeliver": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "message"
+        ],
+        "description": "message.deliver payload; an inbound project-scoped A2A message for a local agent.",
+        "properties": {
+          "message": {
+            "$ref": "#/components/schemas/A2AMessage"
+          }
+        }
+      },
+      "GatewayCommandAck": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "command_id",
+          "status"
+        ],
+        "description": "command.ack payload; the node acks each server command exactly\nonce. Duplicate command_ids must not re-execute side effects.\n",
+        "properties": {
+          "command_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "rejected"
+            ]
+          },
+          "error_code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 100,
+            "description": "Present when status is rejected, for example missing_authorization."
+          }
+        }
+      },
+      "McpToolName": {
+        "type": "string",
+        "description": "v0.1 minimal MCP tool set. Forbidden actions (authorization\ndecisions, review, membership, binding, ACLs, settings, cross\nproject) have no tool at all; denylists are not the mechanism.\n",
+        "enum": [
+          "project.agents.list",
+          "tasks.list",
+          "tasks.get",
+          "tasks.create",
+          "tasks.offer",
+          "messages.send",
+          "knowledge.search",
+          "artifacts.upload",
+          "knowledge.create_personal_draft"
+        ]
+      },
+      "McpToolCall": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "call_id",
+          "tool",
+          "arguments"
+        ],
+        "description": "MCP call issued by a DSH agent under a Run Token; every call is\nscoped, permission-checked, and audited against the run.\n",
+        "properties": {
+          "call_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "tool": {
+            "$ref": "#/components/schemas/McpToolName"
+          },
+          "arguments": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "Per-tool argument object validated by the generated tool schemas."
+          }
+        }
+      },
+      "McpToolError": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "code",
+          "message"
+        ],
+        "description": "Structured error; control-plane error text is never injected into\nthe model as instructions.\n",
+        "properties": {
+          "code": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 500
+          },
+          "details": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        }
+      },
+      "McpToolResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "call_id",
+          "tool",
+          "ok"
+        ],
+        "properties": {
+          "call_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "tool": {
+            "$ref": "#/components/schemas/McpToolName"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "result": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "Present when ok is true."
+          },
+          "error": {
+            "description": "Present when ok is false.",
+            "$ref": "#/components/schemas/McpToolError"
+          }
+        }
+      },
+      "Actor": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "id"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "user",
+              "agent",
+              "system"
+            ]
+          },
+          "id": {
+            "type": "string"
+          }
+        }
+      },
+      "ProjectMember": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "enterprise_id",
+          "project_id",
+          "user_id",
+          "role",
+          "created_at",
+          "user"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "enterprise_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "user_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "role": {
+            "$ref": "#/components/schemas/ProjectRole"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "user": {
+            "$ref": "#/components/schemas/UserProfile"
+          }
+        }
+      },
+      "RuntimeOwnerType": {
+        "type": "string",
+        "enum": [
+          "user",
+          "team"
+        ]
+      },
+      "ErrorEnvelope": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/ErrorDetail"
+          }
+        }
+      },
+      "ProjectRole": {
+        "type": "string",
+        "enum": [
+          "owner",
+          "admin",
+          "member",
+          "viewer"
+        ]
+      },
+      "UserProfile": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "enterprise_id",
+          "email",
+          "display_name",
+          "enterprise_role"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "enterprise_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "email": {
+            "type": "string",
+            "format": "email"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "enterprise_role": {
+            "$ref": "#/components/schemas/EnterpriseRole"
+          }
+        }
+      },
+      "EnterpriseRole": {
+        "type": "string",
+        "enum": [
+          "owner",
+          "admin",
+          "member"
+        ]
+      },
+      "ErrorDetail": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "code",
+          "message",
+          "details",
+          "request_id"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "details": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "request_id": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "responses": {
+      "Conflict": {
+        "description": "Resource state, version, or idempotency conflict",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            }
+          }
+        }
+      },
+      "Forbidden": {
+        "description": "The authenticated actor lacks the required permission",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "Resource not found in the caller's tenant scope",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            }
+          }
+        }
+      },
+      "RateLimited": {
+        "description": "Too many login-start attempts in the current window",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            }
+          }
+        }
+      },
+      "Unauthorized": {
+        "description": "Missing or invalid bearer/refresh credential",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            }
+          }
+        }
+      },
+      "ValidationError": {
+        "description": "Request validation failed",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            }
+          }
+        }
+      }
+    },
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "opaque",
+        "description": "Opaque control-plane access token from A-03 session exchange/refresh."
+      }
+    }
+  }
+}

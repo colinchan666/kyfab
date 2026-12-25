@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/b/0.1.0-w2-draft/RunEventType.schema.json",
+  "title": "RunEventType",
+  "$defs": {
+    "RunEventType": {
+      "type": "string",
+      "description": "run.* domain event types carried by the shared DomainEventEnvelope\n(contracts/asyncapi/platform-events.yaml). The payload for each\ntype matches RunEventData; consumers re-read the run by subject\ninstead of trusting the event as state.\n",
+      "enum": [
+        "run.created",
+        "run.leased",
+        "run.started",
+        "run.lease_requeued",
+        "run.approval_requested",
+        "run.resumed",
+        "run.completed",
+        "run.failed",
+        "run.cancelled",
+        "run.lost"
+      ]
+    }
+  },
+  "$ref": "#/$defs/RunEventType"
+}

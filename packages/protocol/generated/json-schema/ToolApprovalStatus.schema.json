@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/b/0.1.0-w2-draft/ToolApprovalStatus.schema.json",
+  "title": "ToolApprovalStatus",
+  "$defs": {
+    "ToolApprovalStatus": {
+      "type": "string",
+      "enum": [
+        "pending",
+        "approved",
+        "rejected",
+        "expired",
+        "cancelled"
+      ]
+    }
+  },
+  "$ref": "#/$defs/ToolApprovalStatus"
+}

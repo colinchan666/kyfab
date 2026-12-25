@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/b/0.1.0-w2-draft/A2ARecipient.schema.json",
+  "title": "A2ARecipient",
+  "$defs": {
+    "A2ARecipient": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "id"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "description": "Recipients are always project agents; humans never receive A2A messages.",
+          "enum": [
+            "agent"
+          ]
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        }
+      }
+    }
+  },
+  "$ref": "#/$defs/A2ARecipient"
+}

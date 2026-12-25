@@ -3,6 +3,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import yaml
+
 PROTOCOL_ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -323,8 +325,133 @@ def test_contract_slices_never_redefine_shared_components() -> None:
 def test_manifest_lists_every_slice_and_event_schema() -> None:
     manifest = json.loads((PROTOCOL_ROOT / "generated" / "manifest.json").read_text())
     owners = {slice["owner"] for slice in manifest["slices"]}
-    assert owners == {"A", "C"}
+    assert owners == {"A", "B", "C"}
     assert "TaskEventData" in manifest["typescript_event_schemas"]
+    assert "RunEventData" in manifest["typescript_event_schemas"]
+    assert "MessageEventData" in manifest["typescript_event_schemas"]
+
+
+def test_detail_schemas_stay_field_synced_with_their_base_schemas() -> None:
+    """Detail schemas flatten their base on purpose.
+
+    The contract-wide additionalProperties: false rule (unknown fields are
+    rejected) does not compose with allOf inheritance in JSON Schema
+    semantics, so Agent/AgentDetail style pairs are flattened duplicates.
+    This test turns field drift between such pairs into a CI failure.
+    """
+    pairs = [
+        ("b-agent.yaml", "AgentDetail", "Agent", {"versions"}),
+        ("c-work.yaml", "TaskDetail", "Task", None),
+        ("a-control-plane.yaml", "EnterpriseUser", "UserProfile", None),
+    ]
+    for source_file, detail, base, expected_extra in pairs:
+        source = yaml.safe_load(
+            (PROTOCOL_ROOT / "contracts" / "openapi" / source_file).read_text()
+        )
+        schemas = source["components"]["schemas"]
+        detail_props = schemas[detail]["properties"]
+        base_props = schemas[base]["properties"]
+        common = set(base_props) & set(detail_props)
+        assert common == set(base_props), (
+            f"{detail} is missing base fields {sorted(set(base_props) - common)}; "
+            f"keep it a flattened superset of {base}"
+        )
+        for name in sorted(common):
+            assert detail_props[name] == base_props[name], (
+                f"{detail}.{name} drifted from {base}.{name} in {source_file}"
+            )
+        extra = set(detail_props) - set(base_props)
+        if expected_extra is not None:
+            assert extra == expected_extra, (
+                f"{detail} extra fields {sorted(extra)} != {sorted(expected_extra)}"
+            )
+
+
+def test_run_event_data_covers_every_documented_transition() -> None:
+    schema = json.loads(
+        (PROTOCOL_ROOT / "generated" / "json-schema" / "RunEventType.schema.json").read_text()
+    )
+    event_types = set(schema["$defs"]["RunEventType"]["enum"])
+    # docs/architecture/state-machines.md section 4.2 transition events.
+    assert event_types == {
+        "run.created",
+        "run.leased",
+        "run.started",
+        "run.lease_requeued",
+        "run.approval_requested",
+        "run.resumed",
+        "run.completed",
+        "run.failed",
+        "run.cancelled",
+        "run.lost",
+    }
+
+
+def test_gateway_frame_types_cover_the_documented_protocol() -> None:
+    schema = json.loads(
+        (PROTOCOL_ROOT / "generated" / "json-schema" / "GatewayFrameType.schema.json").read_text()
+    )
+    frame_types = set(schema["$defs"]["GatewayFrameType"]["enum"])
+    # docs/architecture/interface-contracts.md section 7.2 message table,
+    # plus node.welcome (hello response) and command.ack (command receipt).
+    assert frame_types == {
+        "node.hello",
+        "node.welcome",
+        "node.heartbeat",
+        "run.started",
+        "run.event",
+        "run.completed",
+        "run.failed",
+        "message.send",
+        "run.lease",
+        "run.cancel",
+        "tool_approval.decision",
+        "message.deliver",
+        "command.ack",
+    }
+
+
+def test_b_contract_covers_the_agent_and_execution_surface() -> None:
+    source = yaml.safe_load(
+        (PROTOCOL_ROOT / "contracts" / "openapi" / "b-agent.yaml").read_text()
+    )
+    paths = set(source["paths"])
+    # docs/architecture/interface-contracts.md sections 3.2 and 3.5.
+    assert {
+        "/api/v1/agents",
+        "/api/v1/agents/{agent_id}",
+        "/api/v1/agents/{agent_id}/versions",
+        "/api/v1/enterprises/{enterprise_id}/runtimes",
+        "/api/v1/projects/{project_id}/agents",
+        "/api/v1/projects/{project_id}/agents/{binding_id}",
+        "/api/v1/projects/{project_id}/manager-agent",
+        "/api/v1/projects/{project_id}/runs/{run_id}",
+        "/api/v1/projects/{project_id}/runs/{run_id}/events",
+        "/api/v1/projects/{project_id}/runs/{run_id}/cancel",
+        "/api/v1/projects/{project_id}/tool-approvals/{approval_id}/decision",
+    } <= paths
+    # No public run creation: worker runs come from authorization approval
+    # and scheduler runs from the manager role, both control-plane side.
+    assert not any(path.endswith("/runs") for path in paths)
+
+    schemas = set(source["components"]["schemas"])
+    assert {
+        "Agent",
+        "AgentVersion",
+        "Runtime",
+        "ProjectAgentBinding",
+        "Run",
+        "RunEvent",
+        "RunToolApproval",
+        "A2AMessage",
+        "GatewayFrame",
+        "McpToolCall",
+        "McpToolResult",
+    } <= schemas
+    # The B slice never redefines A/C-owned shared components; it references.
+    assert "Actor" not in schemas
+    assert "ProjectMember" not in schemas
+    assert "RuntimeOwnerType" not in schemas
 
 
 def test_task_event_data_covers_every_documented_transition() -> None:

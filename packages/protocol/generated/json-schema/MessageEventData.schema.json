@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/b/0.1.0-w2-draft/MessageEventData.schema.json",
+  "title": "MessageEventData",
+  "$defs": {
+    "MessageEventData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "message_id",
+        "project_id",
+        "recipient_agent_id",
+        "status"
+      ],
+      "description": "Event-specific data for message.* events on the shared domain-event stream.",
+      "properties": {
+        "message_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "project_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "recipient_agent_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "task_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "delivered",
+            "failed"
+          ]
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 500
+        }
+      }
+    }
+  },
+  "$ref": "#/$defs/MessageEventData"
+}

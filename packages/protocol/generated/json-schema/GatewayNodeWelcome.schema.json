@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/b/0.1.0-w2-draft/GatewayNodeWelcome.schema.json",
+  "title": "GatewayNodeWelcome",
+  "$defs": {
+    "GatewayNodeWelcome": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "runtime_id",
+        "heartbeat_interval_seconds",
+        "lease_ttl_seconds"
+      ],
+      "description": "node.welcome payload; the control plane resumes or creates the runtime and returns pacing.",
+      "properties": {
+        "runtime_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "heartbeat_interval_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 600
+        },
+        "lease_ttl_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 86400
+        }
+      }
+    }
+  },
+  "$ref": "#/$defs/GatewayNodeWelcome"
+}

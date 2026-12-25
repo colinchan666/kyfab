@@ -1,0 +1,53 @@
+{
+  "items": [
+    {
+      "run_id": "0193f60f-0600-7800-8000-000000000002",
+      "seq": 1,
+      "type": "status",
+      "occurred_at": "2026-12-18T08:23:02Z",
+      "data": {
+        "status": "running"
+      }
+    },
+    {
+      "run_id": "0193f60f-0600-7800-8000-000000000002",
+      "seq": 2,
+      "type": "message",
+      "occurred_at": "2026-12-18T08:23:10Z",
+      "data": {
+        "summary": "Reading the provider facade module."
+      }
+    },
+    {
+      "run_id": "0193f60f-0600-7800-8000-000000000002",
+      "seq": 3,
+      "type": "tool.call",
+      "occurred_at": "2026-12-18T08:24:40Z",
+      "data": {
+        "tool": "shell",
+        "argv_summary": "pnpm test -- payment"
+      }
+    },
+    {
+      "run_id": "0193f60f-0600-7800-8000-000000000002",
+      "seq": 4,
+      "type": "approval.requested",
+      "occurred_at": "2026-12-18T08:24:41Z",
+      "data": {
+        "tool_call_id": "call-0193f60f-0600-7901",
+        "tool": "shell"
+      }
+    },
+    {
+      "run_id": "0193f60f-0600-7800-8000-000000000002",
+      "seq": 5,
+      "type": "tool.result",
+      "occurred_at": "2026-12-18T08:24:55Z",
+      "data": {
+        "summary": "tests passed",
+        "exit_code": 0
+      }
+    }
+  ],
+  "next_cursor": null
+}
