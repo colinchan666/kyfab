@@ -1,0 +1,7 @@
+{
+  "call_id": "mcp-call-0193f60f-0600-7d01",
+  "tool": "tasks.get",
+  "arguments": {
+    "task_id": "0193f60f-0600-7400-8000-000000000001"
+  }
+}

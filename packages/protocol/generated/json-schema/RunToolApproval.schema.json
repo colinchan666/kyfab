@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/b/0.1.0-w2-draft/RunToolApproval.schema.json",
+  "title": "RunToolApproval",
+  "$defs": {
+    "RunToolApproval": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "enterprise_id",
+        "project_id",
+        "run_id",
+        "tool_call_id",
+        "tool_name",
+        "request_payload",
+        "status",
+        "expires_at",
+        "decided_by_user_id",
+        "decided_at",
+        "created_at"
+      ],
+      "description": "Independent from the C-slice execution authorization; deciding\nnever spawns a run and Agents can never decide.\n",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "enterprise_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "project_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "run_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "tool_call_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "tool_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "request_payload": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Redacted tool-call arguments as requested by the DSH session."
+        },
+        "status": {
+          "$ref": "#/$defs/ToolApprovalStatus"
+        },
+        "expires_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "decided_by_user_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "decided_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "ToolApprovalStatus": {
+      "type": "string",
+      "enum": [
+        "pending",
+        "approved",
+        "rejected",
+        "expired",
+        "cancelled"
+      ]
+    }
+  },
+  "$ref": "#/$defs/RunToolApproval"
+}

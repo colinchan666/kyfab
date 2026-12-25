@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/b/0.1.0-w2-draft/BindingRole.schema.json",
+  "title": "BindingRole",
+  "$defs": {
+    "BindingRole": {
+      "type": "string",
+      "description": "Project role; a project has exactly one active manager at a time.",
+      "enum": [
+        "manager",
+        "worker"
+      ]
+    }
+  },
+  "$ref": "#/$defs/BindingRole"
+}

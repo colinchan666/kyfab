@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/b/0.1.0-w2-draft/MessageEventType.schema.json",
+  "title": "MessageEventType",
+  "$defs": {
+    "MessageEventType": {
+      "type": "string",
+      "description": "message.* domain event types carried by the shared DomainEventEnvelope.",
+      "enum": [
+        "message.delivered",
+        "message.failed"
+      ]
+    }
+  },
+  "$ref": "#/$defs/MessageEventType"
+}

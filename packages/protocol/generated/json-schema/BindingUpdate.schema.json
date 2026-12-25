@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/b/0.1.0-w2-draft/BindingUpdate.schema.json",
+  "title": "BindingUpdate",
+  "$defs": {
+    "BindingUpdate": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "auto_accept": {
+          "type": "boolean"
+        },
+        "max_concurrent_runs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64
+        },
+        "subscriptions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          }
+        },
+        "status": {
+          "type": "string",
+          "description": "Worker pause/activate; manager bindings reject pause.",
+          "enum": [
+            "active",
+            "paused"
+          ]
+        }
+      }
+    }
+  },
+  "$ref": "#/$defs/BindingUpdate"
+}

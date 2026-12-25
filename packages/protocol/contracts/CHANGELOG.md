@@ -22,5 +22,18 @@
   desktop-verified `client_state`, and add the `403` enterprise-disabled
   response to `/api/v1/auth/oidc/start`.
 - Add the `429 rate_limited` response to `/api/v1/auth/oidc/start`.
-- The A-owned W2 contract input is now complete. B-19 and C-16 slices are not
-  yet merged; the complete W2 contract cut and W4 freeze are still pending.
+- Add the B-19 agent slice: Agent/AgentVersion APIs, the project Agent
+  directory with worker bindings and atomic manager replacement, visible
+  runtimes, run status/event-stream/cancel, and tool-approval decisions,
+  plus Gateway frame, A2A message, and MCP tool component contracts with
+  run.*/message.* event payloads.
+- Add B fixtures (agents, versions, bindings, directory, runtimes, runs,
+  events, approvals, gateway frames/payloads, A2A, MCP, event data), the
+  B-domain mock behavior with run/tool-approval transition tables, and the
+  fake agent-node gateway adapter with monotonic event seqs, idempotent
+  command acks, and the worker-lease authorization guard.
+- There is no public run-creation endpoint: worker runs are created only by
+  the control plane after human execution-authorization approval, and the
+  gateway lease is the only node-side run start entry point.
+- The A, B (B-19), and C (C-16) slices are merged; the W2 contract cut is
+  complete pending review, and the W4 freeze follows the M1 PoC.

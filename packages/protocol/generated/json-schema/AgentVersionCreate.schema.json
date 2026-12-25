@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/b/0.1.0-w2-draft/AgentVersionCreate.schema.json",
+  "title": "AgentVersionCreate",
+  "$defs": {
+    "AgentVersionCreate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "runtime_id",
+        "instructions",
+        "skills",
+        "model_ref",
+        "dsh_version"
+      ],
+      "properties": {
+        "runtime_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "instructions": {
+          "type": "string",
+          "maxLength": 50000
+        },
+        "skills": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          }
+        },
+        "model_ref": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "config": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "dsh_version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        }
+      }
+    }
+  },
+  "$ref": "#/$defs/AgentVersionCreate"
+}

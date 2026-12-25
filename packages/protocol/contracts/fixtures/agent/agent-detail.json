@@ -1,0 +1,32 @@
+{
+  "id": "0193f60f-0600-7200-8000-000000000003",
+  "enterprise_id": "0193f60f-0600-73ba-8dba-25e5d557e71d",
+  "owner_user_id": "4de1a874-d23b-4a7a-af04-2d5154fe7a52",
+  "name": "Grace Coder",
+  "description": "Grace's personal worker agent.",
+  "status": "active",
+  "latest_version_id": "0193f60f-0600-7200-8000-000000000004",
+  "created_at": "2026-12-18T08:12:00Z",
+  "updated_at": "2026-12-18T08:12:00Z",
+  "versions": [
+    {
+      "id": "0193f60f-0600-7200-8000-000000000004",
+      "version_no": 1,
+      "enterprise_id": "0193f60f-0600-73ba-8dba-25e5d557e71d",
+      "agent_id": "0193f60f-0600-7200-8000-000000000003",
+      "runtime_id": "0193f60f-0600-7700-8000-000000000001",
+      "instructions": "You are a careful worker agent. Complete the assigned task and report artifacts.",
+      "skills": [
+        "backend",
+        "refactoring"
+      ],
+      "model_ref": "dsh-agent/std",
+      "config": {
+        "max_output_tokens": 8192
+      },
+      "dsh_version": "0.3.0-rc.4",
+      "created_by_user_id": "4de1a874-d23b-4a7a-af04-2d5154fe7a52",
+      "created_at": "2026-12-18T08:12:00Z"
+    }
+  ]
+}

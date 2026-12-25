@@ -1,0 +1,114 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/b/0.1.0-w2-draft/RunEventData.schema.json",
+  "title": "RunEventData",
+  "$defs": {
+    "RunEventData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "run_id",
+        "project_id",
+        "kind",
+        "from_status",
+        "to_status"
+      ],
+      "description": "Event-specific data for run.* events on the shared domain-event stream.",
+      "properties": {
+        "run_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "project_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "kind": {
+          "$ref": "#/$defs/RunKind"
+        },
+        "from_status": {
+          "type": [
+            "null",
+            "string"
+          ],
+          "description": "Null for run.created, which has no source status."
+        },
+        "to_status": {
+          "$ref": "#/$defs/RunStatus"
+        },
+        "task_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "authorization_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "project_agent_binding_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "runtime_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "tool_approval_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "failure_code": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 100
+        },
+        "ended_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        }
+      }
+    },
+    "RunKind": {
+      "type": "string",
+      "description": "worker runs require task+authorization; scheduler runs bind the manager.",
+      "enum": [
+        "worker",
+        "scheduler"
+      ]
+    },
+    "RunStatus": {
+      "type": "string",
+      "description": "Terminal statuses never return to non-terminal; retries create new runs.",
+      "enum": [
+        "queued",
+        "leased",
+        "running",
+        "waiting_approval",
+        "completed",
+        "failed",
+        "cancelled",
+        "lost"
+      ]
+    }
+  },
+  "$ref": "#/$defs/RunEventData"
+}

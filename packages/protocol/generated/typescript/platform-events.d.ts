@@ -80,3 +80,46 @@ export interface TaskEventData {
   decision?: "approve" | "reject" | "return" | null;
   reason?: string | null;
 }
+
+/**
+ * worker runs require task+authorization; scheduler runs bind the manager.
+ */
+export type RunKind = "worker" | "scheduler";
+/**
+ * Terminal statuses never return to non-terminal; retries create new runs.
+ */
+export type RunStatus =
+  "queued" | "leased" | "running" | "waiting_approval" | "completed" | "failed" | "cancelled" | "lost";
+
+/**
+ * Event-specific data for run.* events on the shared domain-event stream.
+ */
+export interface RunEventData {
+  run_id: string;
+  project_id: string;
+  kind: RunKind;
+  /**
+   * Null for run.created, which has no source status.
+   */
+  from_status: null | string;
+  to_status: RunStatus;
+  task_id?: string | null;
+  authorization_id?: string | null;
+  project_agent_binding_id?: string | null;
+  runtime_id?: string | null;
+  tool_approval_id?: string | null;
+  failure_code?: string | null;
+  ended_at?: string | null;
+}
+
+/**
+ * Event-specific data for message.* events on the shared domain-event stream.
+ */
+export interface MessageEventData {
+  message_id: string;
+  project_id: string;
+  recipient_agent_id: string;
+  task_id?: string | null;
+  status: "delivered" | "failed";
+  reason?: string | null;
+}

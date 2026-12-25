@@ -1,0 +1,12 @@
+{
+  "protocol_version": 1,
+  "message_id": "frame-0193f60f-0600-7b05",
+  "type": "command.ack",
+  "command_id": "cmd-0193f60f-0600-7c02",
+  "correlation_id": null,
+  "payload": {
+    "command_id": "cmd-0193f60f-0600-7c02",
+    "status": "ok",
+    "error_code": null
+  }
+}

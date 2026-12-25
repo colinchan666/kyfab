@@ -1,0 +1,295 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/b/0.1.0-w2-draft/ToolApprovalDecisionResponse.schema.json",
+  "title": "ToolApprovalDecisionResponse",
+  "$defs": {
+    "Actor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "id"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "user",
+            "agent",
+            "system"
+          ]
+        },
+        "id": {
+          "type": "string"
+        }
+      }
+    },
+    "Run": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "enterprise_id",
+        "project_id",
+        "kind",
+        "task_id",
+        "authorization_id",
+        "project_agent_binding_id",
+        "agent_id",
+        "agent_version_id",
+        "runtime_id",
+        "status",
+        "created_at",
+        "started_at",
+        "ended_at"
+      ],
+      "description": "Worker runs carry a task and an approved authorization; scheduler\nruns leave both null and bind the active manager binding. The\nbinding, agent version, runtime, and DSH version must stay\ntraceable on the run record.\n",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "enterprise_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "project_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "kind": {
+          "$ref": "#/$defs/RunKind"
+        },
+        "task_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "authorization_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "project_agent_binding_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "agent_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "agent_version_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "runtime_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "status": {
+          "$ref": "#/$defs/RunStatus"
+        },
+        "trigger_type": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "What created the run, for example authorization_approved or manager_schedule."
+        },
+        "triggered_by": {
+          "description": "Actor that triggered the run, using the shared Actor object.",
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/Actor"
+            }
+          ]
+        },
+        "lease_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lease_expires_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "heartbeat_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "failure_code": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 100
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "started_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "ended_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        }
+      }
+    },
+    "RunKind": {
+      "type": "string",
+      "description": "worker runs require task+authorization; scheduler runs bind the manager.",
+      "enum": [
+        "worker",
+        "scheduler"
+      ]
+    },
+    "RunStatus": {
+      "type": "string",
+      "description": "Terminal statuses never return to non-terminal; retries create new runs.",
+      "enum": [
+        "queued",
+        "leased",
+        "running",
+        "waiting_approval",
+        "completed",
+        "failed",
+        "cancelled",
+        "lost"
+      ]
+    },
+    "RunToolApproval": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "enterprise_id",
+        "project_id",
+        "run_id",
+        "tool_call_id",
+        "tool_name",
+        "request_payload",
+        "status",
+        "expires_at",
+        "decided_by_user_id",
+        "decided_at",
+        "created_at"
+      ],
+      "description": "Independent from the C-slice execution authorization; deciding\nnever spawns a run and Agents can never decide.\n",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "enterprise_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "project_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "run_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "tool_call_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "tool_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "request_payload": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Redacted tool-call arguments as requested by the DSH session."
+        },
+        "status": {
+          "$ref": "#/$defs/ToolApprovalStatus"
+        },
+        "expires_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "decided_by_user_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "decided_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "ToolApprovalDecisionResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "approval",
+        "run"
+      ],
+      "description": "The updated approval plus the resulting run; a waiting_approval\nrun resumes to running only when no other pending approval\nremains.\n",
+      "properties": {
+        "approval": {
+          "$ref": "#/$defs/RunToolApproval"
+        },
+        "run": {
+          "$ref": "#/$defs/Run"
+        }
+      }
+    },
+    "ToolApprovalStatus": {
+      "type": "string",
+      "enum": [
+        "pending",
+        "approved",
+        "rejected",
+        "expired",
+        "cancelled"
+      ]
+    }
+  },
+  "$ref": "#/$defs/ToolApprovalDecisionResponse"
+}

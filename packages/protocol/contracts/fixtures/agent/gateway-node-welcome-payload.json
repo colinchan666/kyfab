@@ -1,0 +1,5 @@
+{
+  "runtime_id": "0193f60f-0600-7700-8000-000000000001",
+  "heartbeat_interval_seconds": 30,
+  "lease_ttl_seconds": 600
+}

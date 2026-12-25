@@ -214,6 +214,196 @@
       "name": "task-event-data",
       "schema": "TaskEventData",
       "file": "events/task-event-data.json"
+    },
+    {
+      "name": "agent",
+      "schema": "Agent",
+      "file": "agent/agent.json"
+    },
+    {
+      "name": "agent-list",
+      "schema": "AgentListResponse",
+      "file": "agent/agents.json"
+    },
+    {
+      "name": "agent-version",
+      "schema": "AgentVersion",
+      "file": "agent/agent-version.json"
+    },
+    {
+      "name": "agent-detail",
+      "schema": "AgentDetail",
+      "file": "agent/agent-detail.json"
+    },
+    {
+      "name": "project-agent-binding",
+      "schema": "ProjectAgentBinding",
+      "file": "agent/project-agent-binding.json"
+    },
+    {
+      "name": "project-agent-directory",
+      "schema": "ProjectAgentDirectoryResponse",
+      "file": "agent/project-agent-directory.json"
+    },
+    {
+      "name": "runtime",
+      "schema": "Runtime",
+      "file": "agent/runtime.json"
+    },
+    {
+      "name": "runtime-list",
+      "schema": "RuntimeListResponse",
+      "file": "agent/runtimes.json"
+    },
+    {
+      "name": "run",
+      "schema": "Run",
+      "file": "agent/run.json"
+    },
+    {
+      "name": "run-waiting-approval",
+      "schema": "Run",
+      "file": "agent/run-waiting-approval.json"
+    },
+    {
+      "name": "run-events",
+      "schema": "RunEventListResponse",
+      "file": "agent/run-events.json"
+    },
+    {
+      "name": "tool-approval",
+      "schema": "RunToolApproval",
+      "file": "agent/tool-approval.json"
+    },
+    {
+      "name": "gateway-node-hello-payload",
+      "schema": "GatewayNodeHello",
+      "file": "agent/gateway-node-hello-payload.json"
+    },
+    {
+      "name": "gateway-frame-node-hello",
+      "schema": "GatewayFrame",
+      "file": "agent/gateway-frame-node-hello.json"
+    },
+    {
+      "name": "gateway-node-welcome-payload",
+      "schema": "GatewayNodeWelcome",
+      "file": "agent/gateway-node-welcome-payload.json"
+    },
+    {
+      "name": "gateway-node-heartbeat-payload",
+      "schema": "GatewayNodeHeartbeat",
+      "file": "agent/gateway-node-heartbeat-payload.json"
+    },
+    {
+      "name": "gateway-run-lease-payload",
+      "schema": "GatewayRunLease",
+      "file": "agent/gateway-run-lease-payload.json"
+    },
+    {
+      "name": "gateway-frame-run-lease",
+      "schema": "GatewayFrame",
+      "file": "agent/gateway-frame-run-lease.json"
+    },
+    {
+      "name": "gateway-run-started-payload",
+      "schema": "GatewayRunStarted",
+      "file": "agent/gateway-run-started-payload.json"
+    },
+    {
+      "name": "gateway-run-event-payload",
+      "schema": "GatewayRunEvent",
+      "file": "agent/gateway-run-event-payload.json"
+    },
+    {
+      "name": "gateway-frame-run-event",
+      "schema": "GatewayFrame",
+      "file": "agent/gateway-frame-run-event.json"
+    },
+    {
+      "name": "gateway-run-completed-payload",
+      "schema": "GatewayRunCompleted",
+      "file": "agent/gateway-run-completed-payload.json"
+    },
+    {
+      "name": "gateway-run-failed-payload",
+      "schema": "GatewayRunFailed",
+      "file": "agent/gateway-run-failed-payload.json"
+    },
+    {
+      "name": "gateway-tool-approval-decision-payload",
+      "schema": "GatewayToolApprovalDecision",
+      "file": "agent/gateway-tool-approval-decision-payload.json"
+    },
+    {
+      "name": "gateway-frame-tool-approval-decision",
+      "schema": "GatewayFrame",
+      "file": "agent/gateway-frame-tool-approval-decision.json"
+    },
+    {
+      "name": "gateway-message-send-payload",
+      "schema": "GatewayMessageSend",
+      "file": "agent/gateway-message-send-payload.json"
+    },
+    {
+      "name": "gateway-message-deliver-payload",
+      "schema": "GatewayMessageDeliver",
+      "file": "agent/gateway-message-deliver-payload.json"
+    },
+    {
+      "name": "gateway-run-cancel-payload",
+      "schema": "GatewayRunCancel",
+      "file": "agent/gateway-run-cancel-payload.json"
+    },
+    {
+      "name": "gateway-command-ack-payload",
+      "schema": "GatewayCommandAck",
+      "file": "agent/gateway-command-ack-payload.json"
+    },
+    {
+      "name": "gateway-frame-command-ack",
+      "schema": "GatewayFrame",
+      "file": "agent/gateway-frame-command-ack.json"
+    },
+    {
+      "name": "a2a-message",
+      "schema": "A2AMessage",
+      "file": "agent/a2a-message.json"
+    },
+    {
+      "name": "mcp-tool-call",
+      "schema": "McpToolCall",
+      "file": "agent/mcp-tool-call.json"
+    },
+    {
+      "name": "mcp-tool-result",
+      "schema": "McpToolResult",
+      "file": "agent/mcp-tool-result.json"
+    },
+    {
+      "name": "run-event-data",
+      "schema": "RunEventData",
+      "file": "agent/run-event-data.json"
+    },
+    {
+      "name": "message-event-data",
+      "schema": "MessageEventData",
+      "file": "agent/message-event-data.json"
+    },
+    {
+      "name": "run-event",
+      "schema": "DomainEventEnvelope",
+      "file": "events/run-event.json"
+    },
+    {
+      "name": "project-manager-binding",
+      "schema": "ProjectAgentBinding",
+      "file": "agent/project-manager-binding.json"
+    },
+    {
+      "name": "agent-manager-version",
+      "schema": "AgentVersion",
+      "file": "agent/agent-manager-version.json"
     }
   ]
 }

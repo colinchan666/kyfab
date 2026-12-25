@@ -1,0 +1,143 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/b/0.1.0-w2-draft/GatewayMessageDeliver.schema.json",
+  "title": "GatewayMessageDeliver",
+  "$defs": {
+    "A2AMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "message_id",
+        "project_id",
+        "task_id",
+        "from",
+        "to",
+        "type",
+        "protocol_version",
+        "idempotency_key",
+        "created_at",
+        "payload"
+      ],
+      "description": "Project-scoped agent-to-agent inbox message; persisted, audited,\nand delivered by the control plane. Cross-project or removed/\npaused recipients are rejected. A message never changes task\nauthorization state.\n",
+      "properties": {
+        "message_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "project_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "task_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "from": {
+          "$ref": "#/$defs/A2ASender"
+        },
+        "to": {
+          "$ref": "#/$defs/A2ARecipient"
+        },
+        "type": {
+          "$ref": "#/$defs/A2AMessageType"
+        },
+        "protocol_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "correlation_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Type-specific payload; offers carry acceptance_id and expiry only."
+        }
+      }
+    },
+    "A2AMessageType": {
+      "type": "string",
+      "description": "Project-inbox message types. offer/accept never grant execution\npermission; only the C-slice human authorization does, and only\nthe control plane creates worker runs.\n",
+      "enum": [
+        "task.offer",
+        "task.accept",
+        "task.decline",
+        "task.progress",
+        "task.complete",
+        "task.cancel",
+        "message"
+      ]
+    },
+    "A2ARecipient": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "id"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "description": "Recipients are always project agents; humans never receive A2A messages.",
+          "enum": [
+            "agent"
+          ]
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        }
+      }
+    },
+    "A2ASender": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "id"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "agent",
+            "system"
+          ]
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        }
+      }
+    },
+    "GatewayMessageDeliver": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "message"
+      ],
+      "description": "message.deliver payload; an inbound project-scoped A2A message for a local agent.",
+      "properties": {
+        "message": {
+          "$ref": "#/$defs/A2AMessage"
+        }
+      }
+    }
+  },
+  "$ref": "#/$defs/GatewayMessageDeliver"
+}

@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/b/0.1.0-w2-draft/GatewayRunLease.schema.json",
+  "title": "GatewayRunLease",
+  "$defs": {
+    "GatewayRunLease": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "run_id",
+        "kind",
+        "lease_id",
+        "lease_expires_at",
+        "agent_id",
+        "agent_version_id",
+        "project_id"
+      ],
+      "description": "run.lease payload; the only run start entry point. Worker leases\nmust carry a valid authorization_id; nodes reject leases without\none.\n",
+      "properties": {
+        "run_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "kind": {
+          "$ref": "#/$defs/RunKind"
+        },
+        "lease_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "lease_expires_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "project_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "task_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "authorization_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid",
+          "description": "Required on worker leases; its absence is a node-side rejection reason."
+        },
+        "project_agent_binding_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "agent_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "agent_version_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "dsh_session_spec": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Control-plane-assembled DSH session inputs (instructions, scope snapshot, tool policy)."
+        }
+      }
+    },
+    "RunKind": {
+      "type": "string",
+      "description": "worker runs require task+authorization; scheduler runs bind the manager.",
+      "enum": [
+        "worker",
+        "scheduler"
+      ]
+    }
+  },
+  "$ref": "#/$defs/GatewayRunLease"
+}

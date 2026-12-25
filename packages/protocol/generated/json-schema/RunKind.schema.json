@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/b/0.1.0-w2-draft/RunKind.schema.json",
+  "title": "RunKind",
+  "$defs": {
+    "RunKind": {
+      "type": "string",
+      "description": "worker runs require task+authorization; scheduler runs bind the manager.",
+      "enum": [
+        "worker",
+        "scheduler"
+      ]
+    }
+  },
+  "$ref": "#/$defs/RunKind"
+}

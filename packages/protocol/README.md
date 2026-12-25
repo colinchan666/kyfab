@@ -1,13 +1,15 @@
 # Kyfab protocol
 
-X-01 contract pipeline, A-owned contract slice, fixtures, mocks, and generated
-cross-language artifacts.
+X-01 contract pipeline, the A/B/C-owned contract slices, fixtures, mocks, and
+generated cross-language artifacts.
 
 > Status: **W2 draft**. The A-owned contract input is complete and mockable,
 > covering A-03 through A-09: auth/session, IAM and enterprise governance,
 > permission decisions, service credentials/Run Token claims, quota policies,
-> notifications, and the shared audit/event envelopes. The complete W2
-> contract cut still requires the B-19 and C-16 slices. W4 freeze follows the
+> notifications, and the shared audit/event envelopes. The C-owned work slice
+> (C-16) and the B-owned agent slice (B-19: agents, project agent directory,
+> runs, tool approvals, gateway/A2A/MCP component contracts) are merged, so
+> the W2 contract cut is complete pending review. W4 freeze follows the
 > M1 PoC. Contract changes follow the change-control process in the
 > [development standards](../../docs/engineering/development-standards.md).
 
@@ -28,15 +30,27 @@ contract changes are tracked in [`contracts/CHANGELOG.md`](contracts/CHANGELOG.m
 | [`contracts/openapi/a-control-plane.yaml`](contracts/openapi/a-control-plane.yaml) | A-03 auth/session + `/me`; A-04 enterprise, enterprise-user, team, team-member and audit APIs; A-05 permission query; A-06 registration and token claims; A-07 quota policies; A-09 inbox notifications; shared envelopes |
 | [`contracts/asyncapi/platform-events.yaml`](contracts/asyncapi/platform-events.yaml) | Common domain-event envelope and outbox-event schema |
 | [`contracts/fixtures/`](contracts/fixtures/) | Contract-valid samples for errors, auth/session, IAM, permission decisions, credentials, quota policies, notifications, audit, and events |
-| [`scripts/mock_server.py`](scripts/mock_server.py) | Stateful A-slice mock covering auth, IAM/user/team administration, audit, permission query, credentials, quota policies, and inbox notifications |
+| [`scripts/mock_server.py`](scripts/mock_server.py) | Stateful A/B/C-slice mock covering auth, IAM/user/team administration, audit, permission query, credentials, quota policies, inbox notifications, agents, bindings, runs, and tool approvals |
 | [`generated/`](generated/) | Deterministic OpenAPI/AsyncAPI JSON, standalone JSON Schemas, TypeScript types and a manifest |
 
 The A-owned W2 contract input now includes the shared envelopes, auth,
 `/me`, enterprise/team/user/member administration, audit reads, the
 permission-query decision contract, A-06 registration and Run/Node credential
 claim contracts, A-07 quota policy APIs, A-09 inbox notifications, and the
-domain-event envelope. B-19/C-16 add their own domain slices before the full
-contract cut is declared.
+domain-event envelope.
+
+## B-owned W2 draft (B-19)
+
+| Source | Contents |
+|---|---|
+| [`contracts/openapi/b-agent.yaml`](contracts/openapi/b-agent.yaml) | Agent/AgentVersion APIs, the project Agent directory with worker bindings and atomic manager replacement, visible runtimes, run status/event-stream/cancel, tool-approval decisions; Gateway frame, A2A message, and MCP tool component contracts; run.*/message.* event data |
+| [`contracts/fixtures/agent/`](contracts/fixtures/agent/) | Contract-valid samples for agents, versions, bindings, directory, runtimes, runs, run events, tool approvals, gateway frames and payloads, A2A messages, MCP calls, and run/message event data |
+| [`scripts/fake_agent_node.py`](scripts/fake_agent_node.py) | Fake gateway-side agent node adapter producing schema-valid frames with monotonic run event seqs, idempotent command acks, and the worker-lease authorization guard |
+
+There is deliberately no public run-creation endpoint: worker runs are created
+by the control plane after human execution-authorization approval (C slice)
+and scheduler runs under the manager role; the gateway lease is the only node
+start entry point.
 
 ## Commands
 
@@ -104,7 +118,13 @@ not on A's implementation tasks. X-01 owns the cut and reviews all slices.
 - A-05 permission-query decisions against the mock enterprise and team roles;
 - A-06 runtime-registration-token issuance (with replay and expiry semantics);
 - A-07 quota-policy upsert/list with scope filtering and effective-limit hints;
-- A-09 inbox listing, unread counts, and idempotent mark-read behavior.
+- A-09 inbox listing, unread counts, and idempotent mark-read behavior;
+- B-19 agent APIs (create/patch, immutable version append with idempotency),
+  visible runtimes, the project agent directory (worker join with ownership
+  and duplicate-binding guards, manager pause/remove rejection), atomic
+  manager replacement, run reads, the resumable `after_seq` event stream,
+  run cancel (terminal-state guard, cascades to pending approvals), and the
+  tool-approval decision that resumes a `waiting_approval` run.
 
 It is a development fixture, not a production identity provider. Point the
 desktop at `http://127.0.0.1:4010` and use the mock OIDC login URL returned by

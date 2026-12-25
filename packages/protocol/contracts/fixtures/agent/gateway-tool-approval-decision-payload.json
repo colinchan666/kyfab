@@ -1,0 +1,6 @@
+{
+  "run_id": "0193f60f-0600-7800-8000-000000000002",
+  "tool_call_id": "call-0193f60f-0600-7901",
+  "decision": "approve",
+  "reason": "Safe test command."
+}

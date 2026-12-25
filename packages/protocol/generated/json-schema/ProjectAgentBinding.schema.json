@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/b/0.1.0-w2-draft/ProjectAgentBinding.schema.json",
+  "title": "ProjectAgentBinding",
+  "$defs": {
+    "BindingRole": {
+      "type": "string",
+      "description": "Project role; a project has exactly one active manager at a time.",
+      "enum": [
+        "manager",
+        "worker"
+      ]
+    },
+    "BindingStatus": {
+      "type": "string",
+      "description": "Manager bindings are never paused; removed keeps history.",
+      "enum": [
+        "active",
+        "paused",
+        "removed"
+      ]
+    },
+    "ProjectAgentBinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "enterprise_id",
+        "project_id",
+        "agent_id",
+        "agent_version_id",
+        "owner_user_id",
+        "role",
+        "status",
+        "auto_accept",
+        "max_concurrent_runs",
+        "subscriptions",
+        "created_at",
+        "updated_at"
+      ],
+      "description": "Fixed-version project role binding. auto_accept applies to\nworkers only and never replaces human execution authorization.\nThe binding owner must be the Agent owner.\n",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "enterprise_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "project_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "agent_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "agent_version_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "owner_user_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "role": {
+          "$ref": "#/$defs/BindingRole"
+        },
+        "status": {
+          "$ref": "#/$defs/BindingStatus"
+        },
+        "auto_accept": {
+          "type": "boolean"
+        },
+        "max_concurrent_runs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64
+        },
+        "subscriptions": {
+          "type": "array",
+          "description": "Topic filters the scheduler matches worker bindings against.",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          }
+        },
+        "removed_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    }
+  },
+  "$ref": "#/$defs/ProjectAgentBinding"
+}

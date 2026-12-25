@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/b/0.1.0-w2-draft/RunStreamEventType.schema.json",
+  "title": "RunStreamEventType",
+  "$defs": {
+    "RunStreamEventType": {
+      "type": "string",
+      "description": "Run event record types on the persisted per-run stream.",
+      "enum": [
+        "status",
+        "message",
+        "tool.call",
+        "tool.result",
+        "approval.requested",
+        "artifact.uploaded",
+        "log"
+      ]
+    }
+  },
+  "$ref": "#/$defs/RunStreamEventType"
+}

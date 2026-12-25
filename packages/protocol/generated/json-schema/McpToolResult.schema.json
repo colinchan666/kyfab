@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/b/0.1.0-w2-draft/McpToolResult.schema.json",
+  "title": "McpToolResult",
+  "$defs": {
+    "McpToolError": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "message"
+      ],
+      "description": "Structured error; control-plane error text is never injected into\nthe model as instructions.\n",
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "details": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      }
+    },
+    "McpToolName": {
+      "type": "string",
+      "description": "v0.1 minimal MCP tool set. Forbidden actions (authorization\ndecisions, review, membership, binding, ACLs, settings, cross\nproject) have no tool at all; denylists are not the mechanism.\n",
+      "enum": [
+        "project.agents.list",
+        "tasks.list",
+        "tasks.get",
+        "tasks.create",
+        "tasks.offer",
+        "messages.send",
+        "knowledge.search",
+        "artifacts.upload",
+        "knowledge.create_personal_draft"
+      ]
+    },
+    "McpToolResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "call_id",
+        "tool",
+        "ok"
+      ],
+      "properties": {
+        "call_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "tool": {
+          "$ref": "#/$defs/McpToolName"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "result": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Present when ok is true."
+        },
+        "error": {
+          "description": "Present when ok is false.",
+          "$ref": "#/$defs/McpToolError"
+        }
+      }
+    }
+  },
+  "$ref": "#/$defs/McpToolResult"
+}

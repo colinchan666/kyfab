@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/b/0.1.0-w2-draft/RuntimeStatus.schema.json",
+  "title": "RuntimeStatus",
+  "$defs": {
+    "RuntimeStatus": {
+      "type": "string",
+      "description": "Derived from gateway heartbeats; never a stored liveness flag.",
+      "enum": [
+        "online",
+        "offline"
+      ]
+    }
+  },
+  "$ref": "#/$defs/RuntimeStatus"
+}

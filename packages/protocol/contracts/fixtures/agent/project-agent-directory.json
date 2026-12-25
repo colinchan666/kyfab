@@ -1,0 +1,85 @@
+{
+  "items": [
+    {
+      "entry_type": "manager",
+      "binding": {
+        "id": "0193f60f-0600-7300-8000-000000000001",
+        "enterprise_id": "0193f60f-0600-73ba-8dba-25e5d557e71d",
+        "project_id": "0193f60f-0600-7100-8000-000000000001",
+        "agent_id": "0193f60f-0600-7200-8000-000000000001",
+        "agent_version_id": "0193f60f-0600-7200-8000-000000000002",
+        "owner_user_id": "0193f60f-0600-782e-a20d-ac88d8caede3",
+        "role": "manager",
+        "status": "active",
+        "auto_accept": false,
+        "max_concurrent_runs": 1,
+        "subscriptions": [],
+        "removed_at": null,
+        "created_at": "2026-12-18T08:10:00Z",
+        "updated_at": "2026-12-18T08:10:00Z"
+      },
+      "member": null
+    },
+    {
+      "entry_type": "worker",
+      "binding": {
+        "id": "0193f60f-0600-7300-8000-000000000002",
+        "enterprise_id": "0193f60f-0600-73ba-8dba-25e5d557e71d",
+        "project_id": "0193f60f-0600-7100-8000-000000000001",
+        "agent_id": "0193f60f-0600-7200-8000-000000000003",
+        "agent_version_id": "0193f60f-0600-7200-8000-000000000004",
+        "owner_user_id": "4de1a874-d23b-4a7a-af04-2d5154fe7a52",
+        "role": "worker",
+        "status": "active",
+        "auto_accept": false,
+        "max_concurrent_runs": 2,
+        "subscriptions": [
+          "backend"
+        ],
+        "removed_at": null,
+        "created_at": "2026-12-18T08:12:00Z",
+        "updated_at": "2026-12-18T08:12:00Z"
+      },
+      "member": null
+    },
+    {
+      "entry_type": "human",
+      "binding": null,
+      "member": {
+        "id": "0193f60f-0600-7150-8000-000000000001",
+        "enterprise_id": "0193f60f-0600-73ba-8dba-25e5d557e71d",
+        "project_id": "0193f60f-0600-7100-8000-000000000001",
+        "user_id": "0193f60f-0600-782e-a20d-ac88d8caede3",
+        "role": "owner",
+        "created_at": "2026-12-18T08:10:00Z",
+        "user": {
+          "id": "0193f60f-0600-782e-a20d-ac88d8caede3",
+          "enterprise_id": "0193f60f-0600-73ba-8dba-25e5d557e71d",
+          "email": "ada@acme.example",
+          "display_name": "Ada Lovelace",
+          "enterprise_role": "member"
+        }
+      }
+    },
+    {
+      "entry_type": "human",
+      "binding": null,
+      "member": {
+        "id": "0193f60f-0600-7150-8000-000000000002",
+        "enterprise_id": "0193f60f-0600-73ba-8dba-25e5d557e71d",
+        "project_id": "0193f60f-0600-7100-8000-000000000001",
+        "user_id": "4de1a874-d23b-4a7a-af04-2d5154fe7a52",
+        "role": "member",
+        "created_at": "2026-12-18T08:12:00Z",
+        "user": {
+          "id": "4de1a874-d23b-4a7a-af04-2d5154fe7a52",
+          "enterprise_id": "0193f60f-0600-73ba-8dba-25e5d557e71d",
+          "email": "grace@acme.example",
+          "display_name": "Grace Hopper",
+          "enterprise_role": "member"
+        }
+      }
+    }
+  ],
+  "next_cursor": null
+}
