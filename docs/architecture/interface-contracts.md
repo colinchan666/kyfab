@@ -483,7 +483,7 @@ A2A 消息是项目内 Agent 收件箱协议，不提供 Agent 直连网络。�
 
 ### 7.2 消息类型
 
-所有帧是 JSON object：`{"protocol_version":1,"message_id":"...","type":"...","payload":{...}}`。Commands 具有 `command_id` 并要求 ACK；重复 Command 按 ID 幂等。
+所有帧是 JSON object：`{"protocol_version":1,"message_id":"...","type":"...","payload":{...}}`。Commands 具有非空 `command_id`（minLength 1）并要求 ACK；重复 Command 在节点进程内的去重窗口——24 小时且最多 4096 条 distinct command——内按 ID 幂等，超过窗口或容量上限的重放由控制面按首次投递重新协调（配合节点的 run-already-active 守卫）。
 
 | 方向 | type | 作用 |
 |---|---|---|
