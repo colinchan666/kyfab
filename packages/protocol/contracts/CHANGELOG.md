@@ -37,3 +37,16 @@
   gateway lease is the only node-side run start entry point.
 - The A, B (B-19), and C (C-16) slices are merged; the W2 contract cut is
   complete pending review, and the W4 freeze follows the M1 PoC.
+
+## 0.1.0-w2-draft — 2026-12-28
+
+- Fold the A/B/C development slice files (`a-control-plane.yaml`,
+  `b-agent.yaml`, `c-work.yaml`) into the single normative contract source
+  `contracts/openapi/openapi.yaml` (owner X, single info block; provenance
+  kept via path tags and per-slice description sections). The slice split
+  was a development work-split artifact, not the end state.
+- Generated artifacts follow: one bundle (`generated/openapi/openapi.json`),
+  one TypeScript file (`openapi.d.ts`); per-schema JSON Schemas unchanged in
+  content, `$id` owner segment now `x/`; manifest records the single merged
+  source. The merge is content-preserving — every path, schema, tag, and
+  security scheme is byte-equivalent to the union of the three slices.

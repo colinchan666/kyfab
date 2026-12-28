@@ -1,6 +1,6 @@
 # Kyfab protocol
 
-X-01 contract pipeline, the A/B/C-owned contract slices, fixtures, mocks, and
+X-01 contract pipeline, the merged A/B/C contract source, fixtures, mocks, and
 generated cross-language artifacts.
 
 > Status: **W2 draft**. The A-owned contract input is complete and mockable,
@@ -23,15 +23,21 @@ Service credentials, quota policies, and notifications are in
 The pipeline decision is recorded in [ADR 0004](../../docs/adr/0004-protocol-pipeline.md);
 contract changes are tracked in [`contracts/CHANGELOG.md`](contracts/CHANGELOG.md).
 
-## A-owned W2 draft
+## Contract source
 
 | Source | Contents |
 |---|---|
-| [`contracts/openapi/a-control-plane.yaml`](contracts/openapi/a-control-plane.yaml) | A-03 auth/session + `/me`; A-04 enterprise, enterprise-user, team, team-member and audit APIs; A-05 permission query; A-06 registration and token claims; A-07 quota policies; A-09 inbox notifications; shared envelopes |
+| [`contracts/openapi/openapi.yaml`](contracts/openapi/openapi.yaml) | The merged A/B/C contract: A-03 auth/session + `/me`; A-04 enterprise, enterprise-user, team, team-member and audit APIs; A-05 permission query; A-06 registration and token claims; A-07 quota policies; A-09 inbox notifications; shared envelopes. B-19: Agent/AgentVersion APIs, the project Agent directory with worker bindings and atomic manager replacement, visible runtimes, run status/event-stream/cancel, tool-approval decisions; Gateway frame, A2A message, and MCP tool component contracts; run.*/message.* event data. C-16: projects, membership, the Task lifecycle, comments, knowledge mounts/spaces/collections/documents, search, and artifacts |
 | [`contracts/asyncapi/platform-events.yaml`](contracts/asyncapi/platform-events.yaml) | Common domain-event envelope and outbox-event schema |
-| [`contracts/fixtures/`](contracts/fixtures/) | Contract-valid samples for errors, auth/session, IAM, permission decisions, credentials, quota policies, notifications, audit, and events |
-| [`scripts/mock_server.py`](scripts/mock_server.py) | Stateful A/B/C-slice mock covering auth, IAM/user/team administration, audit, permission query, credentials, quota policies, inbox notifications, agents, bindings, runs, and tool approvals |
-| [`generated/`](generated/) | Deterministic OpenAPI/AsyncAPI JSON, standalone JSON Schemas, TypeScript types and a manifest |
+| [`contracts/fixtures/`](contracts/fixtures/) | Contract-valid samples for errors, auth/session, IAM, permission decisions, credentials, quota policies, notifications, audit, events, agents, versions, bindings, directory, runtimes, runs, run events, tool approvals, gateway frames and payloads, A2A messages, MCP calls, and run/message event data |
+| [`scripts/mock_server.py`](scripts/mock_server.py) | Stateful mock covering auth, IAM/user/team administration, audit, permission query, credentials, quota policies, inbox notifications, agents, bindings, runs, and tool approvals |
+| [`generated/`](generated/) | Deterministic OpenAPI/JSON Schema/TypeScript artifacts and a manifest (single bundle: `generated/openapi/openapi.json`) |
+
+The A/B/C development slices (`a-control-plane.yaml` / `b-agent.yaml` /
+`c-work.yaml`) were parallel work-split sources during the W2 cut; they are
+merged into the single `contracts/openapi/openapi.yaml` normative source —
+the slice split was a process artifact, not the end state. Provenance stays
+visible through path tags and the per-slice description sections.
 
 The A-owned W2 contract input now includes the shared envelopes, auth,
 `/me`, enterprise/team/user/member administration, audit reads, the
@@ -39,11 +45,8 @@ permission-query decision contract, A-06 registration and Run/Node credential
 claim contracts, A-07 quota policy APIs, A-09 inbox notifications, and the
 domain-event envelope.
 
-## B-owned W2 draft (B-19)
-
 | Source | Contents |
 |---|---|
-| [`contracts/openapi/b-agent.yaml`](contracts/openapi/b-agent.yaml) | Agent/AgentVersion APIs, the project Agent directory with worker bindings and atomic manager replacement, visible runtimes, run status/event-stream/cancel, tool-approval decisions; Gateway frame, A2A message, and MCP tool component contracts; run.*/message.* event data |
 | [`contracts/fixtures/agent/`](contracts/fixtures/agent/) | Contract-valid samples for agents, versions, bindings, directory, runtimes, runs, run events, tool approvals, gateway frames and payloads, A2A messages, MCP calls, and run/message event data |
 | [`scripts/fake_agent_node.py`](scripts/fake_agent_node.py) | Fake gateway-side agent node adapter producing schema-valid frames with monotonic run event seqs, idempotent command acks, and the worker-lease authorization guard |
 

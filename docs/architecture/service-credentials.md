@@ -1,7 +1,7 @@
 # 服务身份、节点凭据与 Run Token（A-06）
 
 状态：A-06 服务凭据首切片已实现（2026-12-22）；Gateway 握手和 Run 生命周期接入待 B/C。机器可读定义见
-[`a-control-plane.yaml`](../../packages/protocol/contracts/openapi/a-control-plane.yaml) 中的
+[`openapi.yaml`](../../packages/protocol/contracts/openapi/openapi.yaml) 中的
 `RuntimeRegistrationToken*`、`NodeCredentialClaims`、`RunTokenClaims` 及 security schemes。
 
 ## 1. 凭据种类

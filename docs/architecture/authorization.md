@@ -2,7 +2,7 @@
 
 状态：A-05 核心 Query/Guard 已实现（2026-12-21）。本文件定义权限 Query 的公开契约和 Guard 必须遵守的语义。
 机器可读定义见
-[`a-control-plane.yaml`](../../packages/protocol/contracts/openapi/a-control-plane.yaml) 的
+[`openapi.yaml`](../../packages/protocol/contracts/openapi/openapi.yaml) 的
 `PermissionQuery` / `PermissionDecision` 及 `POST /api/v1/authz/query`。
 
 ## 1. 权限决策接口
