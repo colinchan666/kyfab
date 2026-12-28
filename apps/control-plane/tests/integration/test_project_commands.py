@@ -26,8 +26,9 @@ from kyfab.core.database import create_database
 from kyfab.core.ids import new_id
 from kyfab.modules.iam.models import Enterprise, Team, TeamMembership, User
 from kyfab.modules.iam.service import AuthPrincipal
-from kyfab.modules.platform.models import OutboxEvent
+from kyfab.modules.platform.models import AuditEvent, OutboxEvent
 from kyfab.modules.work.models import Project, ProjectMember, Task, TaskAcceptance
+from kyfab.modules.work.projects import ProjectService
 from kyfab.modules.work.service import TaskActor, TaskStateMachineService
 
 pytestmark = [
@@ -361,6 +362,23 @@ def test_project_lifecycle_membership_and_isolation() -> None:
             assert updated.json()["name"] == "Payments v2"
             assert updated.json()["settings"]["max_active_worker_runs"] == 1
 
+            # Explicit null clears description; omitted field leaves it alone.
+            still_set = client.patch(
+                f"/api/v1/projects/{project_id}",
+                headers={"Idempotency-Key": f"project-desc-keep-{suffix}"},
+                json={"name": "Payments v3"},
+            )
+            assert still_set.status_code == 200
+            assert still_set.json()["description"] == "Consolidate payment providers"
+
+            cleared = client.patch(
+                f"/api/v1/projects/{project_id}",
+                headers={"Idempotency-Key": f"project-desc-clear-{suffix}"},
+                json={"description": None},
+            )
+            assert cleared.status_code == 200, cleared.text
+            assert cleared.json()["description"] is None
+
             archived = client.patch(
                 f"/api/v1/projects/{project_id}",
                 headers={"Idempotency-Key": f"project-archive-{suffix}"},
@@ -553,6 +571,7 @@ def test_member_removal_releases_offers_and_blocks_responsibility() -> None:
                     )
                     assert acceptance is not None
                     assert acceptance.status == "declined"
+                    assert acceptance.declined_at is not None
                     assert "membership removal" in (acceptance.reason or "")
                     events = list(
                         await session.scalars(
@@ -562,6 +581,16 @@ def test_member_removal_releases_offers_and_blocks_responsibility() -> None:
                         )
                     )
                     assert events[-1].type == "task.acceptance_declined"
+                    audit_rows = list(
+                        await session.scalars(
+                            select(AuditEvent).where(
+                                AuditEvent.action == "task.offer_released",
+                                AuditEvent.resource_id == task.id,
+                            )
+                        )
+                    )
+                    # Attributed to the admin performing removal, not the removed member.
+                    assert [row.actor_id for row in audit_rows] == [data["owner_id"]]
                     membership = await session.scalar(
                         select(ProjectMember).where(
                             ProjectMember.project_id == ids["project_id"],
@@ -569,6 +598,166 @@ def test_member_removal_releases_offers_and_blocks_responsibility() -> None:
                         )
                     )
                     assert membership is None
+            finally:
+                await database.dispose()
+
+        asyncio.run(_verify())
+    finally:
+        _cleanup(data)
+
+
+def test_remove_member_racing_accept_never_loses_updates() -> None:
+    """remove_member and accept_task on the offered task stay consistent."""
+
+    data = _seed()
+    settings = data["settings"]
+
+    async def _setup() -> tuple[str, str]:
+        database = create_database(settings)
+        try:
+            async with database.session_factory() as session:
+                project = Project(
+                    id=new_id(),
+                    enterprise_id=data["enterprise_id"],
+                    team_id=data["team_id"],
+                    name="Race removal",
+                    status="active",
+                    settings={},
+                    created_by_user_id=data["owner_id"],
+                    manager_agent_id=new_id(),
+                    manager_agent_version_id=new_id(),
+                    manager_binding_id=new_id(),
+                )
+                session.add(project)
+                await session.flush()
+                session.add_all(
+                    [
+                        ProjectMember(
+                            id=new_id(),
+                            enterprise_id=data["enterprise_id"],
+                            project_id=project.id,
+                            user_id=data["owner_id"],
+                            role="owner",
+                        ),
+                        ProjectMember(
+                            id=new_id(),
+                            enterprise_id=data["enterprise_id"],
+                            project_id=project.id,
+                            user_id=data["worker_id"],
+                            role="member",
+                        ),
+                    ]
+                )
+                await session.commit()
+                service = TaskStateMachineService(session, PermissiveGuard())
+                human = TaskActor(type="user", id=data["owner_id"])
+                task = await service.create_task(
+                    enterprise_id=data["enterprise_id"],
+                    project_id=project.id,
+                    title="Offer race",
+                    human_owner_id=data["owner_id"],
+                    created_by=human,
+                )
+                await session.commit()
+                await service.offer_task(
+                    task_id=task.id,
+                    expected_version=1,
+                    actor=human,
+                    assignee_type="user",
+                    assignee_id=data["worker_id"],
+                )
+                await session.commit()
+                return project.id, task.id
+        finally:
+            await database.dispose()
+
+    project_id, task_id = asyncio.run(_setup())
+    worker_id = data["worker_id"]
+
+    async def _race() -> list[object]:
+        database = create_database(settings)
+        try:
+
+            async def _remove() -> object:
+                async with database.session_factory() as session:
+                    try:
+                        owner_principal = AuthPrincipal(
+                            session_id="race-remove",
+                            user_id=data["owner_id"],
+                            enterprise_id=data["enterprise_id"],
+                            enterprise_role="owner",
+                            email=data["owner_email"],
+                            display_name="Owner",
+                            enterprise_name="Acme",
+                            enterprise_slug=data["enterprise_slug"],
+                        )
+                        await ProjectService(session).remove_member(
+                            principal=owner_principal,
+                            project_id=project_id,
+                            user_id=worker_id,
+                        )
+                        await session.commit()
+                        return None
+                    except Exception as exc:  # noqa: BLE001 - collected and asserted below
+                        await session.rollback()
+                        return exc
+
+            async def _accept() -> object:
+                async with database.session_factory() as session:
+                    try:
+                        await TaskStateMachineService(session, PermissiveGuard()).accept_task(
+                            task_id=task_id,
+                            expected_version=2,
+                            actor=TaskActor(type="user", id=worker_id),
+                        )
+                        await session.commit()
+                        return None
+                    except Exception as exc:  # noqa: BLE001
+                        await session.rollback()
+                        return exc
+
+            results = await asyncio.wait_for(asyncio.gather(_remove(), _accept()), timeout=15)
+            assert all(r is None or isinstance(r, Exception) for r in results)
+            return list(results)
+        finally:
+            await database.dispose()
+
+    try:
+        asyncio.run(_race())
+        # Never silent corruption: either removal won (member gone, offer
+        # released) or accept won (task accepted, removal rejected).
+
+        async def _verify() -> None:
+            database = create_database(settings)
+            try:
+                async with database.session_factory() as session:
+                    task = await session.scalar(select(Task).where(Task.id == task_id))
+                    assert task is not None
+                    membership = await session.scalar(
+                        select(ProjectMember).where(
+                            ProjectMember.project_id == project_id,
+                            ProjectMember.user_id == worker_id,
+                        )
+                    )
+                    events = list(
+                        await session.scalars(
+                            select(OutboxEvent)
+                            .where(OutboxEvent.aggregate_id == task_id)
+                            .order_by(OutboxEvent.occurred_at)
+                        )
+                    )
+                    versions = [event.payload["state_version"] for event in events]
+                    assert versions == sorted(versions)
+                    assert len(versions) == len(set(versions)), versions
+                    assert versions == list(range(2, task.state_version + 1)), versions
+                    if membership is None:
+                        # Removal won: the offer was released, not accepted.
+                        assert task.status == "open"
+                        assert task.assignee_id is None
+                    else:
+                        # Membership survived: the accept landed.
+                        assert task.status == "accepted"
+                        assert task.assignee_id == worker_id
             finally:
                 await database.dispose()
 

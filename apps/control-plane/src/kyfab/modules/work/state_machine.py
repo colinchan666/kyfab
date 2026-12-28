@@ -11,6 +11,7 @@ composed by kyfab.modules.work.service.
 """
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import TYPE_CHECKING
 
 from kyfab.core.errors import DomainError
@@ -207,3 +208,29 @@ def supersede_acceptance(acceptance: "TaskAcceptance") -> bool:
         acceptance.status = ACCEPTANCE_SUPERSEDED
         return True
     return False
+
+
+def decline_offer(
+    task: "Task",
+    acceptance: "TaskAcceptance",
+    *,
+    reason: str | None,
+    now: datetime,
+) -> list[AppliedTransition]:
+    """Shared decline/release of a current offer.
+
+    Used by TaskStateMachineService.decline_task (after its guard) and by the
+    C-02 member-removal cascade (after its admin check and task row lock) so
+    both paths mutate acceptance/task fields identically.
+    """
+
+    assert_command_allowed(task, "decline")
+    if acceptance.status != ACCEPTANCE_OFFERED:
+        raise DomainError("state_conflict", "No current offer to decline")
+    acceptance.status = ACCEPTANCE_DECLINED
+    acceptance.declined_at = now
+    acceptance.reason = reason
+    task.assignee_type = None
+    task.assignee_id = None
+    task.offer_expires_at = None
+    return apply_transitions(task, TASK_COMMAND_POLICIES["decline"].events)

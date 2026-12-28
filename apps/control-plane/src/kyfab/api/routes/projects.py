@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from kyfab.api.dependencies import get_current_principal, get_db_session
 from kyfab.api.idempotency import begin_idempotent_write, complete_idempotent_write
-from kyfab.api.pagination import cursor_offset, next_cursor
+from kyfab.api.pagination import cursor_offset
 from kyfab.api.routes.iam import _audit_event_response
 from kyfab.api.routes.me import UserProfile
 from kyfab.modules.iam.models import User
@@ -91,13 +91,19 @@ class ProjectUpdateRequest(BaseModel):
 
     @model_validator(mode="after")
     def require_change(self) -> "ProjectUpdateRequest":
-        if (
-            self.name is None
-            and self.description is None
-            and self.status is None
-            and self.settings is None
-        ):
+        present = self.model_fields_set & {
+            "name",
+            "description",
+            "status",
+            "settings",
+        }
+        if not present:
             raise ValueError("At least one field is required")
+        # Only description is nullable in the contract; name/status/settings
+        # must carry real values when present.
+        for field in present - {"description"}:
+            if getattr(self, field) is None:
+                raise ValueError(f"{field} must not be null")
         return self
 
 
@@ -162,7 +168,6 @@ async def _member_users(session: AsyncSession, members: list[ProjectMember]) -> 
 @router.post(
     "/teams/{team_id}/projects",
     status_code=status.HTTP_201_CREATED,
-    response_model_exclude_none=True,
 )
 async def create_project(
     team_id: UUID,
@@ -247,6 +252,9 @@ async def update_project(
         project_id=str(project_id),
         name=payload.name,
         description=payload.description,
+        clear_description=(
+            "description" in payload.model_fields_set and payload.description is None
+        ),
         status=payload.status,
         settings=(payload.settings.model_dump(exclude_none=True) if payload.settings else None),
     )
@@ -265,17 +273,23 @@ async def list_project_members(
 ) -> ProjectMemberListResponse:
     """List project members (any project member)."""
 
-    members = await ProjectService(session).list_members(str(project_id), principal)
-    users = await _member_users(session, members)
     offset = cursor_offset(cursor)
-    page = members[offset : offset + limit]
+    members = await ProjectService(session).list_members(
+        str(project_id),
+        principal,
+        limit=limit + 1,
+        offset=offset,
+    )
+    has_more = len(members) > limit
+    page = members[:limit]
+    users = await _member_users(session, page)
     return ProjectMemberListResponse(
         items=[
             _member_response(member, users[member.user_id])
             for member in page
             if member.user_id in users
         ],
-        next_cursor=next_cursor(offset, limit, len(members)),
+        next_cursor=str(offset + limit) if has_more else None,
     )
 
 
