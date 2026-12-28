@@ -29,7 +29,7 @@
         "heartbeat_interval_seconds",
         "lease_ttl_seconds"
       ],
-      "description": "node.welcome payload; the control plane resumes or creates the runtime and returns pacing.",
+      "description": "node.welcome payload; the control plane resumes or creates the runtime and returns pacing. On first registration the welcome also carries the issued node credential (shown once, never logged).",
       "properties": {
         "runtime_id": {
           "type": "string",
@@ -44,6 +44,10 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 86400
+        },
+        "node_credential": {
+          "type": "string",
+          "description": "Issued on first registration only; the node persists it and uses it for reconnects."
         }
       }
     }

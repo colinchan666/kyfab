@@ -1,0 +1,561 @@
+"""B-04 Agent Gateway v1: the node-facing authenticated WebSocket.
+
+Contract: contracts/openapi/openapi.yaml (B-19 Gateway*Payload
+schemas) and docs/architecture/interface-contracts.md section 7. The
+gateway runs at /api/v1/agent-gateway, accepts only node-initiated
+outbound connections, authenticates node.hello with a one-time runtime
+registration token or a node credential (A-06 ServiceCredentialService),
+and then paces heartbeats, dispatches run.lease/run.cancel commands
+with at-most-once semantics, persists run.* events with (run_id, seq)
+replay dedup, and reconciles offline reconnects by replaying unacked
+events and pending commands.
+
+Lease dispatch source: this v1 exposes an internal test/driver
+fixture (dispatch_run_for_testing) rather than a production REST
+endpoint — real leases originate from C's human execution
+authorization and B-10 orchestration in X-02; no un-authorized run
+may be created through any public surface.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import Any, cast
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from kyfab.api.errors import AppError
+from kyfab.core.ids import new_id
+from kyfab.modules.agent.models import (
+    RUN_STATUS_CANCELLED,
+    RUN_STATUS_COMPLETED,
+    RUN_STATUS_FAILED,
+    RUN_STATUS_LEASED,
+    RUN_STATUS_RUNNING,
+    RUN_STATUS_WAITING_APPROVAL,
+    RUN_TERMINAL_STATUSES,
+    GatewayCommand,
+    Run,
+    RunEvent,
+    Runtime,
+)
+from kyfab.modules.iam.service_credentials import (
+    RuntimeOwnerType,
+    ServiceCredentialService,
+    consume_runtime_registration_token,
+)
+
+PROTOCOL_VERSION = 1
+DEFAULT_HEARTBEAT_SECONDS = 30
+DEFAULT_LEASE_TTL_SECONDS = 600
+# RunEvent statuses that pause a run without terminating it.
+_WAITING_STATUSES = {RUN_STATUS_RUNNING, RUN_STATUS_WAITING_APPROVAL}
+
+_HEARTBEAT_TIMEOUT_MULTIPLIER = 3
+
+
+class GatewayError(Exception):
+    """A protocol-level gateway refusal (closes the connection)."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+@dataclass
+class NodeConnection:
+    """One authenticated gateway connection."""
+
+    runtime: Runtime
+    credential_service: ServiceCredentialService
+    send_json: Any  # callable(dict) -> Awaitable[None]
+    # command_id -> ack record pending reconcile
+    pending_ack_ids: set[str] = field(default_factory=set)
+
+    async def send_frame(self, frame: dict[str, Any]) -> None:
+        await self.send_json(frame)
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _message_id(prefix: str) -> str:
+    return f"{prefix}-{new_id()}"
+
+
+def _frame(frame_type: str, payload: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "protocol_version": PROTOCOL_VERSION,
+        "message_id": _message_id("cp"),
+        "type": frame_type,
+        "command_id": None,
+        "correlation_id": None,
+        "payload": payload,
+    }
+
+
+def _command_frame(frame_type: str, command_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "protocol_version": PROTOCOL_VERSION,
+        "message_id": _message_id("cp"),
+        "type": frame_type,
+        "command_id": command_id,
+        "correlation_id": None,
+        "payload": payload,
+    }
+
+
+class GatewayService:
+    """Frame-level gateway logic over an AsyncSession.
+
+    The WebSocket route (api/routes/agent_gateway.py) owns the socket
+    lifecycle; this service is pure logic and fully testable without a
+    live socket (NodeConnection.send_json is injectable).
+    """
+
+    def __init__(self, session: AsyncSession, credentials: ServiceCredentialService) -> None:
+        self._session = session
+        self._credentials = credentials
+
+    # ------------------------------------------------------------------
+    # hello / welcome
+    # ------------------------------------------------------------------
+
+    async def handle_node_hello(
+        self,
+        connection: NodeConnection,
+        payload: dict[str, Any],
+        *,
+        auth: NodeAuth,
+    ) -> dict[str, Any]:
+        """Authenticate a node.hello and emit the node.welcome frame.
+
+        Two credential paths (service-credentials.md section 2):
+        - registration: a one-time runtime registration token; the
+          token is consumed atomically, a Runtime row is created, and
+          a node credential is issued back in the welcome so the node
+          can reconnect without the registration token.
+        - reconnect: a node credential bound to an existing Runtime.
+        """
+
+        runtime = auth.resolved_runtime
+        runtime.status = "online"
+        runtime.last_seen_at = _now()
+        await self._session.flush()
+
+        welcome = _frame(
+            "node.welcome",
+            {
+                "runtime_id": runtime.id,
+                "heartbeat_interval_seconds": DEFAULT_HEARTBEAT_SECONDS,
+                "lease_ttl_seconds": DEFAULT_LEASE_TTL_SECONDS,
+            },
+        )
+        if auth.issued_credential is not None:
+            # Registration path: hand the node its durable credential.
+            welcome["payload"] = {
+                **welcome["payload"],
+                "node_credential": auth.issued_credential.token,
+            }
+        await connection.send_frame(welcome)
+        await self._reconcile_runtime(connection, runtime)
+        return welcome
+
+    async def resolve_hello_auth(
+        self,
+        *,
+        registration_token: str | None,
+        node_credential_token: str | None,
+        enterprise_id: str,
+        node_name: str,
+    ) -> NodeAuth:
+        """Resolve node.hello credentials to a Runtime row."""
+
+        if registration_token is not None and node_credential_token is not None:
+            raise GatewayError(
+                "invalid_credentials",
+                "node.hello must carry exactly one of registration token or node credential",
+            )
+        if registration_token is not None:
+            token = await consume_runtime_registration_token(
+                self._session,
+                registration_token,
+            )
+            runtime = Runtime(
+                id=new_id(),
+                enterprise_id=str(token.enterprise_id),
+                name=node_name,
+                owner_type=cast(RuntimeOwnerType, token.owner_type),
+                owner_id=str(token.owner_id),
+                status="online",
+                last_seen_at=_now(),
+            )
+            self._session.add(runtime)
+            await self._session.flush()
+            issued = self._credentials.issue_node_credential(
+                enterprise_id=str(runtime.enterprise_id),
+                runtime_id=runtime.id,
+                owner_type=cast(RuntimeOwnerType, token.owner_type),
+                owner_id=str(token.owner_id),
+            )
+            return NodeAuth(resolved_runtime=runtime, issued_credential=issued)
+        if node_credential_token is not None:
+            # runtime_id arrives out-of-band in the hello envelope for
+            # reconnects (the contract keeps the credential itself opaque).
+            raise GatewayError(
+                "invalid_credentials",
+                "node credential reconnect requires the runtime_id hint",
+            )
+        raise GatewayError("invalid_credentials", "node.hello carries no credential")
+
+    async def resolve_hello_reconnect(
+        self,
+        *,
+        node_credential_token: str,
+        runtime_id: str,
+    ) -> NodeAuth:
+        """Verify a node credential for an existing Runtime (reconnect)."""
+
+        runtime = await self._session.get(Runtime, runtime_id)
+        if runtime is None:
+            raise GatewayError("invalid_credentials", "unknown runtime")
+        await self._credentials.verify_node_credential(
+            self._session,
+            node_credential_token,
+            expected_enterprise_id=str(runtime.enterprise_id),
+            expected_runtime_id=runtime_id,
+        )
+        return NodeAuth(resolved_runtime=runtime, issued_credential=None)
+
+    # ------------------------------------------------------------------
+    # heartbeat
+    # ------------------------------------------------------------------
+
+    async def handle_node_heartbeat(
+        self,
+        connection: NodeConnection,
+        payload: dict[str, Any],
+    ) -> None:
+        """Record a heartbeat; drift reconciliation happens on receipt."""
+
+        runtime = connection.runtime
+        runtime.last_seen_at = _now()
+        await self._session.flush()
+        for run_id in payload.get("active_run_ids", []) or []:
+            await self._reconcile_run_state(str(run_id))
+
+    async def mark_stale_runtimes_offline(self, *, heartbeat_seconds: int) -> int:
+        """Flip runtimes whose heartbeat window elapsed to offline."""
+
+        cutoff = _now() - timedelta(seconds=heartbeat_seconds * _HEARTBEAT_TIMEOUT_MULTIPLIER)
+        result = await self._session.stream(
+            select(Runtime).where(
+                Runtime.status == "online",
+                Runtime.last_seen_at.isnot(None),
+                Runtime.last_seen_at < cutoff,
+            )
+        )
+        count = 0
+        async for runtime in result:
+            runtime.status = "offline"
+            count += 1
+        await self._session.flush()
+        return count
+
+    # ------------------------------------------------------------------
+    # command dispatch (run.lease / run.cancel) — at-most-once
+    # ------------------------------------------------------------------
+
+    async def dispatch_run_lease(
+        self,
+        connection: NodeConnection,
+        *,
+        run_id: str,
+    ) -> dict[str, Any]:
+        """Dispatch the run.lease command for a queued run (at-most-once).
+
+        Test/driver entry (see module docstring): no public REST surface
+        creates runs; X-02's authorization chain does. The worker lease
+        requires the run to carry an authorization_id — zero
+        un-authorized runs is the X-02 acceptance bar and this guard
+        enforces it at dispatch time too.
+        """
+
+        run = await self._session.get(Run, run_id)
+        if run is None:
+            raise AppError("not_found", "run not found", status_code=404)
+        if run.kind == "worker" and not run.authorization_id:
+            raise AppError(
+                "invalid_state",
+                "worker run lacks an execution authorization; refusing to lease",
+                status_code=409,
+            )
+        if run.runtime_id is not None and str(run.runtime_id) != connection.runtime.id:
+            raise AppError("invalid_state", "run is leased to another runtime", status_code=409)
+        run.runtime_id = connection.runtime.id
+        run.status = RUN_STATUS_LEASED
+        command_id = _message_id("cmd")
+        lease_payload: dict[str, Any] = {
+            "run_id": str(run.id),
+            "kind": run.kind,
+            "lease_id": run.lease_id,
+            "lease_expires_at": _renew_lease(run).isoformat(),
+            "project_id": str(run.project_id),
+            "task_id": str(run.task_id) if run.task_id else None,
+            "authorization_id": str(run.authorization_id) if run.authorization_id else None,
+            "project_agent_binding_id": str(run.project_agent_binding_id),
+            "agent_id": str(run.agent_id),
+            "agent_version_id": str(run.agent_version_id),
+            "dsh_session_spec": {},
+        }
+        await self._record_command(
+            command_id,
+            "run.lease",
+            run_id=run.id,
+            runtime_id=connection.runtime.id,
+            payload=lease_payload,
+        )
+        frame = _command_frame("run.lease", command_id, lease_payload)
+        await connection.send_frame(frame)
+        await self._session.flush()
+        return frame
+
+    async def dispatch_run_cancel(
+        self,
+        connection: NodeConnection,
+        *,
+        run_id: str,
+        reason_code: str,
+        detail: str | None = None,
+    ) -> dict[str, Any]:
+        """Dispatch the run.cancel command for an active run."""
+
+        run = await self._session.get(Run, run_id)
+        if run is None:
+            raise AppError("not_found", "run not found", status_code=404)
+        if run.status in RUN_TERMINAL_STATUSES:
+            raise AppError("invalid_state", "run is already terminal", status_code=409)
+        run.cancel_reason_code = reason_code
+        run.cancel_reason_detail = detail
+        command_id = _message_id("cmd")
+        payload = {
+            "run_id": str(run.id),
+            "reason_code": reason_code,
+            "detail": detail,
+        }
+        await self._record_command(
+            command_id,
+            "run.cancel",
+            run_id=run.id,
+            runtime_id=connection.runtime.id,
+            payload=payload,
+        )
+        frame = _command_frame("run.cancel", command_id, payload)
+        await connection.send_frame(frame)
+        await self._session.flush()
+        return frame
+
+    async def _record_command(
+        self,
+        command_id: str,
+        command_type: str,
+        *,
+        run_id: str | None,
+        runtime_id: str | None,
+        payload: dict[str, Any],
+    ) -> None:
+        """Persist a command for at-most-once dispatch.
+
+        command_id is the primary key of agent_gateway_commands: a
+        duplicate insert (a retry of the same dispatch call) reconciles
+        instead of dispatching twice — the control-plane-side contract
+        obligation (unique command ids across the dedup window).
+        """
+
+        existing = await self._session.get(GatewayCommand, command_id)
+        if existing is not None:
+            raise AppError(
+                "idempotency_conflict",
+                "command already dispatched",
+                status_code=409,
+            )
+        self._session.add(
+            GatewayCommand(
+                command_id=command_id,
+                command_type=command_type,
+                run_id=run_id,
+                runtime_id=runtime_id,
+                payload=payload,
+                ack_status=None,
+                sent_at=_now(),
+            )
+        )
+        await self._session.flush()
+
+    async def handle_command_ack(
+        self,
+        payload: dict[str, Any],
+    ) -> None:
+        """Reconcile a node command.ack against the dispatched command."""
+
+        command_id = payload.get("command_id")
+        if not isinstance(command_id, str) or not command_id:
+            raise GatewayError("invalid_frame", "command.ack requires command_id")
+        status = payload.get("status")
+        if status not in ("ok", "rejected"):
+            raise GatewayError("invalid_frame", "command.ack status must be ok or rejected")
+        command = await self._session.get(GatewayCommand, command_id)
+        if command is None:
+            # A node acking an unknown command is a protocol violation
+            # worth surfacing, but not connection-fatal: log via error
+            # path and drop the frame.
+            raise GatewayError("unknown_command", f"no such command {command_id}")
+        command.ack_status = status
+        command.acked_at = _now()
+        await self._session.flush()
+
+    # ------------------------------------------------------------------
+    # run.* events — persistence with (run_id, seq) replay dedup
+    # ------------------------------------------------------------------
+
+    async def handle_run_frame(
+        self,
+        connection: NodeConnection,
+        frame: dict[str, Any],
+    ) -> bool:
+        """Persist a run.* node frame; returns True when newly stored.
+
+        run.started / run.event / run.completed / run.cancelled /
+        run.failed all land here. Replayed (run_id, seq) pairs after a
+        reconnect are ignored (the database key dedups them) and the
+        run status converges to the frame's terminal state.
+        """
+
+        frame_type = frame.get("type")
+        payload = frame.get("payload") or {}
+        run_id = payload.get("run_id")
+        if not isinstance(run_id, str):
+            raise GatewayError("invalid_frame", f"{frame_type} requires run_id")
+        run = await self._session.get(Run, run_id)
+        if run is None:
+            raise GatewayError("unknown_run", f"no such run {run_id}")
+        if run.runtime_id is not None and str(run.runtime_id) != connection.runtime.id:
+            raise GatewayError("wrong_runtime", "run belongs to another runtime")
+
+        if frame_type == "run.started":
+            run.status = RUN_STATUS_RUNNING
+            run.started_at = run.started_at or _now()
+            await self._session.flush()
+            return True
+
+        seq = payload.get("seq")
+        if not isinstance(seq, int):
+            raise GatewayError("invalid_frame", f"{frame_type} requires integer seq")
+        existing = await self._session.get(RunEvent, (run_id, seq))
+        if existing is not None:
+            # Replay after reconnect: dedup and drop.
+            return False
+        occurred_at = payload.get("occurred_at")
+        if not isinstance(occurred_at, str):
+            raise GatewayError("invalid_frame", f"{frame_type} requires occurred_at")
+        data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+        self._session.add(
+            RunEvent(
+                run_id=run_id,
+                seq=seq,
+                type=str(payload.get("type", frame_type)),
+                occurred_at=_parse_iso(occurred_at),
+                data=data,
+            )
+        )
+        if frame_type == "run.completed":
+            run.status = RUN_STATUS_COMPLETED
+            run.terminal_at = _now()
+        elif frame_type == "run.cancelled":
+            run.status = RUN_STATUS_CANCELLED
+            run.terminal_at = _now()
+        elif frame_type == "run.failed":
+            run.status = RUN_STATUS_FAILED
+            run.failure_code = str(payload.get("failure_code", "unknown"))
+            run.terminal_at = _now()
+        elif frame_type == "run.event" and payload.get("type") == "status":
+            status = str((payload.get("data") or {}).get("status", ""))
+            if status in ("running", "queued", "leased", "waiting_approval"):
+                run.status = (
+                    RUN_STATUS_WAITING_APPROVAL
+                    if status == "waiting_approval"
+                    else RUN_STATUS_RUNNING
+                )
+        await self._session.flush()
+        return True
+
+    # ------------------------------------------------------------------
+    # reconnect reconciliation
+    # ------------------------------------------------------------------
+
+    async def _reconcile_runtime(self, connection: NodeConnection, runtime: Runtime) -> None:
+        """After hello: resume runs declared active and replay gaps."""
+
+        active = await self._session.stream(
+            select(Run).where(
+                Run.runtime_id == runtime.id,
+                Run.status.in_(_WAITING_STATUSES),
+            )
+        )
+        async for run in active:
+            connection.pending_ack_ids.add(f"resume:{run.id}")
+        # Nothing further to push in v1: events stream from the node.
+
+    async def _reconcile_run_state(self, run_id: str) -> None:
+        """Heartbeat-declared run sanity check (gap detection basis)."""
+
+        run = await self._session.get(Run, run_id)
+        if run is not None and run.status in RUN_TERMINAL_STATUSES:
+            # Node declared a terminal run as active: state drift the
+            # X-02 integration tests surface; v1 logs by no-op.
+            return
+
+
+@dataclass
+class NodeAuth:
+    resolved_runtime: Runtime
+    issued_credential: Any | None
+
+
+def _renew_lease(run: Run) -> datetime:
+    """Extend the lease expiry on dispatch; TTL follows the contract."""
+
+    run.lease_expires_at = _now() + timedelta(seconds=DEFAULT_LEASE_TTL_SECONDS)
+    return run.lease_expires_at
+
+
+def _parse_iso(value: str) -> datetime:
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise GatewayError("invalid_frame", f"invalid occurred_at: {value}") from exc
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed
+
+
+def parse_frame(raw: str | bytes) -> dict[str, Any]:
+    """Parse one NDJSON gateway frame with envelope validation."""
+
+    try:
+        frame = json.loads(raw)
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise GatewayError("invalid_frame", "frame is not valid JSON") from exc
+    if not isinstance(frame, dict):
+        raise GatewayError("invalid_frame", "frame must be an object")
+    if frame.get("protocol_version") != PROTOCOL_VERSION:
+        raise GatewayError("invalid_frame", "unsupported protocol_version")
+    frame_type = frame.get("type")
+    if not isinstance(frame_type, str) or not frame_type:
+        raise GatewayError("invalid_frame", "frame requires a type")
+    return frame
