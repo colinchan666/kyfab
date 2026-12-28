@@ -5,6 +5,7 @@
   "type": "module",
   "description": "B-05 local Agent Node bridge: DSH adapter driver, run event mapping, and the bridge session protocol over the B-19 gateway frame contract.",
   "main": "src/index.ts",
+  "bin": "src/cli.ts",
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "test": "node --test --experimental-strip-types --no-warnings test/*.test.ts"
@@ -12,6 +13,8 @@
   "devDependencies": {
     "@kyfab/protocol": "workspace:*",
     "@types/node": "24.10.5",
-    "typescript": "5.9.3"
+    "@types/ws": "8.18.1",
+    "typescript": "5.9.3",
+    "ws": "8.18.2"
   }
 }

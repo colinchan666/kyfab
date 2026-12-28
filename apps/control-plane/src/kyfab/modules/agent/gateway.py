@@ -276,6 +276,7 @@ class GatewayService:
         connection: NodeConnection,
         *,
         run_id: str,
+        dsh_session_spec: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Dispatch the run.lease command for a queued run (at-most-once).
 
@@ -283,7 +284,10 @@ class GatewayService:
         creates runs; X-02's authorization chain does. The worker lease
         requires the run to carry an authorization_id — zero
         un-authorized runs is the X-02 acceptance bar and this guard
-        enforces it at dispatch time too.
+        enforces it at dispatch time too. The DSH session spec (task
+        prompt, workspace, permission mode) comes from the run's
+        originator; the driver entry accepts it explicitly since the
+        smoke harness has no orchestration layer yet.
         """
 
         run = await self._session.get(Run, run_id)
@@ -311,7 +315,7 @@ class GatewayService:
             "project_agent_binding_id": str(run.project_agent_binding_id),
             "agent_id": str(run.agent_id),
             "agent_version_id": str(run.agent_version_id),
-            "dsh_session_spec": {},
+            "dsh_session_spec": dsh_session_spec or {},
         }
         await self._record_command(
             command_id,
@@ -499,17 +503,21 @@ class GatewayService:
     # ------------------------------------------------------------------
 
     async def _reconcile_runtime(self, connection: NodeConnection, runtime: Runtime) -> None:
-        """After hello: resume runs declared active and replay gaps."""
+        """After hello: record the runtime's declared-active runs for resume.
 
-        active = await self._session.stream(
-            select(Run).where(
+        v1 reconciliation: the hello's active_run_ids (declared by the
+        node) and the DB's waiting runs converge on the next
+        heartbeat/event frames; nothing is pushed proactively.
+        """
+
+        rows = await self._session.scalars(
+            select(Run.id).where(
                 Run.runtime_id == runtime.id,
                 Run.status.in_(_WAITING_STATUSES),
             )
         )
-        async for run in active:
-            connection.pending_ack_ids.add(f"resume:{run.id}")
-        # Nothing further to push in v1: events stream from the node.
+        for run_id in rows:
+            connection.pending_ack_ids.add(f"resume:{run_id}")
 
     async def _reconcile_run_state(self, run_id: str) -> None:
         """Heartbeat-declared run sanity check (gap detection basis)."""

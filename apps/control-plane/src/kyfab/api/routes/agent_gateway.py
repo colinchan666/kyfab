@@ -17,10 +17,11 @@ from __future__ import annotations
 
 import contextlib
 import logging
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Body, Request, WebSocket, WebSocketDisconnect
 
+from kyfab.api.errors import AppError
 from kyfab.core.database import Database
 from kyfab.modules.agent.gateway import (
     GatewayError,
@@ -28,6 +29,8 @@ from kyfab.modules.agent.gateway import (
     NodeConnection,
     parse_frame,
 )
+from kyfab.modules.agent.models import Run, Runtime
+from kyfab.modules.agent.registry import get_registry
 from kyfab.modules.iam.service_credentials import ServiceCredentialService
 
 logger = logging.getLogger(__name__)
@@ -42,6 +45,7 @@ async def agent_gateway(websocket: WebSocket) -> None:
     await websocket.accept()
     database: Database = websocket.app.state.infrastructure.database
     credentials = ServiceCredentialService(_settings(websocket))
+    registry = get_registry(websocket.app)
     runtime: Any = None
     try:
         raw = await _receive_hello(websocket)
@@ -80,6 +84,7 @@ async def agent_gateway(websocket: WebSocket) -> None:
             await service.handle_node_hello(connection, payload, auth=auth)
             await session.commit()
             runtime = auth.resolved_runtime
+            registry.register(str(runtime.id), websocket)
 
         await _frame_loop(websocket, database, credentials, runtime)
     except WebSocketDisconnect:
@@ -91,6 +96,8 @@ async def agent_gateway(websocket: WebSocket) -> None:
         logger.exception("gateway: unexpected connection failure")
         await _refuse(websocket, "internal gateway error")
     finally:
+        if runtime is not None:
+            registry.unregister(str(runtime.id))
         await _mark_offline(database, runtime)
 
 
@@ -162,8 +169,6 @@ async def _mark_offline(database: Database, runtime: Any) -> None:
     runtime_id = getattr(runtime, "id", None)
     if runtime_id is None:
         return
-    from kyfab.modules.agent.models import Runtime
-
     async with database.session_factory() as session:
         row = await session.get(Runtime, str(runtime_id))
         if row is not None and row.status == "online":
@@ -177,3 +182,120 @@ def _optional_str(value: Any) -> str | None:
 
 def _settings(websocket: WebSocket) -> Any:
     return websocket.app.state.settings
+
+
+@router.post(
+    "/agent-gateway/dispatch/run-lease",
+    operation_id="dispatchRunLease",
+)
+async def dispatch_run_lease_endpoint(
+    request: Request,
+    payload: Annotated[dict[str, Any], Body(...)],
+) -> dict[str, Any]:
+    """Dispatch a run.lease to the run's connected node (driver entry).
+
+    Gated to non-production environments: this is the X-02/B-10
+    integration driver, not a public run-creation surface (there is
+    deliberately none). The run must already exist in agent.runs and
+    carry an authorization for worker kind — the
+    zero-unauthorized-run guard. The dispatch reuses the live
+    connection registry; the GatewayService validates and records the
+    command, and the frame goes out on the connected WebSocket.
+    """
+    assert request is not None
+    settings = request.app.state.settings
+    if settings.environment == "production":
+        raise AppError("not_found", "Resource not found", status_code=404)
+    run_id = payload.get("run_id")
+    if not isinstance(run_id, str) or not run_id:
+        raise AppError("invalid_state", "run_id required", status_code=422)
+    database: Database = request.app.state.infrastructure.database
+    registry = get_registry(request.app)
+    async with database.session_factory() as session:
+        run = await session.get(Run, run_id)
+        if run is None or run.runtime_id is None:
+            raise AppError("not_found", "run not found", status_code=404)
+        runtime = await session.get(Runtime, str(run.runtime_id))
+        if runtime is None:
+            raise AppError("not_found", "runtime not found", status_code=404)
+        websocket = registry.get(str(runtime.id))
+        if websocket is None:
+            raise AppError("invalid_state", "node not connected", status_code=409)
+        credentials = ServiceCredentialService(settings)
+        service = GatewayService(session, credentials)
+
+        async def send_json(frame: dict[str, Any]) -> None:
+            await websocket.send_json(frame)
+
+        connection = NodeConnection(
+            runtime=runtime,
+            credential_service=credentials,
+            send_json=send_json,
+        )
+        frame = await service.dispatch_run_lease(
+            connection,
+            run_id=run_id,
+            dsh_session_spec=payload.get("dsh_session_spec")
+            if isinstance(payload.get("dsh_session_spec"), dict)
+            else None,
+        )
+        await session.commit()
+        return {"dispatched": True, "command_id": frame.get("command_id")}
+
+
+@router.post(
+    "/agent-gateway/dispatch/run-cancel",
+    operation_id="dispatchRunCancel",
+)
+async def dispatch_run_cancel_endpoint(
+    request: Request,
+    payload: Annotated[dict[str, Any], Body(...)],
+) -> dict[str, Any]:
+    """Dispatch a run.cancel to the run's connected node (driver entry).
+
+    Same gating and registry reuse as the lease dispatch: non-local
+    environments get a 404; the run must be active (non-terminal) and
+    its node connected.
+    """
+
+    settings = request.app.state.settings
+    if settings.environment == "production":
+        raise AppError("not_found", "Resource not found", status_code=404)
+    run_id = payload.get("run_id")
+    if not isinstance(run_id, str) or not run_id:
+        raise AppError("invalid_state", "run_id required", status_code=422)
+    reason_code = payload.get("reason_code")
+    if not isinstance(reason_code, str) or not reason_code:
+        reason_code = "owner_abort"
+    detail = payload.get("detail") if isinstance(payload.get("detail"), str) else None
+    database: Database = request.app.state.infrastructure.database
+    registry = get_registry(request.app)
+    async with database.session_factory() as session:
+        run = await session.get(Run, run_id)
+        if run is None or run.runtime_id is None:
+            raise AppError("not_found", "run not found", status_code=404)
+        runtime = await session.get(Runtime, str(run.runtime_id))
+        if runtime is None:
+            raise AppError("not_found", "runtime not found", status_code=404)
+        websocket = registry.get(str(runtime.id))
+        if websocket is None:
+            raise AppError("invalid_state", "node not connected", status_code=409)
+        credentials = ServiceCredentialService(settings)
+        service = GatewayService(session, credentials)
+
+        async def send_json(frame: dict[str, Any]) -> None:
+            await websocket.send_json(frame)
+
+        connection = NodeConnection(
+            runtime=runtime,
+            credential_service=credentials,
+            send_json=send_json,
+        )
+        frame = await service.dispatch_run_cancel(
+            connection,
+            run_id=run_id,
+            reason_code=reason_code,
+            detail=detail,
+        )
+        await session.commit()
+        return {"dispatched": True, "command_id": frame.get("command_id")}
