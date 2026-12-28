@@ -184,7 +184,7 @@ class ProjectService:
         status: str | None = None,
         settings: dict[str, Any] | None = None,
     ) -> Project:
-        """Update project fields; archiving sets status to archived (admin only).
+        """Update project fields; archiving is one-way (admin only).
 
         ``clear_description`` distinguishes an explicit null from an omitted
         field (the contract's ProjectUpdate.description allows null to clear).
@@ -199,9 +199,16 @@ class ProjectService:
         if description is not None or clear_description:
             project.description = description
             changed.append("description")
-        if status is not None:
+        if status is not None and status != project.status:
+            if project.status == "archived":
+                raise DomainError(
+                    "state_conflict",
+                    "Archived projects cannot be reactivated",
+                )
             project.status = status
             changed.append("status")
+        if not changed:
+            return project
         if settings is not None:
             project.settings = settings
             changed.append("settings")

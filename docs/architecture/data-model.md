@@ -89,7 +89,7 @@ User ── Agent (owner_user_id)
 
 | 实体 | 关键字段 | 约束/说明 |
 |---|---|---|
-| `work.projects` | `id`、`enterprise_id`、`team_id`、`name`、`description`、`status`、`settings`、`created_by_user_id`、`created_at`、`updated_at` | 必须属于同企业团队；status 为 active/archived。C-02 起另带 `manager_agent_id`、`manager_agent_version_id`、`manager_binding_id` 三个 manager 引用占位列（无外键）：绑定行本身在 `agent.project_agent_bindings`（B 拥有），落表后由 C-03 改为真实外键 |
+| `work.projects` | `id`、`enterprise_id`、`team_id`、`name`、`description`、`status`、`settings`、`created_by_user_id`、`created_at`、`updated_at` | 必须属于同企业团队；status 为 active/archived，归档不可逆（`archived → active` 禁止，409）。C-02 起另带 `manager_agent_id`、`manager_agent_version_id`、`manager_binding_id` 三个 manager 引用占位列（无外键）：绑定行本身在 `agent.project_agent_bindings`（B 拥有），落表后由 C-03 改为真实外键 |
 | `work.project_members` | `id`、`enterprise_id`、`project_id`、`user_id`、`role`、`created_at` | 唯一 `(project_id, user_id)`；role 为 owner/admin/member/viewer；至少一个 owner/admin |
 | `work.tasks` | `id`、`enterprise_id`、`project_id`、`parent_task_id`、`human_owner_id`、`created_by_type`、`created_by_id`、`assignee_type`、`assignee_id`、`title`、`description`、`status`、`state_version`、`offer_expires_at`、`created_at`、`updated_at` | `human_owner_id` 必填且为项目成员；status 见 Task 状态机；`created_by` 为用户或 manager Agent；assignee 为用户或 worker Agent |
 | `work.task_acceptances` | `id`、`enterprise_id`、`project_id`、`task_id`、`actor_type`、`actor_id`、`mode`、`status`、`offered_at`、`expires_at`、`accepted_at`、`declined_at`、`reason`、`created_at`、`updated_at` | 当前 `offered`/`accepted` 每个任务最多一条；mode 为 auto/manual；历史记录保留 |

@@ -114,7 +114,7 @@
 |---|---|---|---|
 | `POST` | `/teams/{team_id}/projects` | 创建项目并绑定 manager Agent | 团队内允许创建项目的用户；成为项目 owner/admin |
 | `GET` | `/projects/{project_id}` | 项目详情与设置 | 项目成员 |
-| `PATCH` | `/projects/{project_id}` | 项目名称/描述/设置；归档置 `archived` | 项目管理员 |
+| `PATCH` | `/projects/{project_id}` | 项目名称/描述/设置；归档置 `archived`（不可逆，回 active 为 409） | 项目管理员 |
 | `GET` | `/projects/{project_id}/members` | 项目成员 | 项目成员 |
 | `POST` | `/projects/{project_id}/members` | 添加项目成员 | 项目管理员；跨团队成员需显式添加 |
 | `PATCH` | `/projects/{project_id}/members/{user_id}` | 修改项目角色；须保留至少一名 active owner/admin，manager Agent 所有者在其绑定存续期间必须保持管理员 | 项目管理员 |

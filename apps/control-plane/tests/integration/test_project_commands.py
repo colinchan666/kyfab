@@ -387,6 +387,24 @@ def test_project_lifecycle_membership_and_isolation() -> None:
             assert archived.status_code == 200, archived.text
             assert archived.json()["status"] == "archived"
 
+            # Archiving is one-way (M-5): archived -> active is rejected.
+            reactivate = client.patch(
+                f"/api/v1/projects/{project_id}",
+                headers={"Idempotency-Key": f"project-reactivate-{suffix}"},
+                json={"status": "active"},
+            )
+            assert reactivate.status_code == 409
+            assert reactivate.json()["error"]["code"] == "state_conflict"
+
+            # Same-status no-op does not create an audit event.
+            still_archived = client.patch(
+                f"/api/v1/projects/{project_id}",
+                headers={"Idempotency-Key": f"project-rearchive-{suffix}"},
+                json={"status": "archived"},
+            )
+            assert still_archived.status_code == 200
+            assert still_archived.json()["status"] == "archived"
+
             # --- roles and the last-owner/admin guard ----------------------
             promoted = client.patch(
                 f"/api/v1/projects/{project_id}/members/{data['cross_team_id']}",
