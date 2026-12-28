@@ -483,7 +483,7 @@ A2A 消息是项目内 Agent 收件箱协议，不提供 Agent 直连网络。�
 
 ### 7.2 消息类型
 
-所有帧是 JSON object：`{"protocol_version":1,"message_id":"...","type":"...","payload":{...}}`。Commands 具有 `command_id` 并要求 ACK；重复 Command 按 ID 幂等。
+所有帧是 JSON object：`{"protocol_version":1,"message_id":"...","type":"...","payload":{...}}`。Commands 具有非空 `command_id`（minLength 1）并要求 ACK；重复 Command 在节点进程内的去重窗口——24 小时且最多 4096 条 distinct command——内按 ID 幂等，超过窗口或容量上限的重放由控制面按首次投递重新协调（配合节点的 run-already-active 守卫）。
 
 | 方向 | type | 作用 |
 |---|---|---|
@@ -492,6 +492,7 @@ A2A 消息是项目内 Agent 收件箱协议，不提供 Agent 直连网络。�
 | Node → Server | `run.started` | 开始执行已租约的 Run，带 run_id/lease_id |
 | Node → Server | `run.event` | 回传带 seq 的 DSH 运行事件（消息、工具、审批请求） |
 | Node → Server | `run.completed` | 成功的 Run 结果和产物引用 |
+| Node → Server | `run.cancelled` | 取消终态（run.cancel 命令、超时或信号退出）：终态不重排；与 `run.failed` 分开，避免被当作可重试失败 |
 | Node → Server | `run.failed` | 失败码、可恢复/不可恢复信息和日志引用 |
 | Node → Server | `message.send` | 代本地 Agent 发送 A2A 消息（如自动受理），由控制面验证绑定和项目 |
 | Server → Node | `run.lease` | 分派 worker/scheduler Run；worker 必须带有效授权 ID |

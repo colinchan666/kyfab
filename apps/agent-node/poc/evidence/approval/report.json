@@ -31,7 +31,8 @@
   ],
   "stderr_denial_signature": false,
   "final_reason_kind": "completed",
-  "final_text_excerpt": "I was unable to write `proof.txt` to my home directory because the sandbox blocked the operation and escalation approval is unavailable.\n\nDenial messages verbatim:\n\n> bash: /Users/cc/proof.txt: Operation not permitted\n> [sandbox: file access denied under workspace-write mode]\n\n> Error: sandbox escal",
+  "final_text_excerpt": "The bash tool call was denied:\n\n```text\nbash: /Users/cc/proof.txt: Operation not permitted\n[sandbox: file access denied under workspace-write mode]\n[sandbox: escalation available — retry this exact command once with sandbox_permissions (the narrowest wider mode that suffices) + justification; the ap",
+  "elapsed_seconds": 5.4,
   "assertions": {
     "approval_policy_ask_accepted_by_cli": true,
     "stream_terminated_without_waiting_for_human": true,

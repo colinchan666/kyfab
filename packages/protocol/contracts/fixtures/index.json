@@ -326,6 +326,11 @@
       "file": "agent/gateway-run-completed-payload.json"
     },
     {
+      "name": "gateway-run-cancelled-payload",
+      "schema": "GatewayRunCancelled",
+      "file": "agent/gateway-run-cancelled-payload.json"
+    },
+    {
       "name": "gateway-run-failed-payload",
       "schema": "GatewayRunFailed",
       "file": "agent/gateway-run-failed-payload.json"
@@ -404,6 +409,11 @@
       "name": "agent-manager-version",
       "schema": "AgentVersion",
       "file": "agent/agent-manager-version.json"
+    },
+    {
+      "name": "gateway-frame-run-cancelled",
+      "schema": "GatewayFrame",
+      "file": "agent/gateway-frame-run-cancelled.json"
     }
   ]
 }

@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/b/0.1.0-w2-draft/GatewayFrameToolApprovalDecisionCarrier.schema.json",
+  "title": "GatewayFrameToolApprovalDecisionCarrier",
+  "$defs": {
+    "GatewayFrameToolApprovalDecisionCarrier": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "description": "Carrier binding frame type=tool_approval.decision to its payload schema.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "tool_approval.decision"
+          ]
+        },
+        "payload": {
+          "$ref": "#/$defs/GatewayToolApprovalDecision"
+        }
+      }
+    },
+    "GatewayToolApprovalDecision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "run_id",
+        "tool_call_id",
+        "decision"
+      ],
+      "description": "tool_approval.decision payload; the node applies the human decision and never approves locally.",
+      "properties": {
+        "run_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "tool_call_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "decision": {
+          "type": "string",
+          "enum": [
+            "approve",
+            "reject"
+          ]
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 500
+        }
+      }
+    }
+  },
+  "$ref": "#/$defs/GatewayFrameToolApprovalDecisionCarrier"
+}

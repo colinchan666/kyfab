@@ -169,6 +169,21 @@ class FakeAgentNode:
             },
         )
 
+    def run_cancelled(
+        self,
+        run_id: str,
+        lease_id: str,
+        reason: str | None,
+    ) -> dict:
+        return _frame(
+            "run.cancelled",
+            {
+                "run_id": run_id,
+                "lease_id": lease_id,
+                "reason": reason,
+            },
+        )
+
     def run_failed(
         self,
         run_id: str,

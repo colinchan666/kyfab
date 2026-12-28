@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/b/0.1.0-w2-draft/GatewayFrameCommandAckCarrier.schema.json",
+  "title": "GatewayFrameCommandAckCarrier",
+  "$defs": {
+    "GatewayCommandAck": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "command_id",
+        "status"
+      ],
+      "description": "command.ack payload; the node acks each server command exactly\nonce. Duplicate command_ids must not re-execute side effects.\n",
+      "properties": {
+        "command_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "ok",
+            "rejected"
+          ]
+        },
+        "error_code": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 100,
+          "description": "Present when status is rejected, for example missing_authorization."
+        }
+      }
+    },
+    "GatewayFrameCommandAckCarrier": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "description": "Carrier binding frame type=command.ack to its payload schema.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "command.ack"
+          ]
+        },
+        "payload": {
+          "$ref": "#/$defs/GatewayCommandAck"
+        }
+      }
+    }
+  },
+  "$ref": "#/$defs/GatewayFrameCommandAckCarrier"
+}
