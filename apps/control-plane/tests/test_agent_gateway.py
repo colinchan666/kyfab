@@ -97,6 +97,9 @@ class FakeSession:
     async def stream(self, *_args: Any, **_kwargs: Any) -> FakeResult:
         return FakeResult([])
 
+    async def scalars(self, *_args: Any, **_kwargs: Any) -> list[Any]:
+        return []
+
 
 class FakeCredentials:
     """Stand-in for ServiceCredentialService."""
