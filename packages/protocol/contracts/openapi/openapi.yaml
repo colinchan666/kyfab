@@ -21,8 +21,7 @@ info:
     contracts are in docs/architecture/authentication.md,
     docs/architecture/authorization.md, docs/architecture/service-credentials.md,
     docs/architecture/quota-policies.md, and docs/architecture/notifications.md.
-    B-19 and C-16 add their own slices separately; X-01 composes them into the
-    complete contract cut.
+    The A, B (B-19), and C (C-16) surfaces were folded into this source.
 
 
     ## B slice (b-agent)
@@ -40,14 +39,14 @@ info:
     (sections 3.2, 3.5, 6, 7, 8), docs/architecture/data-model.md
     (sections 4.3/4.4), and docs/architecture/state-machines.md
     (sections 4/5). Shared envelopes, actors, error and pagination
-    components are owned by the A slice (a-control-plane.yaml) and
-    referenced here; ProjectId and ProjectMember are owned by the C slice
-    (c-work.yaml). This slice never redefines them.
+    components are owned by the A surface and referenced here;
+    ProjectId and ProjectMember are owned by the C surface. They are
+    never redefined in the B surface.
 
     Run creation is not public: worker Runs are created by the control
-    plane only after a human execution-authorization approval (C slice),
+    plane only after a human execution-authorization approval (C surface),
     and scheduler Runs only under a project manager binding. Run and
-    tool-approval endpoints live here; the C slice only records run
+    tool-approval endpoints live here; the C surface only records run
     references on Task state.
 
 
@@ -64,11 +63,11 @@ info:
     docs/architecture/state-machines.md. Task commands carry
     expected_version; every transition returns the latest Task and emits a
     domain event. Shared envelopes, actors, error and pagination components
-    are owned by the A slice (a-control-plane.yaml) and referenced here;
-    this slice never redefines them.
+    are owned by the A surface and referenced here; they are never
+    redefined in the C surface.
 
-    Agent/Run/Gateway contracts are owned by the B slice (B-19). Run and
-    tool-approval endpoints live there; this slice only records run
+    Agent/Run/Gateway contracts are owned by the B surface (B-19). Run
+    and tool-approval endpoints live there; this surface only records run
     references on Task state.
 servers:
 - url: http://127.0.0.1:4010

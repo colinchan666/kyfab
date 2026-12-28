@@ -1,6 +1,6 @@
 # 接口契约（Phase 1，v0.1）
 
-> 状态：v0.1 W2-draft，供并行开发使用；机器可读产物已有 A、B（B-19）、C（C-16）三个切片，W2 contract cut 齐备、待合并评审；W4 根据 M1 PoC 结果冻结为 v0.1 contract baseline。
+> 状态：v0.1 W2-draft，供并行开发使用；机器可读产物为单一规范契约 [`contracts/openapi/openapi.yaml`](../../packages/protocol/contracts/openapi/openapi.yaml)，A/B（B-19）/C（C-16）均为其中的逻辑范围，W2 contract cut 齐备、待合并评审；W4 根据 M1 PoC 结果冻结为 v0.1 contract baseline。
 > 相关：[开发规范](../engineering/development-standards.md)、[状态机](state-machines.md)、[数据模型](data-model.md)。  
 > 本文是语义与字段契约；OpenAPI 3.1 / JSON Schema / AsyncAPI 在 W2 生成第一批可供各角色独立开发的产物，W4 随契约冻结。生成后、未重新生成前，以本文为准，不得私自改变字段语义。
 

@@ -35,7 +35,7 @@ network are required. Real-CLI evidence stays in `poc/evidence/`.
 - Frames and payloads target the B-19 `GatewayFrame` /
   `GatewayRunEvent` / `GatewayRunCompleted` / `GatewayRunCancelled` /
   `GatewayRunFailed` / `GatewayCommandAck` schemas
-  (`packages/protocol/contracts/openapi/b-agent.yaml`); the frame
+  (`packages/protocol/contracts/openapi/openapi.yaml`); the frame
   envelope's per-type carriers machine-bind each frame type to its
   payload schema.
 - The `(type, data)` pair of every emitted run event validates against
