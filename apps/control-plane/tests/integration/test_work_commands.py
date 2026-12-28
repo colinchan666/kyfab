@@ -18,7 +18,7 @@ from kyfab.core.errors import DomainError
 from kyfab.core.ids import new_id
 from kyfab.modules.iam.models import Enterprise
 from kyfab.modules.platform.models import OutboxEvent
-from kyfab.modules.work.models import Task, TaskAcceptance, TaskExecutionAuthorization
+from kyfab.modules.work.models import Project, Task, TaskAcceptance, TaskExecutionAuthorization
 from kyfab.modules.work.service import TaskActor, TaskStateMachineService
 
 pytestmark = [
@@ -85,6 +85,55 @@ async def _seed_enterprise() -> tuple[Settings, str, str]:
     return settings, enterprise_id, owner_id
 
 
+async def _seed_project(database, enterprise_id: str) -> str:
+    """C-02 gave tasks a real project FK; seed a team + project row per test."""
+
+    from kyfab.modules.iam.models import Team, User
+
+    project_id = new_id()
+    team_id = new_id()
+    creator_id = new_id()
+    async with database.session_factory() as session:
+        session.add(
+            Team(
+                id=team_id,
+                enterprise_id=enterprise_id,
+                name="Task host team",
+                slug=f"task-host-{project_id[:8]}",
+                status="active",
+            )
+        )
+        session.add(
+            User(
+                id=creator_id,
+                enterprise_id=enterprise_id,
+                oidc_issuer="https://idp.example.test",
+                oidc_subject=f"host-{project_id[:12]}",
+                email=f"host-{project_id[:12]}@acme.example",
+                display_name="Task Host",
+                enterprise_role="member",
+                status="active",
+            )
+        )
+        await session.flush()
+        session.add(
+            Project(
+                id=project_id,
+                enterprise_id=enterprise_id,
+                team_id=team_id,
+                name="Task host project",
+                status="active",
+                settings={},
+                created_by_user_id=creator_id,
+                manager_agent_id=new_id(),
+                manager_agent_version_id=new_id(),
+                manager_binding_id=new_id(),
+            )
+        )
+        await session.commit()
+    return project_id
+
+
 def test_task_human_lifecycle_persists_state_and_events() -> None:
     settings, enterprise_id, owner_id = asyncio.run(_seed_enterprise())
     asyncio.run(_run_human_lifecycle(settings, enterprise_id, owner_id))
@@ -92,7 +141,7 @@ def test_task_human_lifecycle_persists_state_and_events() -> None:
 
 async def _run_human_lifecycle(settings: Settings, enterprise_id: str, owner_id: str) -> None:
     database = create_database(settings)
-    project_id = new_id()
+    project_id = await _seed_project(database, enterprise_id)
     assignee_id = new_id()
     human = TaskActor(type="user", id=owner_id)
     assignee = TaskActor(type="user", id=assignee_id)
@@ -203,7 +252,7 @@ def test_task_agent_path_requires_human_authorization() -> None:
 
 async def _run_agent_lifecycle(settings: Settings, enterprise_id: str, owner_id: str) -> None:
     database = create_database(settings)
-    project_id = new_id()
+    project_id = await _seed_project(database, enterprise_id)
     worker_agent_id = new_id()
     human = TaskActor(type="user", id=owner_id)
     agent = TaskActor(type="agent", id=worker_agent_id)
@@ -317,7 +366,7 @@ def test_version_conflicts_and_agent_task_guards() -> None:
 
 async def _run_conflicts(settings: Settings, enterprise_id: str, owner_id: str) -> None:
     database = create_database(settings)
-    project_id = new_id()
+    project_id = await _seed_project(database, enterprise_id)
     worker_agent_id = new_id()
     human = TaskActor(type="user", id=owner_id)
     agent = TaskActor(type="agent", id=worker_agent_id)
@@ -420,7 +469,7 @@ async def _run_decide_vs_cancel(settings: Settings, enterprise_id: str, owner_id
     """decide_authorization and cancel_task race: exactly one wins, no deadlock."""
 
     database = create_database(settings)
-    project_id = new_id()
+    project_id = await _seed_project(database, enterprise_id)
     worker_agent_id = new_id()
     human = TaskActor(type="user", id=owner_id)
     agent = TaskActor(type="agent", id=worker_agent_id)
@@ -505,7 +554,7 @@ async def _run_two_execution_cycles(settings: Settings, enterprise_id: str, owne
     """After a failed cycle, a second fail_execution must hit the new authorization."""
 
     database = create_database(settings)
-    project_id = new_id()
+    project_id = await _seed_project(database, enterprise_id)
     worker_agent_id = new_id()
     human = TaskActor(type="user", id=owner_id)
     agent = TaskActor(type="agent", id=worker_agent_id)
@@ -623,7 +672,7 @@ async def _run_agent_actor_boundary(settings: Settings, enterprise_id: str, owne
     """start/submit are human-only commands regardless of the guard's answer."""
 
     database = create_database(settings)
-    project_id = new_id()
+    project_id = await _seed_project(database, enterprise_id)
     assignee_id = new_id()
     human = TaskActor(type="user", id=owner_id)
     assignee = TaskActor(type="user", id=assignee_id)
@@ -688,6 +737,7 @@ async def _cleanup(database, enterprise_id: str) -> None:
             delete(TaskAcceptance).where(TaskAcceptance.enterprise_id == enterprise_id)
         )
         await session.execute(delete(Task).where(Task.enterprise_id == enterprise_id))
+        await session.execute(delete(Project).where(Project.enterprise_id == enterprise_id))
         await session.execute(delete(Enterprise).where(Enterprise.id == enterprise_id))
         await session.commit()
     await database.dispose()

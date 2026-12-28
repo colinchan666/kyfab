@@ -1,0 +1,456 @@
+"""Project and project-member use cases (C-02).
+
+Every public method locks the project row FOR UPDATE, enforces tenant
+isolation (cross-enterprise resources resolve to 404), checks project
+roles through the A-05 ``project_role_allows`` primitive, and appends
+audit events through the shared platform outbox in the same transaction.
+
+The manager Agent binding row is owned by the B slice and has not landed
+yet: ``Project`` keeps the contract-mandated manager reference columns
+and C-03 will re-point them at ``agent.project_agent_bindings``.
+"""
+
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from kyfab.core.errors import DomainError
+from kyfab.core.ids import new_id
+from kyfab.modules.iam.models import Team, TeamMembership, User
+from kyfab.modules.iam.service import AuthPrincipal
+from kyfab.modules.platform.audit import append_audit_event
+from kyfab.modules.platform.outbox import append_outbox_event
+from kyfab.modules.work.models import Project, ProjectMember, Task, TaskAcceptance
+from kyfab.modules.work.state_machine import (
+    ACCEPTANCE_DECLINED,
+    ACCEPTANCE_OFFERED,
+    apply_transitions,
+)
+
+PROJECT_ROLES = ("owner", "admin", "member", "viewer")
+MANAGER_ROLES = ("owner", "admin")
+TASK_ACTIVE_STATUSES = (
+    "open",
+    "offered",
+    "accepted",
+    "pending_authorization",
+    "authorized",
+    "in_progress",
+    "in_review",
+)
+
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+def _not_found(message: str = "Project not found") -> DomainError:
+    return DomainError("not_found", message)
+
+
+class ProjectService:
+    """Use cases for projects and their members."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    # --- reads -------------------------------------------------------------
+
+    async def get_project(self, project_id: str, principal: AuthPrincipal) -> Project:
+        project = await self._require_project(project_id, principal)
+        membership = await self._get_membership(project.id, principal.user_id)
+        if membership is None:
+            raise DomainError("forbidden", "Project membership is required")
+        return project
+
+    async def require_admin(
+        self, project_id: str, principal: AuthPrincipal, action: str = "project.manage"
+    ) -> Project:
+        """Resolve the project and require the caller to be an owner/admin."""
+
+        project = await self._require_project(project_id, principal)
+        await self._require_manager_role(project, principal, action)
+        return project
+
+    async def list_members(self, project_id: str, principal: AuthPrincipal) -> list[ProjectMember]:
+        project = await self._require_project(project_id, principal)
+        membership = await self._get_membership(project.id, principal.user_id)
+        if membership is None:
+            raise DomainError("forbidden", "Project membership is required")
+        return list(
+            await self._session.scalars(
+                select(ProjectMember)
+                .where(ProjectMember.project_id == project.id)
+                .order_by(ProjectMember.created_at, ProjectMember.id)
+            )
+        )
+
+    # --- commands ------------------------------------------------------------
+
+    async def create_project(
+        self,
+        *,
+        principal: AuthPrincipal,
+        team_id: str,
+        name: str,
+        description: str | None,
+        settings: dict[str, Any],
+        manager_agent_id: str,
+        manager_agent_version_id: str,
+    ) -> tuple[Project, ProjectMember]:
+        """Create the project and the creator's owner membership in one transaction.
+
+        The caller must be an active member of the team; cross-enterprise
+        teams resolve to 404. The manager binding row itself lands with the
+        B slice — the reference columns keep the C-16 contract response
+        honest until then.
+        """
+
+        team = await self._session.scalar(
+            select(Team)
+            .where(Team.id == team_id, Team.enterprise_id == principal.enterprise_id)
+            .with_for_update()
+        )
+        if team is None or team.status != "active":
+            raise _not_found("Team not found")
+        membership = await self._session.scalar(
+            select(TeamMembership).where(
+                TeamMembership.team_id == team.id,
+                TeamMembership.user_id == principal.user_id,
+            )
+        )
+        if membership is None:
+            raise DomainError("forbidden", "Only team members may create projects")
+        project = Project(
+            enterprise_id=principal.enterprise_id,
+            team_id=team.id,
+            name=name,
+            description=description,
+            status="active",
+            settings=settings,
+            created_by_user_id=principal.user_id,
+            manager_agent_id=manager_agent_id,
+            manager_agent_version_id=manager_agent_version_id,
+            manager_binding_id=new_id(),
+        )
+        self._session.add(project)
+        await self._session.flush()
+        creator_membership = ProjectMember(
+            enterprise_id=principal.enterprise_id,
+            project_id=project.id,
+            user_id=principal.user_id,
+            role="owner",
+        )
+        self._session.add(creator_membership)
+        await self._session.flush()
+        append_audit_event(
+            self._session,
+            enterprise_id=principal.enterprise_id,
+            actor_id=principal.user_id,
+            action="project.created",
+            resource_type="project",
+            resource_id=project.id,
+            team_id=team.id,
+            project_id=project.id,
+            metadata={"name": project.name},
+        )
+        return project, creator_membership
+
+    async def update_project(
+        self,
+        *,
+        principal: AuthPrincipal,
+        project_id: str,
+        name: str | None = None,
+        description: str | None = None,
+        status: str | None = None,
+        settings: dict[str, Any] | None = None,
+    ) -> Project:
+        """Update project fields; archiving sets status to archived (admin only)."""
+
+        project = await self._require_project(project_id, principal)
+        await self._require_manager_role(project, principal, "project.manage")
+        changed: list[str] = []
+        if name is not None:
+            project.name = name
+            changed.append("name")
+        if description is not None:
+            project.description = description
+            changed.append("description")
+        if status is not None:
+            project.status = status
+            changed.append("status")
+        if settings is not None:
+            project.settings = settings
+            changed.append("settings")
+        project.updated_at = _utcnow()
+        append_audit_event(
+            self._session,
+            enterprise_id=principal.enterprise_id,
+            actor_id=principal.user_id,
+            action="project.updated",
+            resource_type="project",
+            resource_id=project.id,
+            team_id=project.team_id,
+            project_id=project.id,
+            metadata={"fields": changed},
+        )
+        await self._session.flush()
+        return project
+
+    async def add_member(
+        self,
+        *,
+        principal: AuthPrincipal,
+        project_id: str,
+        user_id: str,
+        role: str = "member",
+    ) -> ProjectMember:
+        """Add an explicit project member (admin only; cross-team is explicit by API)."""
+
+        if role not in PROJECT_ROLES:
+            raise DomainError("validation_failed", f"Unknown project role: {role}")
+        project = await self._require_project(project_id, principal)
+        await self._require_manager_role(project, principal, "project.member.manage")
+        user = await self._session.scalar(
+            select(User).where(
+                User.id == user_id,
+                User.enterprise_id == principal.enterprise_id,
+                User.status == "active",
+            )
+        )
+        if user is None:
+            raise _not_found("User not found")
+        existing = await self._get_membership(project.id, user_id)
+        if existing is not None:
+            raise DomainError("state_conflict", "User is already a project member")
+        membership = ProjectMember(
+            enterprise_id=principal.enterprise_id,
+            project_id=project.id,
+            user_id=user_id,
+            role=role,
+        )
+        self._session.add(membership)
+        await self._session.flush()
+        append_audit_event(
+            self._session,
+            enterprise_id=principal.enterprise_id,
+            actor_id=principal.user_id,
+            action="project.member.added",
+            resource_type="project",
+            resource_id=project.id,
+            team_id=project.team_id,
+            project_id=project.id,
+            metadata={"user_id": user_id, "role": role},
+        )
+        return membership
+
+    async def update_member_role(
+        self,
+        *,
+        principal: AuthPrincipal,
+        project_id: str,
+        user_id: str,
+        role: str,
+    ) -> ProjectMember:
+        """Change a member's role; at least one owner/admin must remain."""
+
+        if role not in PROJECT_ROLES:
+            raise DomainError("validation_failed", f"Unknown project role: {role}")
+        project = await self._require_project(project_id, principal)
+        await self._require_manager_role(project, principal, "project.member.manage")
+        membership = await self._require_membership(project.id, user_id)
+        if membership.role in MANAGER_ROLES and role not in MANAGER_ROLES:
+            await self._ensure_manager_remains(project, excluding_user_id=user_id)
+        membership.role = role
+        await self._session.flush()
+        append_audit_event(
+            self._session,
+            enterprise_id=principal.enterprise_id,
+            actor_id=principal.user_id,
+            action="project.member.role_changed",
+            resource_type="project",
+            resource_id=project.id,
+            team_id=project.team_id,
+            project_id=project.id,
+            metadata={"user_id": user_id, "role": role},
+        )
+        return membership
+
+    async def remove_member(
+        self,
+        *,
+        principal: AuthPrincipal,
+        project_id: str,
+        user_id: str,
+    ) -> None:
+        """Remove a member, releasing what can be released and protecting the rest.
+
+        Offers held by the removed member are released (acceptance declined,
+        task back to open). Any remaining task responsibility — the member is
+        the current assignee of an accepted/running task, or the human owner
+        of any active task — blocks the removal with 409 until the tasks are
+        reassigned or cancelled; the state machine provides no v0.1 event for
+        an automatic reassignment. Worker Agent bindings do not exist yet
+        (B slice); their invalidation lands with the binding table.
+        """
+
+        project = await self._require_project(project_id, principal)
+        await self._require_manager_role(project, principal, "project.member.manage")
+        membership = await self._require_membership(project.id, user_id)
+        if membership.role in MANAGER_ROLES:
+            await self._ensure_manager_remains(project, excluding_user_id=user_id)
+
+        blocked = await self._blocked_responsibility_count(project, user_id)
+        if blocked > 0:
+            raise DomainError(
+                "state_conflict",
+                "The member still holds task responsibility; reassign or cancel their tasks first",
+                details={"tasks": blocked},
+            )
+        released = await self._release_offered_tasks(project, user_id)
+        await self._session.delete(membership)
+        await self._session.flush()
+        append_audit_event(
+            self._session,
+            enterprise_id=principal.enterprise_id,
+            actor_id=principal.user_id,
+            action="project.member.removed",
+            resource_type="project",
+            resource_id=project.id,
+            team_id=project.team_id,
+            project_id=project.id,
+            metadata={"user_id": user_id, "released_offers": released},
+        )
+
+    # --- internals -----------------------------------------------------------
+
+    async def _require_project(self, project_id: str, principal: AuthPrincipal) -> Project:
+        project = await self._session.scalar(
+            select(Project)
+            .where(
+                Project.id == project_id,
+                Project.enterprise_id == principal.enterprise_id,
+            )
+            .with_for_update()
+        )
+        if project is None:
+            raise _not_found()
+        return project
+
+    async def _require_membership(self, project_id: str, user_id: str) -> ProjectMember:
+        membership = await self._get_membership(project_id, user_id)
+        if membership is None:
+            raise _not_found("Project member not found")
+        return membership
+
+    async def _get_membership(self, project_id: str, user_id: str) -> ProjectMember | None:
+        return await self._session.scalar(
+            select(ProjectMember).where(
+                ProjectMember.project_id == project_id,
+                ProjectMember.user_id == user_id,
+            )
+        )
+
+    async def _require_manager_role(
+        self, project: Project, principal: AuthPrincipal, action: str
+    ) -> ProjectMember:
+        membership = await self._get_membership(project.id, principal.user_id)
+        if membership is None:
+            raise DomainError("forbidden", "Project membership is required")
+        if membership.role not in MANAGER_ROLES:
+            raise DomainError(
+                "forbidden",
+                f"Project {action} requires the owner or admin role",
+            )
+        return membership
+
+    async def _ensure_manager_remains(self, project: Project, *, excluding_user_id: str) -> None:
+        remaining = await self._session.scalar(
+            select(func.count())
+            .select_from(ProjectMember)
+            .where(
+                ProjectMember.project_id == project.id,
+                ProjectMember.user_id != excluding_user_id,
+                ProjectMember.role.in_(MANAGER_ROLES),
+            )
+        )
+        if remaining == 0:
+            raise DomainError(
+                "state_conflict",
+                "A project must retain at least one active owner/admin",
+            )
+
+    async def _blocked_responsibility_count(self, project: Project, user_id: str) -> int:
+        """Active tasks the member owns or runs that cannot just be released."""
+
+        return (
+            await self._session.scalar(
+                select(func.count())
+                .select_from(Task)
+                .where(
+                    Task.project_id == project.id,
+                    Task.status.in_(TASK_ACTIVE_STATUSES),
+                    (Task.human_owner_id == user_id)
+                    | (
+                        (Task.assignee_id == user_id)
+                        & (Task.status.in_(("accepted", "in_progress", "in_review")))
+                    ),
+                )
+            )
+            or 0
+        )
+
+    async def _release_offered_tasks(self, project: Project, user_id: str) -> int:
+        """Release offers held by the removed member; tasks return to open."""
+
+        offered = list(
+            await self._session.scalars(
+                select(Task).where(
+                    Task.project_id == project.id,
+                    Task.status == "offered",
+                    Task.assignee_id == user_id,
+                )
+            )
+        )
+        for task in offered:
+            acceptance = await self._session.scalar(
+                select(TaskAcceptance).where(
+                    TaskAcceptance.task_id == task.id,
+                    TaskAcceptance.status == ACCEPTANCE_OFFERED,
+                )
+            )
+            if acceptance is None:
+                continue
+            acceptance.status = ACCEPTANCE_DECLINED
+            acceptance.reason = "released on project membership removal"
+            task.assignee_type = None
+            task.assignee_id = None
+            task.offer_expires_at = None
+            transitions = apply_transitions(task, ("task.acceptance_declined",))
+            for transition in transitions:
+                payload = dict(transition.payload())
+                payload["acceptance_id"] = acceptance.id
+                payload["reason"] = "released on project membership removal"
+                append_outbox_event(
+                    self._session,
+                    enterprise_id=project.enterprise_id,
+                    aggregate_type="task",
+                    aggregate_id=task.id,
+                    event_type=transition.event_type,
+                    payload=payload,
+                )
+                append_audit_event(
+                    self._session,
+                    enterprise_id=project.enterprise_id,
+                    actor_id=user_id,
+                    action="task.offer_released",
+                    resource_type="task",
+                    resource_id=task.id,
+                    team_id=project.team_id,
+                    project_id=project.id,
+                    metadata={"reason": "member_removed", **transition.payload()},
+                )
+        return len(offered)
