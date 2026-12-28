@@ -1,7 +1,7 @@
 # 配额策略与原子执行（A-07）
 
 状态：A-07 策略 API、持久化和有效限制原语已实现（2026-12-22）；B/C 原子用量 hooks 待接入。机器可读定义见
-[`a-control-plane.yaml`](../../packages/protocol/contracts/openapi/a-control-plane.yaml) 的
+[`openapi.yaml`](../../packages/protocol/contracts/openapi/openapi.yaml) 的
 `QuotaPolicy*`、`QuotaScopeType`、`QuotaPolicyKey` 和 `QuotaExceededDetails`。
 
 ## 1. 配额策略 API

@@ -1,12 +1,12 @@
 # 接口契约（Phase 1，v0.1）
 
-> 状态：v0.1 W2-draft，供并行开发使用；机器可读产物已有 A、B（B-19）、C（C-16）三个切片，W2 contract cut 齐备、待合并评审；W4 根据 M1 PoC 结果冻结为 v0.1 contract baseline。
+> 状态：v0.1 W2-draft，供并行开发使用；机器可读产物为单一规范契约 [`contracts/openapi/openapi.yaml`](../../packages/protocol/contracts/openapi/openapi.yaml)，A/B（B-19）/C（C-16）均为其中的逻辑范围，W2 contract cut 齐备、待合并评审；W4 根据 M1 PoC 结果冻结为 v0.1 contract baseline。
 > 相关：[开发规范](../engineering/development-standards.md)、[状态机](state-machines.md)、[数据模型](data-model.md)。  
 > 本文是语义与字段契约；OpenAPI 3.1 / JSON Schema / AsyncAPI 在 W2 生成第一批可供各角色独立开发的产物，W4 随契约冻结。生成后、未重新生成前，以本文为准，不得私自改变字段语义。
 
 ## 1. 通用约定
 
-> **A 公共契约边界：** B-19/C-16 是 B/C 各自拥有的契约切片，不依赖 A 的实现任务；但它们使用 X-01 发布的 A 公共契约（错误信封、actor、认证约定、分页/幂等、领域事件信封等），不得另写一份近似定义。完整 W2 contract cut 以 B-19、C-16 和 A 切片合并评审通过为准。A 第一切片见 [`packages/protocol`](../../packages/protocol/README.md)。B 切片（Agent/目录/Run/审批 REST，及 Gateway/A2A/MCP 组件契约）见 [`contracts/openapi/b-agent.yaml`](../../packages/protocol/contracts/openapi/b-agent.yaml)。
+> **A 公共契约边界：** B-19/C-16 是 B/C 各自拥有的契约范围，不依赖 A 的实现任务；但它们使用 X-01 发布的 A 公共契约（错误信封、actor、认证约定、分页/幂等、领域事件信封等），不得另写一份近似定义。完整 W2 contract cut 以 B-19、C-16 和 A 范围合并评审通过为准。开发期的 A/B/C 切片文件已合并为单一规范契约 [`contracts/openapi/openapi.yaml`](../../packages/protocol/contracts/openapi/openapi.yaml)（Agent/目录/Run/审批 REST 及 Gateway/A2A/MCP 组件契约都在其中），切片分工作为历史记录不再维护。
 
 - Base path：`/api/v1`。JSON 使用 UTF-8；字段名 `snake_case`；未知字段默认拒绝。
 - ID：UUIDv7 字符串。时间：RFC3339 UTC（如 `2026-12-18T08:00:00Z`）。
@@ -191,7 +191,7 @@ actor、企业、成员身份不能通过 body/query 指定。`allowed=false` �
 权限来源包括 enterprise/team/project 角色、资源所有权、显式资源授权、任务人工责任人和 Run scope；
 企业角色不会自动带来团队或项目权限。动作命名、初始动作目录、拒绝原因和 Agent 交集规则见
 [权限查询与授权守卫](authorization.md)。详情结构为 `PermissionQuery` / `PermissionDecision`，定义在
-[`a-control-plane.yaml`](../../packages/protocol/contracts/openapi/a-control-plane.yaml)。
+[`openapi.yaml`](../../packages/protocol/contracts/openapi/openapi.yaml)。
 
 ### 3.8 服务凭据、节点凭据与 Run Token（A-06）
 

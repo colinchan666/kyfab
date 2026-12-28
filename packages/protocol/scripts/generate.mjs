@@ -28,14 +28,15 @@ const TS_BANNER = [
 
 async function buildTypeScript() {
   // One .d.ts per OpenAPI bundle; the bundle list comes from the build step
-  // so new slices (B-19, ...) are picked up without editing this script.
+  // so contract additions are picked up without editing this script.
   const manifest = JSON.parse(await fs.readFile(path.join(GENERATED, "manifest.json"), "utf8"));
   const bundles = manifest.slices.map((slice) => slice.bundle);
   const openapiTypes = {};
   for (const bundle of bundles) {
     const openapi = JSON.parse(await fs.readFile(path.join(PROTOCOL_ROOT, bundle), "utf8"));
     const openapiAst = await openapiTS(openapi);
-    openapiTypes[`${path.basename(bundle, ".openapi.json")}.d.ts`] = `${TS_BANNER}${astToString(openapiAst)}`;
+    const stem = path.basename(bundle, path.extname(bundle));
+    openapiTypes[`${stem}.d.ts`] = `${TS_BANNER}${astToString(openapiAst)}`;
   }
 
   // Event payload types compiled from the generated JSON Schemas; the

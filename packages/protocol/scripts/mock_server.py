@@ -598,7 +598,7 @@ def create_mock_app() -> FastAPI:
 
     mock_state = MockState()
     app = FastAPI(
-        title="Kyfab A/B/C-slice mock server",
+        title="Kyfab A/B/C contract mock server",
         version="0.1.0",
         docs_url="/mock/docs",
         openapi_url="/mock/openapi.json",

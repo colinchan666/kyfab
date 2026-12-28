@@ -22,7 +22,7 @@ def test_generated_a_contract_artifacts_are_current() -> None:
 
 def test_a_contract_covers_the_implemented_auth_and_iam_surface() -> None:
     openapi = json.loads(
-        (PROTOCOL_ROOT / "generated" / "openapi" / "a-control-plane.openapi.json").read_text()
+        (PROTOCOL_ROOT / "generated" / "openapi" / "openapi.json").read_text()
     )
     paths = openapi["paths"]
 
@@ -39,7 +39,7 @@ def test_a_contract_covers_the_implemented_auth_and_iam_surface() -> None:
     assert "/api/v1/enterprises/{enterprise_id}/users/{user_id}" in paths
     assert "/api/v1/teams/{team_id}" in paths
     assert "/api/v1/authz/query" in paths
-    assert openapi["info"]["x-contract-owner"] == "A"
+    assert openapi["info"]["x-contract-owner"] == "X"
 
     for path, method in (
         ("/api/v1/auth/oidc/start", "post"),
@@ -72,7 +72,7 @@ def test_implemented_a03_routes_are_published_in_the_a_contract() -> None:
 
     actual = create_app(Settings(environment="test", _env_file=None)).openapi()
     contract = json.loads(
-        (PROTOCOL_ROOT / "generated" / "openapi" / "a-control-plane.openapi.json").read_text()
+        (PROTOCOL_ROOT / "generated" / "openapi" / "openapi.json").read_text()
     )
     implemented = {
         path: methods
@@ -97,7 +97,7 @@ def test_asyncapi_artifact_is_generated_and_versioned() -> None:
 
 def test_a04_admin_and_a05_permission_contract_shape() -> None:
     openapi = json.loads(
-        (PROTOCOL_ROOT / "generated" / "openapi" / "a-control-plane.openapi.json").read_text()
+        (PROTOCOL_ROOT / "generated" / "openapi" / "openapi.json").read_text()
     )
     schemas = openapi["components"]["schemas"]
     assert set(schemas["PermissionDecision"]["required"]) == {
@@ -129,7 +129,7 @@ def test_a04_admin_and_a05_permission_contract_shape() -> None:
 
 def test_a06_a07_a09_contract_shapes_and_paths() -> None:
     openapi = json.loads(
-        (PROTOCOL_ROOT / "generated" / "openapi" / "a-control-plane.openapi.json").read_text()
+        (PROTOCOL_ROOT / "generated" / "openapi" / "openapi.json").read_text()
     )
     schemas = openapi["components"]["schemas"]
     paths = openapi["paths"]
@@ -177,7 +177,7 @@ def test_implemented_a04_iam_routes_are_published_in_the_a_contract() -> None:
 
     actual = create_app(Settings(environment="test", _env_file=None)).openapi()
     contract = json.loads(
-        (PROTOCOL_ROOT / "generated" / "openapi" / "a-control-plane.openapi.json").read_text()
+        (PROTOCOL_ROOT / "generated" / "openapi" / "openapi.json").read_text()
     )
     implemented = {
         path: methods
@@ -197,7 +197,7 @@ def test_implemented_a05_permission_query_route_is_published() -> None:
 
     actual = create_app(Settings(environment="test", _env_file=None)).openapi()
     contract = json.loads(
-        (PROTOCOL_ROOT / "generated" / "openapi" / "a-control-plane.openapi.json").read_text()
+        (PROTOCOL_ROOT / "generated" / "openapi" / "openapi.json").read_text()
     )
     assert "/api/v1/authz/query" in actual["paths"]
     assert actual["paths"]["/api/v1/authz/query"]["post"]["operationId"] == "queryPermission"
@@ -211,7 +211,7 @@ def test_implemented_a07_quota_routes_are_published() -> None:
 
     actual = create_app(Settings(environment="test", _env_file=None)).openapi()
     contract = json.loads(
-        (PROTOCOL_ROOT / "generated" / "openapi" / "a-control-plane.openapi.json").read_text()
+        (PROTOCOL_ROOT / "generated" / "openapi" / "openapi.json").read_text()
     )
     paths = {
         "/api/v1/enterprises/{enterprise_id}/quota-policies": "get",
@@ -231,7 +231,7 @@ def test_implemented_a09_inbox_routes_are_published() -> None:
 
     actual = create_app(Settings(environment="test", _env_file=None)).openapi()
     contract = json.loads(
-        (PROTOCOL_ROOT / "generated" / "openapi" / "a-control-plane.openapi.json").read_text()
+        (PROTOCOL_ROOT / "generated" / "openapi" / "openapi.json").read_text()
     )
     paths = {
         "/api/v1/me/inbox": "get",
@@ -251,7 +251,7 @@ def test_implemented_a06_runtime_registration_route_is_published() -> None:
 
     actual = create_app(Settings(environment="test", _env_file=None)).openapi()
     contract = json.loads(
-        (PROTOCOL_ROOT / "generated" / "openapi" / "a-control-plane.openapi.json").read_text()
+        (PROTOCOL_ROOT / "generated" / "openapi" / "openapi.json").read_text()
     )
     path = "/api/v1/enterprises/{enterprise_id}/runtime-registration-tokens"
     assert (
@@ -262,11 +262,11 @@ def test_implemented_a06_runtime_registration_route_is_published() -> None:
 
 def test_c_contract_covers_the_work_and_knowledge_surface() -> None:
     contract = json.loads(
-        (PROTOCOL_ROOT / "generated" / "openapi" / "c-work.openapi.json").read_text()
+        (PROTOCOL_ROOT / "generated" / "openapi" / "openapi.json").read_text()
     )
     paths = contract["paths"]
 
-    assert contract["info"]["x-contract-owner"] == "C"
+    assert contract["info"]["x-contract-owner"] == "X"
     assert "/api/v1/teams/{team_id}/projects" in paths
     assert "/api/v1/projects/{project_id}" in paths
     assert "/api/v1/projects/{project_id}/members" in paths
@@ -298,35 +298,54 @@ def test_c_contract_covers_the_work_and_knowledge_surface() -> None:
     assert "/api/v1/projects/{project_id}/knowledge/search" in paths
 
 
-def test_contract_slices_never_redefine_shared_components() -> None:
+def test_the_merged_contract_is_the_single_normative_source() -> None:
+    """The A/B/C development slices are folded into one contract source.
+
+    The merged file must be self-contained: every #/components/... ref
+    resolves inside the same document, and no orphan slice files remain.
+    """
     import yaml
 
-    a_source = yaml.safe_load(
-        (PROTOCOL_ROOT / "contracts" / "openapi" / "a-control-plane.yaml").read_text()
+    source = yaml.safe_load(
+        (PROTOCOL_ROOT / "contracts" / "openapi" / "openapi.yaml").read_text()
     )
-    c_source = yaml.safe_load((PROTOCOL_ROOT / "contracts" / "openapi" / "c-work.yaml").read_text())
-    a_schemas = set(a_source["components"]["schemas"])
-    c_schemas = set(c_source["components"]["schemas"])
-    # Shared schemas stay owned by A; C only references them.
-    assert not a_schemas & c_schemas
+    declared: set[tuple[str, str]] = set()
+    for kind in ("schemas", "responses", "parameters", "securitySchemes"):
+        for name in source.get("components", {}).get(kind, {}) or {}:
+            declared.add((kind, name))
+    for ref in _collect_refs(source):
+        parts = ref.split("/")
+        assert len(parts) == 4 and parts[1] == "components", f"unsupported ref: {ref}"
+        assert (parts[2], parts[3]) in declared, f"unresolved component ref: {ref}"
 
-    # The resolved bundle injects shared components so it is standalone-valid;
-    # injection is need-based, so only the components C references appear.
-    bundle = json.loads(
-        (PROTOCOL_ROOT / "generated" / "openapi" / "c-work.openapi.json").read_text()
-    )
-    bundle_schemas = set(bundle["components"]["schemas"])
-    assert c_schemas <= bundle_schemas
-    assert bundle_schemas - c_schemas <= a_schemas
-    assert {"ErrorEnvelope", "ErrorDetail", "Actor", "ProjectRole", "UserProfile"} <= (
-        bundle_schemas - c_schemas
-    )
+    # The generated bundle is a faithful JSON projection of the source.
+    bundle = json.loads((PROTOCOL_ROOT / "generated" / "openapi" / "openapi.json").read_text())
+    assert set(bundle["paths"]) == set(source["paths"])
+    assert set(bundle["components"]["schemas"]) == set(source["components"]["schemas"])
+
+    # No slice files remain: the merge replaced them, not supplemented them.
+    remaining = sorted(p.name for p in (PROTOCOL_ROOT / "contracts" / "openapi").glob("*.yaml"))
+    assert remaining == ["openapi.yaml"], f"unexpected slice files: {remaining}"
+
+
+def _collect_refs(node: object) -> set[str]:
+    refs: set[str] = set()
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == "$ref" and isinstance(value, str):
+                refs.add(value)
+            else:
+                refs.update(_collect_refs(value))
+    elif isinstance(node, list):
+        for item in node:
+            refs.update(_collect_refs(item))
+    return refs
 
 
 def test_manifest_lists_every_slice_and_event_schema() -> None:
     manifest = json.loads((PROTOCOL_ROOT / "generated" / "manifest.json").read_text())
     owners = {slice["owner"] for slice in manifest["slices"]}
-    assert owners == {"A", "B", "C"}
+    assert owners == {"X"}
     assert "TaskEventData" in manifest["typescript_event_schemas"]
     assert "RunEventData" in manifest["typescript_event_schemas"]
     assert "MessageEventData" in manifest["typescript_event_schemas"]
@@ -341,13 +360,13 @@ def test_detail_schemas_stay_field_synced_with_their_base_schemas() -> None:
     This test turns field drift between such pairs into a CI failure.
     """
     pairs = [
-        ("b-agent.yaml", "AgentDetail", "Agent", {"versions"}),
-        ("c-work.yaml", "TaskDetail", "Task", None),
-        ("a-control-plane.yaml", "EnterpriseUser", "UserProfile", None),
+        ("AgentDetail", "Agent", {"versions"}),
+        ("TaskDetail", "Task", None),
+        ("EnterpriseUser", "UserProfile", None),
     ]
-    for source_file, detail, base, expected_extra in pairs:
+    for detail, base, expected_extra in pairs:
         source = yaml.safe_load(
-            (PROTOCOL_ROOT / "contracts" / "openapi" / source_file).read_text()
+            (PROTOCOL_ROOT / "contracts" / "openapi" / "openapi.yaml").read_text()
         )
         schemas = source["components"]["schemas"]
         detail_props = schemas[detail]["properties"]
@@ -359,7 +378,7 @@ def test_detail_schemas_stay_field_synced_with_their_base_schemas() -> None:
         )
         for name in sorted(common):
             assert detail_props[name] == base_props[name], (
-                f"{detail}.{name} drifted from {base}.{name} in {source_file}"
+                f"{detail}.{name} drifted from {base}.{name} in openapi.yaml"
             )
         extra = set(detail_props) - set(base_props)
         if expected_extra is not None:
@@ -415,7 +434,7 @@ def test_gateway_frame_types_cover_the_documented_protocol() -> None:
 
 def test_b_contract_covers_the_agent_and_execution_surface() -> None:
     source = yaml.safe_load(
-        (PROTOCOL_ROOT / "contracts" / "openapi" / "b-agent.yaml").read_text()
+        (PROTOCOL_ROOT / "contracts" / "openapi" / "openapi.yaml").read_text()
     )
     paths = set(source["paths"])
     # docs/architecture/interface-contracts.md sections 3.2 and 3.5.
@@ -450,10 +469,8 @@ def test_b_contract_covers_the_agent_and_execution_surface() -> None:
         "McpToolCall",
         "McpToolResult",
     } <= schemas
-    # The B slice never redefines A/C-owned shared components; it references.
-    assert "Actor" not in schemas
-    assert "ProjectMember" not in schemas
-    assert "RuntimeOwnerType" not in schemas
+    # Shared A-owned components (Actor, ProjectMember, ...) live in the same
+    # merged document now; uniqueness is structural (single YAML mapping).
 
 
 def test_task_event_data_covers_every_documented_transition() -> None:
@@ -482,12 +499,20 @@ def test_task_event_data_covers_every_documented_transition() -> None:
 
 
 def test_b_write_operations_require_idempotency_key() -> None:
-    """interface-contracts.md: every POST/PATCH/PUT/DELETE carries Idempotency-Key."""
+    """interface-contracts.md: every POST/PATCH/PUT/DELETE carries Idempotency-Key.
+
+    Scoped to the B-owned surface (agent/runtime/binding/run/approval
+    tags); the A auth/session flows are exempt by the state/ticket
+    one-time semantics documented alongside this rule.
+    """
     source = yaml.safe_load(
-        (PROTOCOL_ROOT / "contracts" / "openapi" / "b-agent.yaml").read_text()
+        (PROTOCOL_ROOT / "contracts" / "openapi" / "openapi.yaml").read_text()
     )
+    b_tags = {"agents", "runtimes", "project-agents", "runs", "tool-approvals"}
     write_methods = {"post", "patch", "put", "delete"}
     for path, path_item in source["paths"].items():
+        if path.startswith("/api/v1/auth"):
+            continue
         path_params = [
             param.get("$ref")
             for param in path_item.get("parameters", [])
@@ -496,20 +521,23 @@ def test_b_write_operations_require_idempotency_key() -> None:
         for method, operation in path_item.items():
             if method not in write_methods:
                 continue
+            op_tags = set(operation.get("tags", []))
+            if not op_tags & b_tags:
+                continue
             op_params = [
                 param.get("$ref")
                 for param in operation.get("parameters", [])
                 if isinstance(param, dict)
             ]
             assert "#/components/parameters/IdempotencyKey" in op_params + path_params, (
-                f"b-agent.yaml {method.upper()} {path} lacks IdempotencyKey"
+                f"openapi.yaml {method.upper()} {path} lacks IdempotencyKey"
             )
 
 
 def test_b_state_resources_carry_state_version_and_commands_expect_version() -> None:
     """state-machines.md: state resources expose state_version; commands echo it."""
     source = yaml.safe_load(
-        (PROTOCOL_ROOT / "contracts" / "openapi" / "b-agent.yaml").read_text()
+        (PROTOCOL_ROOT / "contracts" / "openapi" / "openapi.yaml").read_text()
     )
     schemas = source["components"]["schemas"]
     for resource in ["Agent", "AgentDetail", "ProjectAgentBinding", "Run", "RunToolApproval"]:
@@ -537,7 +565,7 @@ def test_b_state_resources_carry_state_version_and_commands_expect_version() -> 
 def test_b_run_event_data_union_covers_every_stream_event_type() -> None:
     """RunEvent.data must be a typed payload per RunStreamEventType, not open."""
     source = yaml.safe_load(
-        (PROTOCOL_ROOT / "contracts" / "openapi" / "b-agent.yaml").read_text()
+        (PROTOCOL_ROOT / "contracts" / "openapi" / "openapi.yaml").read_text()
     )
     schemas = source["components"]["schemas"]
     event_types = set(schemas["RunStreamEventType"]["enum"])
@@ -669,9 +697,7 @@ def test_gateway_frame_type_is_machine_bound_to_its_payload() -> None:
 
 
 OPENAPI_SOURCE_FILES = [
-    "a-control-plane.yaml",
-    "b-agent.yaml",
-    "c-work.yaml",
+    "openapi.yaml",
 ]
 
 
@@ -681,8 +707,8 @@ def test_all_of_branches_never_close_the_object() -> None:
     A closed branch (additionalProperties: false) applied to the full
     instance rejects every envelope field the branch did not declare —
     the failure mode hit twice in review (field inheritance, then the
-    RunEvent carriers). This walks every allOf branch in every slice and
-    fails on any branch that closes the object.
+    RunEvent carriers). This walks every allOf branch in the merged
+    contract and fails on any branch that closes the object.
     """
     for source_file in OPENAPI_SOURCE_FILES:
         source = yaml.safe_load(

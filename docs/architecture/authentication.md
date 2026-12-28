@@ -1,7 +1,7 @@
 # 桌面端 OIDC 登录与控制面会话
 
 状态：A-03 v0.1 实现（2026-12-21）。本文描述桌面客户端和控制面 API 使用的认证路径。跨角色契约变更仍按正常评审流程处理。A 侧机器可读切片见
-[`packages/protocol/contracts/openapi/a-control-plane.yaml`](../../packages/protocol/contracts/openapi/a-control-plane.yaml)。
+[`packages/protocol/contracts/openapi/openapi.yaml`](../../packages/protocol/contracts/openapi/openapi.yaml)。
 
 ## 范围与边界
 

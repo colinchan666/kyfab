@@ -1,7 +1,7 @@
 # 平台公共基础：审计、Outbox、幂等与通用 API（A-08）
 
 状态：A-08 基础实现已加入（2026-12-22）。本文件说明控制面共享平台原语；对应的机器可读契约
-在 [`a-control-plane.yaml`](../../packages/protocol/contracts/openapi/a-control-plane.yaml) 和
+在 [`openapi.yaml`](../../packages/protocol/contracts/openapi/openapi.yaml) 和
 [`platform-events.yaml`](../../packages/protocol/contracts/asyncapi/platform-events.yaml)。
 
 ## 1. 事务性 Outbox
