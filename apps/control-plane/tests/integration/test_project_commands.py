@@ -27,7 +27,13 @@ from kyfab.core.ids import new_id
 from kyfab.modules.iam.models import Enterprise, Team, TeamMembership, User
 from kyfab.modules.iam.service import AuthPrincipal
 from kyfab.modules.platform.models import AuditEvent, OutboxEvent
-from kyfab.modules.work.models import Project, ProjectMember, Task, TaskAcceptance
+from kyfab.modules.work.models import (
+    Project,
+    ProjectMember,
+    Task,
+    TaskAcceptance,
+    TaskExecutionAuthorization,
+)
 from kyfab.modules.work.projects import ProjectService
 from kyfab.modules.work.service import TaskActor, TaskStateMachineService
 
@@ -379,6 +385,38 @@ def test_project_lifecycle_membership_and_isolation() -> None:
             assert cleared.status_code == 200, cleared.text
             assert cleared.json()["description"] is None
 
+            # --- roles and the last-owner/admin guard (while active) -------
+            promoted = client.patch(
+                f"/api/v1/projects/{project_id}/members/{data['cross_team_id']}",
+                headers={"Idempotency-Key": f"member-promote-{suffix}"},
+                json={"role": "admin"},
+            )
+            assert promoted.status_code == 200, promoted.text
+            assert promoted.json()["role"] == "admin"
+
+            demoted = client.patch(
+                f"/api/v1/projects/{project_id}/members/{data['owner_id']}",
+                headers={"Idempotency-Key": f"member-demote-{suffix}"},
+                json={"role": "member"},
+            )
+            assert demoted.status_code == 200  # cross_team admin remains
+
+            act("cross_team")
+            demote_all = client.patch(
+                f"/api/v1/projects/{project_id}/members/{data['owner_id']}",
+                headers={"Idempotency-Key": f"member-demote-2-{suffix}"},
+                json={"role": "viewer"},
+            )
+            assert demote_all.status_code == 200
+
+            remove_last = client.delete(
+                f"/api/v1/projects/{project_id}/members/{data['cross_team_id']}",
+                headers={"Idempotency-Key": f"member-remove-last-{suffix}"},
+            )
+            assert remove_last.status_code == 409
+            assert remove_last.json()["error"]["code"] == "state_conflict"
+
+            # --- archive and archived lock ----------------------------------
             archived = client.patch(
                 f"/api/v1/projects/{project_id}",
                 headers={"Idempotency-Key": f"project-archive-{suffix}"},
@@ -396,7 +434,7 @@ def test_project_lifecycle_membership_and_isolation() -> None:
             assert reactivate.status_code == 409
             assert reactivate.json()["error"]["code"] == "state_conflict"
 
-            # Same-status no-op does not create an audit event.
+            # Same-status no-op is allowed.
             still_archived = client.patch(
                 f"/api/v1/projects/{project_id}",
                 headers={"Idempotency-Key": f"project-rearchive-{suffix}"},
@@ -405,38 +443,40 @@ def test_project_lifecycle_membership_and_isolation() -> None:
             assert still_archived.status_code == 200
             assert still_archived.json()["status"] == "archived"
 
-            # --- roles and the last-owner/admin guard ----------------------
-            promoted = client.patch(
-                f"/api/v1/projects/{project_id}/members/{data['cross_team_id']}",
-                headers={"Idempotency-Key": f"member-promote-{suffix}"},
-                json={"role": "admin"},
+            # Archived projects lock settings and member management, keep name.
+            settings_locked = client.patch(
+                f"/api/v1/projects/{project_id}",
+                headers={"Idempotency-Key": f"archived-settings-{suffix}"},
+                json={"settings": {"offer_ttl_seconds": 60}},
             )
-            assert promoted.status_code == 200, promoted.text
-            assert promoted.json()["role"] == "admin"
+            assert settings_locked.status_code == 409
 
-            demote_last = client.patch(
-                f"/api/v1/projects/{project_id}/members/{data['owner_id']}",
-                headers={"Idempotency-Key": f"member-demote-{suffix}"},
-                json={"role": "member"},
+            member_ops = [
+                client.post(
+                    f"/api/v1/projects/{project_id}/members",
+                    headers={"Idempotency-Key": f"archived-add-{suffix}"},
+                    json={"user_id": data["worker_id"]},
+                ),
+                client.patch(
+                    f"/api/v1/projects/{project_id}/members/{data['owner_id']}",
+                    headers={"Idempotency-Key": f"archived-role-{suffix}"},
+                    json={"role": "member"},
+                ),
+                client.delete(
+                    f"/api/v1/projects/{project_id}/members/{data['owner_id']}",
+                    headers={"Idempotency-Key": f"archived-del-{suffix}"},
+                ),
+            ]
+            assert [r.status_code for r in member_ops] == [409, 409, 409]
+
+            rename_archived = client.patch(
+                f"/api/v1/projects/{project_id}",
+                headers={"Idempotency-Key": f"archived-rename-{suffix}"},
+                json={"name": "Payments (archived)"},
             )
-            assert demote_last.status_code == 200  # cross_team admin remains
+            assert rename_archived.status_code == 200
+            assert rename_archived.json()["name"] == "Payments (archived)"
 
-            act("cross_team")
-            demote_all = client.patch(
-                f"/api/v1/projects/{project_id}/members/{data['owner_id']}",
-                headers={"Idempotency-Key": f"member-demote-2-{suffix}"},
-                json={"role": "viewer"},
-            )
-            assert demote_all.status_code == 200
-
-            remove_last = client.delete(
-                f"/api/v1/projects/{project_id}/members/{data['cross_team_id']}",
-                headers={"Idempotency-Key": f"member-remove-last-{suffix}"},
-            )
-            assert remove_last.status_code == 409
-            assert remove_last.json()["error"]["code"] == "state_conflict"
-
-            act("cross_team")
             audit = client.get(f"/api/v1/projects/{project_id}/audit-events")
             assert audit.status_code == 200, audit.text
             _assert_schema("AuditEventListResponse", audit.json())
@@ -444,6 +484,7 @@ def test_project_lifecycle_membership_and_isolation() -> None:
             assert "project.created" in actions
             assert "project.member.added" in actions
             assert "project.member.removed" not in actions
+            assert "project.archived" in actions
     finally:
         _cleanup(data)
 
@@ -776,6 +817,142 @@ def test_remove_member_racing_accept_never_loses_updates() -> None:
                         # Membership survived: the accept landed.
                         assert task.status == "accepted"
                         assert task.assignee_id == worker_id
+            finally:
+                await database.dispose()
+
+        asyncio.run(_verify())
+    finally:
+        _cleanup(data)
+
+
+def test_archive_cancels_tasks_and_revokes_authorizations() -> None:
+    """Archiving a project cancels active tasks and revokes pending approvals."""
+
+    data = _seed()
+    settings = data["settings"]
+    app = create_app(settings)
+    holder: dict[str, AuthPrincipal] = {}
+    app.dependency_overrides[get_current_principal] = lambda: holder["principal"]
+    suffix = data["suffix"]
+
+    async def _setup() -> tuple[str, str, str]:
+        database = create_database(settings)
+        try:
+            async with database.session_factory() as session:
+                project = Project(
+                    id=new_id(),
+                    enterprise_id=data["enterprise_id"],
+                    team_id=data["team_id"],
+                    name="Archive cascade",
+                    status="active",
+                    settings={},
+                    created_by_user_id=data["owner_id"],
+                    manager_agent_id=new_id(),
+                    manager_agent_version_id=new_id(),
+                    manager_binding_id=new_id(),
+                )
+                session.add(project)
+                await session.flush()
+                session.add(
+                    ProjectMember(
+                        id=new_id(),
+                        enterprise_id=data["enterprise_id"],
+                        project_id=project.id,
+                        user_id=data["owner_id"],
+                        role="owner",
+                    )
+                )
+                await session.commit()
+                service = TaskStateMachineService(session, PermissiveGuard())
+                human = TaskActor(type="user", id=data["owner_id"])
+                agent = TaskActor(type="agent", id=new_id())
+
+                task_a = await service.create_task(
+                    enterprise_id=data["enterprise_id"],
+                    project_id=project.id,
+                    title="Offered task",
+                    human_owner_id=data["owner_id"],
+                    created_by=human,
+                )
+                task_b = await service.create_task(
+                    enterprise_id=data["enterprise_id"],
+                    project_id=project.id,
+                    title="Pending authorization task",
+                    human_owner_id=data["owner_id"],
+                    created_by=human,
+                )
+                await session.commit()
+
+                await service.offer_task(
+                    task_id=task_a.id,
+                    expected_version=1,
+                    actor=human,
+                    assignee_type="user",
+                    assignee_id=data["worker_id"],
+                )
+                await service.offer_task(
+                    task_id=task_b.id,
+                    expected_version=1,
+                    actor=human,
+                    assignee_type="agent",
+                    assignee_id=agent.id,
+                )
+                await session.commit()
+                # Agent accept lands in pending_authorization with a pending row.
+                await service.accept_task(task_id=task_b.id, expected_version=2, actor=agent)
+                await session.commit()
+                return project.id, task_a.id, task_b.id
+        finally:
+            await database.dispose()
+
+    project_id, task_a_id, task_b_id = asyncio.run(_setup())
+    try:
+        with TestClient(app) as client:
+            holder["principal"] = _principal(data, "owner")
+            resp = client.patch(
+                f"/api/v1/projects/{project_id}",
+                headers={"Idempotency-Key": f"archive-cascade-{suffix}"},
+                json={"status": "archived"},
+            )
+            assert resp.status_code == 200, resp.text
+            assert resp.json()["status"] == "archived"
+
+        async def _verify() -> None:
+            database = create_database(settings)
+            try:
+                async with database.session_factory() as session:
+                    for task_id in (task_a_id, task_b_id):
+                        task = await session.scalar(select(Task).where(Task.id == task_id))
+                        assert task is not None
+                        assert task.status == "cancelled"
+                        assert task.assignee_id is None
+                    offered_acceptances = list(
+                        await session.scalars(
+                            select(TaskAcceptance).where(
+                                TaskAcceptance.task_id.in_((task_a_id, task_b_id)),
+                                TaskAcceptance.status.in_(["offered", "accepted"]),
+                            )
+                        )
+                    )
+                    assert offered_acceptances == []
+                    authorizations = list(
+                        await session.scalars(
+                            select(TaskExecutionAuthorization).where(
+                                TaskExecutionAuthorization.project_id == project_id,
+                                TaskExecutionAuthorization.status.in_(["pending", "approved"]),
+                            )
+                        )
+                    )
+                    assert authorizations == []
+                    events = list(
+                        await session.scalars(
+                            select(OutboxEvent).where(
+                                OutboxEvent.aggregate_id.in_((task_a_id, task_b_id)),
+                                OutboxEvent.type == "task.cancelled",
+                            )
+                        )
+                    )
+                    assert len(events) == 2
             finally:
                 await database.dispose()
 

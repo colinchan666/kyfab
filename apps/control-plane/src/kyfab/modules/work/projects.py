@@ -25,10 +25,24 @@ from kyfab.modules.iam.models import Team, TeamMembership, User
 from kyfab.modules.iam.service import AuthPrincipal
 from kyfab.modules.platform.audit import append_audit_event
 from kyfab.modules.platform.outbox import append_outbox_event
-from kyfab.modules.work.models import Project, ProjectMember, Task, TaskAcceptance
+from kyfab.modules.work.models import (
+    Project,
+    ProjectMember,
+    Task,
+    TaskAcceptance,
+    TaskExecutionAuthorization,
+)
 from kyfab.modules.work.state_machine import (
+    ACCEPTANCE_ACCEPTED,
     ACCEPTANCE_OFFERED,
+    AUTHORIZATION_APPROVED,
+    AUTHORIZATION_PENDING,
+    AUTHORIZATION_REVOKED,
+    TASK_COMMAND_POLICIES,
+    apply_transitions,
+    assert_command_allowed,
     decline_offer,
+    supersede_acceptance,
 )
 
 ProjectRole = Literal["owner", "admin", "member", "viewer"]
@@ -192,6 +206,12 @@ class ProjectService:
 
         project = await self._require_project(project_id, principal)
         await self._require_project_action(project, principal, "project.manage")
+        archived = project.status == "archived"
+        if archived and settings is not None:
+            raise DomainError(
+                "state_conflict",
+                "An archived project only allows name or description edits",
+            )
         changed: list[str] = []
         if name is not None:
             project.name = name
@@ -199,31 +219,44 @@ class ProjectService:
         if description is not None or clear_description:
             project.description = description
             changed.append("description")
-        if status is not None and status != project.status:
-            if project.status == "archived":
-                raise DomainError(
-                    "state_conflict",
-                    "Archived projects cannot be reactivated",
-                )
-            project.status = status
-            changed.append("status")
-        if not changed:
-            return project
         if settings is not None:
             project.settings = settings
             changed.append("settings")
+        archiving = status == "archived" and not archived
+        if status is not None and status != project.status and not archiving:
+            raise DomainError(
+                "state_conflict",
+                "Archived projects cannot be reactivated",
+            )
+        if not changed and not archiving:
+            return project
         project.updated_at = _utcnow()
-        append_audit_event(
-            self._session,
-            enterprise_id=principal.enterprise_id,
-            actor_id=principal.user_id,
-            action="project.updated",
-            resource_type="project",
-            resource_id=project.id,
-            team_id=project.team_id,
-            project_id=project.id,
-            metadata={"fields": changed},
-        )
+        if changed:
+            append_audit_event(
+                self._session,
+                enterprise_id=principal.enterprise_id,
+                actor_id=principal.user_id,
+                action="project.updated",
+                resource_type="project",
+                resource_id=project.id,
+                team_id=project.team_id,
+                project_id=project.id,
+                metadata={"fields": changed},
+            )
+        if archiving:
+            cancelled = await self._cancel_tasks_for_archive(project)
+            project.status = "archived"
+            append_audit_event(
+                self._session,
+                enterprise_id=principal.enterprise_id,
+                actor_id=principal.user_id,
+                action="project.archived",
+                resource_type="project",
+                resource_id=project.id,
+                team_id=project.team_id,
+                project_id=project.id,
+                metadata={"cancelled_tasks": cancelled},
+            )
         await self._session.flush()
         return project
 
@@ -241,6 +274,7 @@ class ProjectService:
             raise DomainError("validation_failed", f"Unknown project role: {role}")
         project = await self._require_project(project_id, principal)
         await self._require_project_action(project, principal, "project.member.manage")
+        self._ensure_project_active(project)
         user = await self._session.scalar(
             select(User).where(
                 User.id == user_id,
@@ -288,6 +322,7 @@ class ProjectService:
             raise DomainError("validation_failed", f"Unknown project role: {role}")
         project = await self._require_project(project_id, principal)
         await self._require_project_action(project, principal, "project.member.manage")
+        self._ensure_project_active(project)
         membership = await self._require_membership(project.id, user_id)
         if membership.role in MANAGER_ROLES and role not in MANAGER_ROLES:
             await self._ensure_manager_remains(project, excluding_user_id=user_id)
@@ -334,6 +369,7 @@ class ProjectService:
 
         project = await self._require_project(project_id, principal)
         await self._require_project_action(project, principal, "project.member.manage")
+        self._ensure_project_active(project)
         membership = await self._require_membership(project.id, user_id)
         if membership.role in MANAGER_ROLES:
             await self._ensure_manager_remains(project, excluding_user_id=user_id)
@@ -369,6 +405,97 @@ class ProjectService:
         )
 
     # --- internals -----------------------------------------------------------
+
+    @staticmethod
+    def _ensure_project_active(project: Project) -> None:
+        if project.status == "archived":
+            raise DomainError("state_conflict", "Project is archived")
+
+    async def _cancel_tasks_for_archive(self, project: Project) -> int:
+        """Cancel non-terminal tasks and revoke pending/approved authorizations.
+
+        Runs inside the archive transaction (project lock already held), then
+        locks each active task row FOR UPDATE (project -> task order). Uses the
+        C-01 cancel transition so acceptance supersession, authorization
+        revocation, and task.cancelled outbox events share one shape.
+
+        Active worker Run rows belong to B (not landed in control-plane yet);
+        B's Run cancellation path cancels Runs for these cancelled tasks.
+        """
+
+        active = list(
+            await self._session.scalars(
+                select(Task)
+                .where(
+                    Task.project_id == project.id,
+                    Task.status.in_(TASK_ACTIVE_STATUSES),
+                )
+                .with_for_update()
+            )
+        )
+        now = _utcnow()
+        reason = "project archived"
+        for task in active:
+            acceptance = await self._session.scalar(
+                select(TaskAcceptance).where(
+                    TaskAcceptance.task_id == task.id,
+                    TaskAcceptance.status.in_((ACCEPTANCE_OFFERED, ACCEPTANCE_ACCEPTED)),
+                )
+            )
+            superseded_id = None
+            if acceptance is not None and supersede_acceptance(acceptance):
+                superseded_id = acceptance.id
+            authorization = await self._session.scalar(
+                select(TaskExecutionAuthorization).where(
+                    TaskExecutionAuthorization.task_id == task.id,
+                    TaskExecutionAuthorization.status.in_(
+                        (AUTHORIZATION_PENDING, AUTHORIZATION_APPROVED)
+                    ),
+                )
+            )
+            revoked_id = None
+            if authorization is not None:
+                authorization.status = AUTHORIZATION_REVOKED
+                authorization.revoked_at = now
+                authorization.state_version += 1
+                revoked_id = authorization.id
+            task.assignee_type = None
+            task.assignee_id = None
+            task.offer_expires_at = None
+            assert_command_allowed(task, "cancel")
+            transitions = apply_transitions(task, TASK_COMMAND_POLICIES["cancel"].events)
+            for transition in transitions:
+                payload = dict(transition.payload())
+                payload["reason"] = reason
+                if superseded_id:
+                    payload["acceptance_id"] = superseded_id
+                if revoked_id:
+                    payload["authorization_id"] = revoked_id
+                append_outbox_event(
+                    self._session,
+                    enterprise_id=project.enterprise_id,
+                    aggregate_type="task",
+                    aggregate_id=task.id,
+                    event_type=transition.event_type,
+                    payload=payload,
+                )
+        # Defense in depth: no pending/approved authorization may survive on
+        # an archived project even if it sat on an already-terminal task.
+        leftover = list(
+            await self._session.scalars(
+                select(TaskExecutionAuthorization).where(
+                    TaskExecutionAuthorization.project_id == project.id,
+                    TaskExecutionAuthorization.status.in_(
+                        (AUTHORIZATION_PENDING, AUTHORIZATION_APPROVED)
+                    ),
+                )
+            )
+        )
+        for authorization in leftover:
+            authorization.status = AUTHORIZATION_REVOKED
+            authorization.revoked_at = now
+            authorization.state_version += 1
+        return len(active)
 
     async def _require_project(
         self,
