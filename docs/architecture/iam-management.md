@@ -1,7 +1,7 @@
 # 企业、团队与成员治理 API（A-04）
 
 状态：A-04 W2 契约切片已实现（2026-12-21）。机器可读契约见
-[`a-control-plane.yaml`](../../packages/protocol/contracts/openapi/a-control-plane.yaml)。
+[`openapi.yaml`](../../packages/protocol/contracts/openapi/openapi.yaml)。
 统一授权由 A-05 的 `AuthorizationService` 提供；A-04 路由已通过同一服务的 Query/Guard 语义执行权限，
 不再维护独立的角色判定。
 

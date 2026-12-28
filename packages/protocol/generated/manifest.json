@@ -3,26 +3,17 @@
   "version": "0.1.0-w2-draft",
   "slices": [
     {
-      "owner": "A",
+      "owner": "X",
       "version": "0.1.0-w2-draft",
       "status": "w2-draft",
-      "source": "contracts/openapi/a-control-plane.yaml",
-      "source_sha256": "4261222898dce8f67fe18ca1b746e4b1312ec4cbbc862593e78584a043777efc",
-      "bundle": "generated/openapi/a-control-plane.openapi.json"
-    },
-    {
-      "owner": "C",
-      "version": "0.1.0-w2-draft",
-      "status": "w2-draft",
-      "source": "contracts/openapi/c-work.yaml",
-      "source_sha256": "053abe521fba9608eda030d5e1a903159d51da24eefcde1b3102527d3138733c",
-      "bundle": "generated/openapi/c-work.openapi.json"
+      "source": "contracts/openapi/openapi.yaml",
+      "source_sha256": "39114b6460740a87e7a8a56d6a452d24362fba4f1c2e3fd92c1bdcbe781d435a",
+      "bundle": "generated/openapi/openapi.json"
     }
   ],
   "sources": {
     "openapi": [
-      "contracts/openapi/a-control-plane.yaml",
-      "contracts/openapi/c-work.yaml"
+      "contracts/openapi/openapi.yaml"
     ],
     "asyncapi": "contracts/asyncapi/platform-events.yaml",
     "fixtures": "contracts/fixtures/index.json"
@@ -32,10 +23,21 @@
   },
   "artifacts": [
     "generated/asyncapi/platform-events.asyncapi.json",
-    "generated/openapi/a-control-plane.openapi.json",
-    "generated/openapi/c-work.openapi.json",
+    "generated/openapi/openapi.json",
+    "generated/json-schema/A2AMessage.schema.json",
+    "generated/json-schema/A2AMessageType.schema.json",
+    "generated/json-schema/A2ARecipient.schema.json",
+    "generated/json-schema/A2ASender.schema.json",
     "generated/json-schema/AcceptanceMode.schema.json",
     "generated/json-schema/Actor.schema.json",
+    "generated/json-schema/Agent.schema.json",
+    "generated/json-schema/AgentCreate.schema.json",
+    "generated/json-schema/AgentDetail.schema.json",
+    "generated/json-schema/AgentListResponse.schema.json",
+    "generated/json-schema/AgentStatus.schema.json",
+    "generated/json-schema/AgentUpdate.schema.json",
+    "generated/json-schema/AgentVersion.schema.json",
+    "generated/json-schema/AgentVersionCreate.schema.json",
     "generated/json-schema/Artifact.schema.json",
     "generated/json-schema/ArtifactListResponse.schema.json",
     "generated/json-schema/AuditEvent.schema.json",
@@ -43,6 +45,9 @@
     "generated/json-schema/AuthorizationDecision.schema.json",
     "generated/json-schema/AuthorizationDecisionValue.schema.json",
     "generated/json-schema/AuthorizationScope.schema.json",
+    "generated/json-schema/BindingRole.schema.json",
+    "generated/json-schema/BindingStatus.schema.json",
+    "generated/json-schema/BindingUpdate.schema.json",
     "generated/json-schema/DocumentPromote.schema.json",
     "generated/json-schema/DomainEventEnvelope.schema.json",
     "generated/json-schema/Enterprise.schema.json",
@@ -57,6 +62,36 @@
     "generated/json-schema/ErrorEnvelope.schema.json",
     "generated/json-schema/EventActor.schema.json",
     "generated/json-schema/EventSubject.schema.json",
+    "generated/json-schema/GatewayCommandAck.schema.json",
+    "generated/json-schema/GatewayFrame.schema.json",
+    "generated/json-schema/GatewayFrameCommandAckCarrier.schema.json",
+    "generated/json-schema/GatewayFrameMessageDeliverCarrier.schema.json",
+    "generated/json-schema/GatewayFrameMessageSendCarrier.schema.json",
+    "generated/json-schema/GatewayFrameNodeHeartbeatCarrier.schema.json",
+    "generated/json-schema/GatewayFrameNodeHelloCarrier.schema.json",
+    "generated/json-schema/GatewayFrameNodeWelcomeCarrier.schema.json",
+    "generated/json-schema/GatewayFrameRunCancelCarrier.schema.json",
+    "generated/json-schema/GatewayFrameRunCancelledCarrier.schema.json",
+    "generated/json-schema/GatewayFrameRunCompletedCarrier.schema.json",
+    "generated/json-schema/GatewayFrameRunEventCarrier.schema.json",
+    "generated/json-schema/GatewayFrameRunFailedCarrier.schema.json",
+    "generated/json-schema/GatewayFrameRunLeaseCarrier.schema.json",
+    "generated/json-schema/GatewayFrameRunStartedCarrier.schema.json",
+    "generated/json-schema/GatewayFrameToolApprovalDecisionCarrier.schema.json",
+    "generated/json-schema/GatewayFrameType.schema.json",
+    "generated/json-schema/GatewayMessageDeliver.schema.json",
+    "generated/json-schema/GatewayMessageSend.schema.json",
+    "generated/json-schema/GatewayNodeHeartbeat.schema.json",
+    "generated/json-schema/GatewayNodeHello.schema.json",
+    "generated/json-schema/GatewayNodeWelcome.schema.json",
+    "generated/json-schema/GatewayRunCancel.schema.json",
+    "generated/json-schema/GatewayRunCancelled.schema.json",
+    "generated/json-schema/GatewayRunCompleted.schema.json",
+    "generated/json-schema/GatewayRunEvent.schema.json",
+    "generated/json-schema/GatewayRunFailed.schema.json",
+    "generated/json-schema/GatewayRunLease.schema.json",
+    "generated/json-schema/GatewayRunStarted.schema.json",
+    "generated/json-schema/GatewayToolApprovalDecision.schema.json",
     "generated/json-schema/KnowledgeCollection.schema.json",
     "generated/json-schema/KnowledgeCollectionCreate.schema.json",
     "generated/json-schema/KnowledgeDocument.schema.json",
@@ -76,9 +111,16 @@
     "generated/json-schema/KnowledgeSpace.schema.json",
     "generated/json-schema/KnowledgeSpaceListResponse.schema.json",
     "generated/json-schema/KnowledgeSpaceOwnerType.schema.json",
+    "generated/json-schema/ManagerAgentReplace.schema.json",
+    "generated/json-schema/McpToolCall.schema.json",
+    "generated/json-schema/McpToolError.schema.json",
+    "generated/json-schema/McpToolName.schema.json",
+    "generated/json-schema/McpToolResult.schema.json",
     "generated/json-schema/MeProjectSummary.schema.json",
     "generated/json-schema/MeResponse.schema.json",
     "generated/json-schema/MeTeamSummary.schema.json",
+    "generated/json-schema/MessageEventData.schema.json",
+    "generated/json-schema/MessageEventType.schema.json",
     "generated/json-schema/NodeCredentialClaims.schema.json",
     "generated/json-schema/Notification.schema.json",
     "generated/json-schema/NotificationListResponse.schema.json",
@@ -91,6 +133,10 @@
     "generated/json-schema/PermissionQuery.schema.json",
     "generated/json-schema/PermissionResource.schema.json",
     "generated/json-schema/Project.schema.json",
+    "generated/json-schema/ProjectAgentBinding.schema.json",
+    "generated/json-schema/ProjectAgentDirectoryEntry.schema.json",
+    "generated/json-schema/ProjectAgentDirectoryEntryType.schema.json",
+    "generated/json-schema/ProjectAgentDirectoryResponse.schema.json",
     "generated/json-schema/ProjectCreate.schema.json",
     "generated/json-schema/ProjectCreateResponse.schema.json",
     "generated/json-schema/ProjectKnowledgeMount.schema.json",
@@ -108,11 +154,40 @@
     "generated/json-schema/QuotaPolicyListResponse.schema.json",
     "generated/json-schema/QuotaPolicyUpsert.schema.json",
     "generated/json-schema/QuotaScopeType.schema.json",
+    "generated/json-schema/Run.schema.json",
+    "generated/json-schema/RunCancel.schema.json",
+    "generated/json-schema/RunEvent.schema.json",
+    "generated/json-schema/RunEventApprovalRequestedData.schema.json",
+    "generated/json-schema/RunEventApprovalRequestedRecord.schema.json",
+    "generated/json-schema/RunEventArtifactUploadedData.schema.json",
+    "generated/json-schema/RunEventArtifactUploadedRecord.schema.json",
+    "generated/json-schema/RunEventData.schema.json",
+    "generated/json-schema/RunEventDataUnion.schema.json",
+    "generated/json-schema/RunEventListResponse.schema.json",
+    "generated/json-schema/RunEventLogData.schema.json",
+    "generated/json-schema/RunEventLogRecord.schema.json",
+    "generated/json-schema/RunEventMessageData.schema.json",
+    "generated/json-schema/RunEventMessageRecord.schema.json",
+    "generated/json-schema/RunEventStatusData.schema.json",
+    "generated/json-schema/RunEventStatusRecord.schema.json",
+    "generated/json-schema/RunEventToolCallData.schema.json",
+    "generated/json-schema/RunEventToolCallRecord.schema.json",
+    "generated/json-schema/RunEventToolResultData.schema.json",
+    "generated/json-schema/RunEventToolResultRecord.schema.json",
+    "generated/json-schema/RunEventType.schema.json",
+    "generated/json-schema/RunKind.schema.json",
+    "generated/json-schema/RunStatus.schema.json",
+    "generated/json-schema/RunStreamEventType.schema.json",
     "generated/json-schema/RunTokenClaims.schema.json",
     "generated/json-schema/RunTokenScope.schema.json",
+    "generated/json-schema/RunToolApproval.schema.json",
+    "generated/json-schema/Runtime.schema.json",
+    "generated/json-schema/RuntimeKind.schema.json",
+    "generated/json-schema/RuntimeListResponse.schema.json",
     "generated/json-schema/RuntimeOwnerType.schema.json",
     "generated/json-schema/RuntimeRegistrationToken.schema.json",
     "generated/json-schema/RuntimeRegistrationTokenCreate.schema.json",
+    "generated/json-schema/RuntimeStatus.schema.json",
     "generated/json-schema/SessionExchangeRequest.schema.json",
     "generated/json-schema/SessionRefreshRequest.schema.json",
     "generated/json-schema/Task.schema.json",
@@ -150,12 +225,28 @@
     "generated/json-schema/TeamStatus.schema.json",
     "generated/json-schema/TeamUpdate.schema.json",
     "generated/json-schema/TokenResponse.schema.json",
+    "generated/json-schema/ToolApprovalDecision.schema.json",
+    "generated/json-schema/ToolApprovalDecisionResponse.schema.json",
+    "generated/json-schema/ToolApprovalStatus.schema.json",
     "generated/json-schema/UserProfile.schema.json",
-    "generated/json-schema/UserStatus.schema.json"
+    "generated/json-schema/UserStatus.schema.json",
+    "generated/json-schema/WorkerBindingCreate.schema.json"
   ],
   "schemas": [
+    "A2AMessage",
+    "A2AMessageType",
+    "A2ARecipient",
+    "A2ASender",
     "AcceptanceMode",
     "Actor",
+    "Agent",
+    "AgentCreate",
+    "AgentDetail",
+    "AgentListResponse",
+    "AgentStatus",
+    "AgentUpdate",
+    "AgentVersion",
+    "AgentVersionCreate",
     "Artifact",
     "ArtifactListResponse",
     "AuditEvent",
@@ -163,6 +254,9 @@
     "AuthorizationDecision",
     "AuthorizationDecisionValue",
     "AuthorizationScope",
+    "BindingRole",
+    "BindingStatus",
+    "BindingUpdate",
     "DocumentPromote",
     "DomainEventEnvelope",
     "Enterprise",
@@ -177,6 +271,36 @@
     "ErrorEnvelope",
     "EventActor",
     "EventSubject",
+    "GatewayCommandAck",
+    "GatewayFrame",
+    "GatewayFrameCommandAckCarrier",
+    "GatewayFrameMessageDeliverCarrier",
+    "GatewayFrameMessageSendCarrier",
+    "GatewayFrameNodeHeartbeatCarrier",
+    "GatewayFrameNodeHelloCarrier",
+    "GatewayFrameNodeWelcomeCarrier",
+    "GatewayFrameRunCancelCarrier",
+    "GatewayFrameRunCancelledCarrier",
+    "GatewayFrameRunCompletedCarrier",
+    "GatewayFrameRunEventCarrier",
+    "GatewayFrameRunFailedCarrier",
+    "GatewayFrameRunLeaseCarrier",
+    "GatewayFrameRunStartedCarrier",
+    "GatewayFrameToolApprovalDecisionCarrier",
+    "GatewayFrameType",
+    "GatewayMessageDeliver",
+    "GatewayMessageSend",
+    "GatewayNodeHeartbeat",
+    "GatewayNodeHello",
+    "GatewayNodeWelcome",
+    "GatewayRunCancel",
+    "GatewayRunCancelled",
+    "GatewayRunCompleted",
+    "GatewayRunEvent",
+    "GatewayRunFailed",
+    "GatewayRunLease",
+    "GatewayRunStarted",
+    "GatewayToolApprovalDecision",
     "KnowledgeCollection",
     "KnowledgeCollectionCreate",
     "KnowledgeDocument",
@@ -196,9 +320,16 @@
     "KnowledgeSpace",
     "KnowledgeSpaceListResponse",
     "KnowledgeSpaceOwnerType",
+    "ManagerAgentReplace",
+    "McpToolCall",
+    "McpToolError",
+    "McpToolName",
+    "McpToolResult",
     "MeProjectSummary",
     "MeResponse",
     "MeTeamSummary",
+    "MessageEventData",
+    "MessageEventType",
     "NodeCredentialClaims",
     "Notification",
     "NotificationListResponse",
@@ -211,6 +342,10 @@
     "PermissionQuery",
     "PermissionResource",
     "Project",
+    "ProjectAgentBinding",
+    "ProjectAgentDirectoryEntry",
+    "ProjectAgentDirectoryEntryType",
+    "ProjectAgentDirectoryResponse",
     "ProjectCreate",
     "ProjectCreateResponse",
     "ProjectKnowledgeMount",
@@ -228,11 +363,40 @@
     "QuotaPolicyListResponse",
     "QuotaPolicyUpsert",
     "QuotaScopeType",
+    "Run",
+    "RunCancel",
+    "RunEvent",
+    "RunEventApprovalRequestedData",
+    "RunEventApprovalRequestedRecord",
+    "RunEventArtifactUploadedData",
+    "RunEventArtifactUploadedRecord",
+    "RunEventData",
+    "RunEventDataUnion",
+    "RunEventListResponse",
+    "RunEventLogData",
+    "RunEventLogRecord",
+    "RunEventMessageData",
+    "RunEventMessageRecord",
+    "RunEventStatusData",
+    "RunEventStatusRecord",
+    "RunEventToolCallData",
+    "RunEventToolCallRecord",
+    "RunEventToolResultData",
+    "RunEventToolResultRecord",
+    "RunEventType",
+    "RunKind",
+    "RunStatus",
+    "RunStreamEventType",
     "RunTokenClaims",
     "RunTokenScope",
+    "RunToolApproval",
+    "Runtime",
+    "RuntimeKind",
+    "RuntimeListResponse",
     "RuntimeOwnerType",
     "RuntimeRegistrationToken",
     "RuntimeRegistrationTokenCreate",
+    "RuntimeStatus",
     "SessionExchangeRequest",
     "SessionRefreshRequest",
     "Task",
@@ -270,13 +434,19 @@
     "TeamStatus",
     "TeamUpdate",
     "TokenResponse",
+    "ToolApprovalDecision",
+    "ToolApprovalDecisionResponse",
+    "ToolApprovalStatus",
     "UserProfile",
-    "UserStatus"
+    "UserStatus",
+    "WorkerBindingCreate"
   ],
   "typescript_event_schemas": [
     "DomainEventEnvelope",
     "OutboxEvent",
-    "TaskEventData"
+    "TaskEventData",
+    "RunEventData",
+    "MessageEventData"
   ],
   "fixtures": [
     {
@@ -493,11 +663,211 @@
       "name": "task-event-data",
       "schema": "TaskEventData",
       "file": "events/task-event-data.json"
+    },
+    {
+      "name": "agent",
+      "schema": "Agent",
+      "file": "agent/agent.json"
+    },
+    {
+      "name": "agent-list",
+      "schema": "AgentListResponse",
+      "file": "agent/agents.json"
+    },
+    {
+      "name": "agent-version",
+      "schema": "AgentVersion",
+      "file": "agent/agent-version.json"
+    },
+    {
+      "name": "agent-detail",
+      "schema": "AgentDetail",
+      "file": "agent/agent-detail.json"
+    },
+    {
+      "name": "project-agent-binding",
+      "schema": "ProjectAgentBinding",
+      "file": "agent/project-agent-binding.json"
+    },
+    {
+      "name": "project-agent-directory",
+      "schema": "ProjectAgentDirectoryResponse",
+      "file": "agent/project-agent-directory.json"
+    },
+    {
+      "name": "runtime",
+      "schema": "Runtime",
+      "file": "agent/runtime.json"
+    },
+    {
+      "name": "runtime-list",
+      "schema": "RuntimeListResponse",
+      "file": "agent/runtimes.json"
+    },
+    {
+      "name": "run",
+      "schema": "Run",
+      "file": "agent/run.json"
+    },
+    {
+      "name": "run-waiting-approval",
+      "schema": "Run",
+      "file": "agent/run-waiting-approval.json"
+    },
+    {
+      "name": "run-events",
+      "schema": "RunEventListResponse",
+      "file": "agent/run-events.json"
+    },
+    {
+      "name": "tool-approval",
+      "schema": "RunToolApproval",
+      "file": "agent/tool-approval.json"
+    },
+    {
+      "name": "gateway-node-hello-payload",
+      "schema": "GatewayNodeHello",
+      "file": "agent/gateway-node-hello-payload.json"
+    },
+    {
+      "name": "gateway-frame-node-hello",
+      "schema": "GatewayFrame",
+      "file": "agent/gateway-frame-node-hello.json"
+    },
+    {
+      "name": "gateway-node-welcome-payload",
+      "schema": "GatewayNodeWelcome",
+      "file": "agent/gateway-node-welcome-payload.json"
+    },
+    {
+      "name": "gateway-node-heartbeat-payload",
+      "schema": "GatewayNodeHeartbeat",
+      "file": "agent/gateway-node-heartbeat-payload.json"
+    },
+    {
+      "name": "gateway-run-lease-payload",
+      "schema": "GatewayRunLease",
+      "file": "agent/gateway-run-lease-payload.json"
+    },
+    {
+      "name": "gateway-frame-run-lease",
+      "schema": "GatewayFrame",
+      "file": "agent/gateway-frame-run-lease.json"
+    },
+    {
+      "name": "gateway-run-started-payload",
+      "schema": "GatewayRunStarted",
+      "file": "agent/gateway-run-started-payload.json"
+    },
+    {
+      "name": "gateway-run-event-payload",
+      "schema": "GatewayRunEvent",
+      "file": "agent/gateway-run-event-payload.json"
+    },
+    {
+      "name": "gateway-frame-run-event",
+      "schema": "GatewayFrame",
+      "file": "agent/gateway-frame-run-event.json"
+    },
+    {
+      "name": "gateway-run-completed-payload",
+      "schema": "GatewayRunCompleted",
+      "file": "agent/gateway-run-completed-payload.json"
+    },
+    {
+      "name": "gateway-run-cancelled-payload",
+      "schema": "GatewayRunCancelled",
+      "file": "agent/gateway-run-cancelled-payload.json"
+    },
+    {
+      "name": "gateway-run-failed-payload",
+      "schema": "GatewayRunFailed",
+      "file": "agent/gateway-run-failed-payload.json"
+    },
+    {
+      "name": "gateway-tool-approval-decision-payload",
+      "schema": "GatewayToolApprovalDecision",
+      "file": "agent/gateway-tool-approval-decision-payload.json"
+    },
+    {
+      "name": "gateway-frame-tool-approval-decision",
+      "schema": "GatewayFrame",
+      "file": "agent/gateway-frame-tool-approval-decision.json"
+    },
+    {
+      "name": "gateway-message-send-payload",
+      "schema": "GatewayMessageSend",
+      "file": "agent/gateway-message-send-payload.json"
+    },
+    {
+      "name": "gateway-message-deliver-payload",
+      "schema": "GatewayMessageDeliver",
+      "file": "agent/gateway-message-deliver-payload.json"
+    },
+    {
+      "name": "gateway-run-cancel-payload",
+      "schema": "GatewayRunCancel",
+      "file": "agent/gateway-run-cancel-payload.json"
+    },
+    {
+      "name": "gateway-command-ack-payload",
+      "schema": "GatewayCommandAck",
+      "file": "agent/gateway-command-ack-payload.json"
+    },
+    {
+      "name": "gateway-frame-command-ack",
+      "schema": "GatewayFrame",
+      "file": "agent/gateway-frame-command-ack.json"
+    },
+    {
+      "name": "a2a-message",
+      "schema": "A2AMessage",
+      "file": "agent/a2a-message.json"
+    },
+    {
+      "name": "mcp-tool-call",
+      "schema": "McpToolCall",
+      "file": "agent/mcp-tool-call.json"
+    },
+    {
+      "name": "mcp-tool-result",
+      "schema": "McpToolResult",
+      "file": "agent/mcp-tool-result.json"
+    },
+    {
+      "name": "run-event-data",
+      "schema": "RunEventData",
+      "file": "agent/run-event-data.json"
+    },
+    {
+      "name": "message-event-data",
+      "schema": "MessageEventData",
+      "file": "agent/message-event-data.json"
+    },
+    {
+      "name": "run-event",
+      "schema": "DomainEventEnvelope",
+      "file": "events/run-event.json"
+    },
+    {
+      "name": "project-manager-binding",
+      "schema": "ProjectAgentBinding",
+      "file": "agent/project-manager-binding.json"
+    },
+    {
+      "name": "agent-manager-version",
+      "schema": "AgentVersion",
+      "file": "agent/agent-manager-version.json"
+    },
+    {
+      "name": "gateway-frame-run-cancelled",
+      "schema": "GatewayFrame",
+      "file": "agent/gateway-frame-run-cancelled.json"
     }
   ],
   "notes": [
     "TypeScript outputs are generated by scripts/generate.mjs after this build.",
-    "Cross-slice component references are resolved into each bundle by this build; slices never redefine shared components.",
-    "X-01 contract cut is complete once every declared slice has merged; B-19 is still pending at this revision."
+    "The A/B/C development slices are merged into the single normative contract source contracts/openapi/openapi.yaml; provenance stays visible through the path tags.",
+    "X-01 W2 contract cut: the A, B (B-19), and C (C-16) surfaces are all present at this revision; W4 freeze follows the M1 PoC review."
   ]
 }

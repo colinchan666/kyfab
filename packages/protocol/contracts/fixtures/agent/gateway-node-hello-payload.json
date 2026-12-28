@@ -1,0 +1,16 @@
+{
+  "node_name": "Ada's MacBook Pro",
+  "dsh_version": "0.3.0-rc.4",
+  "os": "darwin",
+  "architecture": "arm64",
+  "capabilities": [
+    "shell",
+    "git",
+    "file",
+    "browser"
+  ],
+  "max_concurrent_runs": 4,
+  "active_run_ids": [
+    "0193f60f-0600-7800-8000-000000000002"
+  ]
+}

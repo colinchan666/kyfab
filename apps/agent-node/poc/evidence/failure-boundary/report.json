@@ -1,0 +1,14 @@
+{
+  "scenario": "failure-boundary",
+  "unknown_session_returncode": 1,
+  "unknown_session_error": "dsh: session \"session-00000000-0000-4000-8000-000000000000\" does not exist; omit --session-id to start a new Session",
+  "unknown_session_events": [
+    {
+      "type": "error",
+      "message": "session \"session-00000000-0000-4000-8000-000000000000\" does not exist; omit --session-id to start a new Session"
+    }
+  ],
+  "assertions": {
+    "unknown_session_is_error": true
+  }
+}

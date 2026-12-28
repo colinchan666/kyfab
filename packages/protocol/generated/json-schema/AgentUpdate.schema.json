@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/x/0.1.0-w2-draft/AgentUpdate.schema.json",
+  "title": "AgentUpdate",
+  "$defs": {
+    "AgentStatus": {
+      "type": "string",
+      "description": "Agent lifecycle; paused stops new offers/scheduling, archived is terminal.",
+      "enum": [
+        "active",
+        "paused",
+        "archived"
+      ]
+    },
+    "AgentUpdate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "expected_version"
+      ],
+      "properties": {
+        "expected_version": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Last observed Agent state_version; mismatch returns 409 state_conflict."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "status": {
+          "$ref": "#/$defs/AgentStatus"
+        }
+      }
+    }
+  },
+  "$ref": "#/$defs/AgentUpdate"
+}

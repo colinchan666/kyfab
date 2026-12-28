@@ -1,0 +1,17 @@
+{
+  "protocol_version": 1,
+  "message_id": "frame-0193f60f-0600-7b03",
+  "type": "run.event",
+  "command_id": null,
+  "correlation_id": null,
+  "payload": {
+    "run_id": "0193f60f-0600-7800-8000-000000000002",
+    "seq": 4,
+    "type": "approval.requested",
+    "occurred_at": "2026-12-18T08:24:41Z",
+    "data": {
+      "tool_call_id": "call-0193f60f-0600-7901",
+      "tool": "shell"
+    }
+  }
+}

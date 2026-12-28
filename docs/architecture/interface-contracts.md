@@ -1,21 +1,22 @@
 # 接口契约（Phase 1，v0.1）
 
-> 状态：v0.1 W2-draft，供并行开发使用；当前机器可读产物只有 A 第一切片，完整 W2 contract cut 仍需 B-19、C-16 合并评审；W4 根据 M1 PoC 结果冻结为 v0.1 contract baseline。
+> 状态：v0.1 W2-draft，供并行开发使用；机器可读产物为单一规范契约 [`contracts/openapi/openapi.yaml`](../../packages/protocol/contracts/openapi/openapi.yaml)，A/B（B-19）/C（C-16）均为其中的逻辑范围，W2 contract cut 齐备、待合并评审；W4 根据 M1 PoC 结果冻结为 v0.1 contract baseline。
 > 相关：[开发规范](../engineering/development-standards.md)、[状态机](state-machines.md)、[数据模型](data-model.md)。  
 > 本文是语义与字段契约；OpenAPI 3.1 / JSON Schema / AsyncAPI 在 W2 生成第一批可供各角色独立开发的产物，W4 随契约冻结。生成后、未重新生成前，以本文为准，不得私自改变字段语义。
 
 ## 1. 通用约定
 
-> **A 公共契约边界：** B-19/C-16 是 B/C 各自拥有的契约切片，不依赖 A 的实现任务；但它们使用 X-01 发布的 A 公共契约（错误信封、actor、认证约定、分页/幂等、领域事件信封等），不得另写一份近似定义。完整 W2 contract cut 以 B-19、C-16 和 A 切片合并评审通过为准。A 第一切片见 [`packages/protocol`](../../packages/protocol/README.md)。
+> **A 公共契约边界：** B-19/C-16 是 B/C 各自拥有的契约范围，不依赖 A 的实现任务；但它们使用 X-01 发布的 A 公共契约（错误信封、actor、认证约定、分页/幂等、领域事件信封等），不得另写一份近似定义。完整 W2 contract cut 以 B-19、C-16 和 A 范围合并评审通过为准。开发期的 A/B/C 切片文件已合并为单一规范契约 [`contracts/openapi/openapi.yaml`](../../packages/protocol/contracts/openapi/openapi.yaml)（Agent/目录/Run/审批 REST 及 Gateway/A2A/MCP 组件契约都在其中），切片分工作为历史记录不再维护。
 
 - Base path：`/api/v1`。JSON 使用 UTF-8；字段名 `snake_case`；未知字段默认拒绝。
 - ID：UUIDv7 字符串。时间：RFC3339 UTC（如 `2026-12-18T08:00:00Z`）。
 - 枚举：小写 `snake_case`，与状态机文档一致。
 - 资源路径必须带项目/团队/企业作用域；请求身份从 Bearer token 解析，不能通过 body/query 伪造租户或成员身份。
 - 读接口不授予写权限；每个写接口必须在服务端重新做资源级授权。
-- 写接口（POST/PATCH/DELETE）要求 `Idempotency-Key`。带版本/状态机的资源在创建和状态迁移类请求中还要带 `expected_version`；未定义 version 字段的 A-04 对象（企业/团队/成员）不要求该字段。成功后在服务端保存幂等结果。OIDC/会话流程（`/api/v1/auth/oidc/start`、`/api/v1/auth/session/exchange`、`/api/v1/auth/session/refresh`、`/api/v1/auth/logout`）使用 state/ticket/token 的一次性语义，不要求 `Idempotency-Key`；callback 是 GET。
+- 写接口（POST/PATCH/DELETE）要求 `Idempotency-Key`。带版本/状态机的资源在创建和状态迁移类请求中还要带 `expected_version`；未定义 version 字段的 A-04 对象（企业/团队/成员）不要求该字段。成功后在服务端保存幂等结果。OIDC/会话流程（`/api/v1/auth/oidc/start`、`/api/v1/auth/session/exchange`、`/api/v1/auth/session/refresh`、`/api/v1/auth/logout`）使用 state/ticket 的一次性语义，不要求 `Idempotency-Key`；callback 是 GET。
 - 分页列表：`GET ...?limit=50&cursor=...`，响应 `{ "items": [...], "next_cursor": "..." | null }`。
 - 跨企业/跨项目资源访问按 `404 not_found` 处理，避免泄漏资源存在性；调用者有资源存在性但缺少角色时返回 `403 forbidden`。
+- Schema 组合（`allOf`/`oneOf`/`anyOf`）规则：JSON Schema 的 `allOf` 各分支**独立校验**、互不知晓字段集。因此：**a)** `allOf` 不得用于字段继承（父分支与「未知字段默认拒绝」冲突，两个分支会互相拒绝对方字段）；Detail/摘要型超集用扁平展开 + 契约测试锁字段同步（见 `AgentDetail` 模式）；**b)** `allOf` 用于交叉约束（同一对象上叠加多视角约束，如 `RunEvent` 的 type↔data 绑定）时，每个分支只允许声明并约束自己负责的字段、**不得携带 `additionalProperties: false`**——分支一旦关闭对象就会把该分支未声明的信封字段全部拒绝；对象关闭只能由持有完整字段清单的主 schema 声明。
 
 ### 1.1 错误格式
 
@@ -190,7 +191,7 @@ actor、企业、成员身份不能通过 body/query 指定。`allowed=false` �
 权限来源包括 enterprise/team/project 角色、资源所有权、显式资源授权、任务人工责任人和 Run scope；
 企业角色不会自动带来团队或项目权限。动作命名、初始动作目录、拒绝原因和 Agent 交集规则见
 [权限查询与授权守卫](authorization.md)。详情结构为 `PermissionQuery` / `PermissionDecision`，定义在
-[`a-control-plane.yaml`](../../packages/protocol/contracts/openapi/a-control-plane.yaml)。
+[`openapi.yaml`](../../packages/protocol/contracts/openapi/openapi.yaml)。
 
 ### 3.8 服务凭据、节点凭据与 Run Token（A-06）
 
@@ -482,7 +483,7 @@ A2A 消息是项目内 Agent 收件箱协议，不提供 Agent 直连网络。�
 
 ### 7.2 消息类型
 
-所有帧是 JSON object：`{"protocol_version":1,"message_id":"...","type":"...","payload":{...}}`。Commands 具有 `command_id` 并要求 ACK；重复 Command 按 ID 幂等。
+所有帧是 JSON object：`{"protocol_version":1,"message_id":"...","type":"...","payload":{...}}`。Commands 具有非空 `command_id`（minLength 1）并要求 ACK；重复 Command 在节点进程内的去重窗口——24 小时且最多 4096 条 distinct command——内按 ID 幂等，超过窗口或容量上限的重放由控制面按首次投递重新协调（配合节点的 run-already-active 守卫）。
 
 | 方向 | type | 作用 |
 |---|---|---|
@@ -491,6 +492,7 @@ A2A 消息是项目内 Agent 收件箱协议，不提供 Agent 直连网络。�
 | Node → Server | `run.started` | 开始执行已租约的 Run，带 run_id/lease_id |
 | Node → Server | `run.event` | 回传带 seq 的 DSH 运行事件（消息、工具、审批请求） |
 | Node → Server | `run.completed` | 成功的 Run 结果和产物引用 |
+| Node → Server | `run.cancelled` | 取消终态（run.cancel 命令、超时或信号退出）：终态不重排；与 `run.failed` 分开，避免被当作可重试失败 |
 | Node → Server | `run.failed` | 失败码、可恢复/不可恢复信息和日志引用 |
 | Node → Server | `message.send` | 代本地 Agent 发送 A2A 消息（如自动受理），由控制面验证绑定和项目 |
 | Server → Node | `run.lease` | 分派 worker/scheduler Run；worker 必须带有效授权 ID |

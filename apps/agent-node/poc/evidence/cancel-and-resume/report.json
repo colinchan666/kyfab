@@ -1,0 +1,37 @@
+{
+  "scenario": "cancel-and-resume",
+  "received_sigint": true,
+  "interrupted_exit_code": 130,
+  "dsh_self_exit_with_sigint_convention": true,
+  "force_killed_after_timeout": false,
+  "interrupted_during_active_step": true,
+  "event_count": 6,
+  "session_id": "session-9a76caa1-2fd6-40b4-b745-d8fb0ddf3c4a",
+  "interrupted_event_types": [
+    "session",
+    "status",
+    "status",
+    "thinking",
+    "tool_call",
+    "error"
+  ],
+  "interrupted_tool_call_count": 1,
+  "error_events_after_interrupt": [
+    {
+      "type": "error",
+      "message": "session \"session-9a76caa1-2fd6-40b4-b745-d8fb0ddf3c4a\": flush on a closed handle"
+    }
+  ],
+  "resume": {
+    "returncode": 0,
+    "event_count": 8,
+    "final_text": "RESUMEDOK"
+  },
+  "assertions": {
+    "session_persisted_before_interrupt": true,
+    "sigint_sent_after_first_tool_call": true,
+    "not_force_killed": true,
+    "exit_code_is_dsh_sigint_convention_130": true,
+    "session_resumed": true
+  }
+}

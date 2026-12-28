@@ -1,0 +1,24 @@
+{
+  "scenario": "basic",
+  "returncode": 0,
+  "event_count": 8,
+  "event_types": [
+    "session",
+    "status",
+    "status",
+    "thinking",
+    "text",
+    "status",
+    "status",
+    "final"
+  ],
+  "final_reason_kind": "completed",
+  "final_text": "POCOK",
+  "session_id": "session-fa404be8-de34-4aab-b2d6-64af8598c68b",
+  "assertions": {
+    "stream_started_with_session_event": true,
+    "final_event_present": true,
+    "final_text_is_expected": true,
+    "clean_exit": true
+  }
+}

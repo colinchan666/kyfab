@@ -1,0 +1,16 @@
+{
+  "scenario": "artifact",
+  "returncode": 0,
+  "event_count": 18,
+  "tool_event_count": 4,
+  "tool_event_types": [
+    "tool_call",
+    "tool_result"
+  ],
+  "artifact_exists": true,
+  "artifact_content": "DSH-ARTIFACT-OK",
+  "assertions": {
+    "tool_events_streamed": true,
+    "artifact_written": true
+  }
+}

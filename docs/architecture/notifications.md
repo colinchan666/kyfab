@@ -1,7 +1,7 @@
 # 通知与收件箱（A-09）
 
 状态：A-09 收件箱/已读 API、通知去重和 outbox Worker 骨架已实现（2026-12-22）；真实 B/C 事件投影处理器待接入。机器可读定义见
-[`a-control-plane.yaml`](../../packages/protocol/contracts/openapi/a-control-plane.yaml) 的
+[`openapi.yaml`](../../packages/protocol/contracts/openapi/openapi.yaml) 的
 `Notification*`。
 
 ## 1. API
