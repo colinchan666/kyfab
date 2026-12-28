@@ -293,3 +293,56 @@ Agent 消息使用持久化投递，不直接做 Agent-to-Agent 网络连接：
 5. 成员被移出项目后，其 Agent binding 失效、其人工任务不能被继续受理。
 6. 跨企业、跨项目引用和消息一律拒绝；个人知识库不进入项目索引。
 7. 所有状态变化写 outbox/审计；不依赖短时内存状态恢复。
+8. 项目 `archived` 为不可逆终态：归档提交后项目内不存在非终态任务、不存在 `pending`/`approved` 执行授权，且 Guard 立即拒绝该项目的新任务/offer/授权/Run（见第 9 节）。
+
+## 9. Project 生命周期状态机
+
+项目的业务可用性由 `status` 驱动。与 Task 不同，Project 的状态图只有 `active → archived` 一条不可逆迁移；约束的主体是**归档事务的副作用**和**状态 × 操作守卫矩阵**。契约 `ProjectStatus`、`updateProject` 与本节为同一规则的两处表述，必须同步修改。
+
+### 9.1 状态
+
+| 状态 | 含义 | 备注 |
+|---|---|---|
+| `active` | 初始状态；正常进行成员管理、任务调度与知识挂载 | 创建时必须同事务绑定 manager（要求「恰好一个 active manager」只约束 active 项目） |
+| `archived` | 终态；只读保留历史，不再执行工作，不调度新 Run | 不可回 `active`；不要求 active manager binding |
+
+### 9.2 迁移
+
+| 动作 / 审计 action | 源状态 | 目标状态 | 执行者 | 规则与副作用 |
+|---|---|---|---|---|
+| `project.archived`（审计 action；不新增领域事件类型） | `active` | `archived` | 项目 owner/admin | 见下「归档事务副作用」 |
+| 重复提交 `status = "archived"` | `archived` | `archived` | 项目 owner/admin | 幂等 no-op：返回 200，不重复触发副作用，不重复写 `project.archived` 审计 |
+| 任何 `archived → active` | `archived` | 拒绝 | — | 409 `state_conflict`（`error.code = state_conflict`） |
+
+### 9.3 归档事务副作用
+
+`PATCH /projects/{project_id}` 提交 `status = "archived"` 时，以下动作**必须在同一数据库事务内完成**（锁顺序 project → task）：
+
+1. **取消非终态任务**：项目内所有处于 `open`/`offered`/`accepted`/`pending_authorization`/`authorized`/`in_progress`/`in_review` 的任务按 C-01 `cancel` 迁移到 `cancelled`：当前 `offered`/`accepted` 的 acceptance 置 `superseded`、清空 `assignee`、写入 `task.cancelled` outbox 事件（`reason = "project archived"`）。
+2. **撤销执行授权**：项目内所有 `pending`/`approved` 的 `TaskExecutionAuthorization` 置为 `revoked` 并记录 `revoked_at`、`state_version` 递增；即使其关联任务已是终态，残留 pending/approved 授权也不允许存活。
+3. **取消活跃 worker Run**：项目内非终态 worker Run 必须通过 Run 取消路径（B 拥有的 Run 生命周期，不直接改 Run 表）一并取消。实现说明：`runtime.runs` 表归 B 且尚未在控制面落地前，C 侧先保证第 1、2 步（取消关联任务并撤销授权）与第 5 步守卫拒绝，Run 行的取消由 B 接入后补齐联调。
+4. **写状态与审计**：项目 `status` 改为 `archived`，追加一条 `project.archived` 审计事件（`metadata` 含 `cancelled_tasks`）。项目归档不新增 `project.*` 领域事件类型——活跃任务取消已由 `task.cancelled` 事件承载，授权失效由授权状态查询保证。
+5. **立即生效的 Guard 拒绝**：提交后，一切针对该项目的新建任务、发 offer、受理、授权批准、启动 worker Run 必须被拒绝（与 `authorization.md` §4 的 Guard 实时计算要求一致）。
+
+### 9.4 状态 × 操作守卫矩阵
+
+| 操作 | `active` | `archived` |
+|---|---|---|
+| 读项目详情 / 成员列表 / 项目审计 | 允许（项目成员 / owner 或 admin） | 允许（同左，只读保留） |
+| 项目内知识检索 | 允许（按知识 ACL） | 允许（历史知识只读检索） |
+| 改 `name` / `description` | 允许（owner/admin） | 允许（owner/admin，作归档备注） |
+| 改 `settings`（TTL 等） | 允许（owner/admin） | 409 `state_conflict` |
+| 新增成员 / 改角色 / 移除成员 | 允许（owner/admin；受最后 owner/admin、成员责任保护约束） | 409 `state_conflict` |
+| 绑定 / 更换 manager | 允许（owner/admin，且调用者拥有目标 Agent；原子替换） | 409 `state_conflict`（C-03 落地绑定后强制） |
+| 知识挂载新增 / 修改 / 撤销 | 允许（owner/admin 或知识管理员） | 409（C-08/C-10 落地挂载接口后强制） |
+| 新建任务 / 发 offer / 受理 / 授权决定 / 启动 Run | 允许（按 Task 状态机与 Guard 校验） | 409（项目 Guard 拒绝） |
+| 归档项目（`status = "archived"`） | 允许（owner/admin） | 幂等 200 no-op |
+
+### 9.5 成员移除与任务责任（与契约口径一致）
+
+`removeProjectMember`（DELETE `/projects/{project_id}/members/{user_id}`）在 `active` 项目上的行为：
+
+- **自动释放**：该成员当前被 offer 的任务（`status = offered` 且 `assignee` 为该成员）在同一事务中释放——offer 置 `declined`（记 `declined_at`）、清空 assignee、任务回 `open`、写 `task.acceptance_declined` outbox 事件，审计 actor 记执行移除的管理员。
+- **阻断保护**：若成员仍是任何非终态任务的 `human_owner_id`，或是 `accepted`/`in_progress`/`in_review` 任务的当前 `assignee`，移除返回 409（`state_conflict`），调用方须先将任务转派/取消。v0.1 没有自动任务转派命令，状态机不做隐式转派。
+- **并发约束**：移除过程先锁 project 行，再对被释放和被阻断任务加 `FOR UPDATE`（project → task 锁顺序）；`offer_task` 同样先锁 project 行，保证并发受理/发 offer 与移除不产生丢失更新或指向已移除成员的孤儿 offer。
+

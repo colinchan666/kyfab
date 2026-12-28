@@ -187,7 +187,7 @@ User ── Agent (owner_user_id)
 
 ## 7. 生命周期和保留
 
-- 企业/团队归档保留历史；项目归档使活跃 offer/授权失效，阻止新 Run。
-- 用户离开企业/项目时：Worker binding 失效；其创建/负责任务按项目管理员重新分配；manager owner 离开必须先更换 manager。
+- 企业/团队归档保留历史；项目 `archived` 为不可逆终态（回 `active` 为 409）。归档事务内取消全部非终态任务（offer/acceptance 失效）、撤销全部 `pending`/`approved` 执行授权，并通过 Run 取消路径取消活跃 worker Run、阻止一切新 Run；归档后锁定 settings 和成员管理写操作，仅保留只读检索与名称/描述修改。
+- 用户离开企业/项目时：Worker binding 失效；成员移除时其 `offered` 任务自动释放回 `open`，若仍持有未完结任务责任（任一非终态任务的 `human_owner_id`，或 `accepted`/`in_progress`/`in_review` 的当前 `assignee`）则以 409 拒绝移除，须由项目管理员先转派/取消；manager owner 离开必须先更换 manager。
 - 审计、Run 历史、授权记录和消息不可硬删除；按企业数据保留策略归档。
 - 私密个人知识库在用户退出企业后的数据处理需要单独隐私策略；不能默认暴露给企业管理员。

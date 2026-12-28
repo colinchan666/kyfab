@@ -2121,7 +2121,7 @@
         ],
         "operationId": "updateProject",
         "summary": "Update project name, description, or settings",
-        "description": "Requires project admin. Archiving sets status to archived.",
+        "description": "Requires project admin. Archiving sets status to archived and is irreversible (reactivating fails with 409). In the same transaction, archiving cancels non-terminal tasks (superseding current offers/acceptances and emitting task.cancelled) and revokes all pending/approved execution authorizations; active worker Runs are cancelled through the Run lifecycle. After archiving, settings changes and member add/role-change/removal fail with 409; only name and description remain editable. See docs/architecture/state-machines.md section 9.",
         "parameters": [
           {
             "$ref": "#/components/parameters/IdempotencyKey"
@@ -2215,7 +2215,7 @@
         ],
         "operationId": "addProjectMember",
         "summary": "Add a project member",
-        "description": "Requires project admin. Cross-team users must be added explicitly;\nthere is no implicit team-wide project access.\n",
+        "description": "Requires project admin and an active (non-archived) project. Cross-team\nusers must be added explicitly; there is no implicit team-wide project access.\n",
         "parameters": [
           {
             "$ref": "#/components/parameters/IdempotencyKey"
@@ -2275,7 +2275,7 @@
         ],
         "operationId": "updateProjectMember",
         "summary": "Change a project member role",
-        "description": "Requires project admin. A project must retain at least one active\nowner/admin; manager Agent owners must remain project admins while\ntheir binding is active.\n",
+        "description": "Requires project admin and an active (non-archived) project. A project must\nretain at least one active owner/admin; manager Agent owners must remain\nproject admins while their binding is active.\n",
         "parameters": [
           {
             "$ref": "#/components/parameters/IdempotencyKey"
@@ -2325,7 +2325,7 @@
         ],
         "operationId": "removeProjectMember",
         "summary": "Remove a project member",
-        "description": "Requires project admin. Removal invalidates the member's worker\nAgent bindings and reassigns or releases their task responsibility\nper the state machine; the last owner/admin cannot be removed.\n",
+        "description": "Requires project admin and an active (non-archived) project. Removal releases\noffers held by the member: the current offer is declined, the assignee is\ncleared, and the task returns to open (emitting task.acceptance_declined).\nIf the member still holds non-releasable task responsibility — they are the\nhuman owner of any non-terminal task, or the current assignee of an\naccepted, in_progress, or in_review task —\nremoval is rejected with 409 until those tasks are reassigned or cancelled.\nv0.1 has no automatic task-reassignment command; callers must reassign or\ncancel first. Removal invalidates the member's worker Agent bindings.\nThe last owner/admin cannot be removed.\n",
         "parameters": [
           {
             "$ref": "#/components/parameters/IdempotencyKey"
@@ -7779,6 +7779,7 @@
       },
       "ProjectStatus": {
         "type": "string",
+        "description": "Project lifecycle state. `active` is the initial state and accepts normal work.\n`archived` is a terminal state: it cannot return to `active` (409), archiving\ncancels non-terminal tasks and revokes pending/approved execution authorizations\nin the same transaction, and archived projects reject new tasks/offers/\nauthorizations/Runs as well as settings and member-management writes. Only\nreading, name/description edits, and audit history remain available.\n",
         "enum": [
           "active",
           "archived"

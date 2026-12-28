@@ -804,7 +804,7 @@ export interface paths {
         head?: never;
         /**
          * Update project name, description, or settings
-         * @description Requires project admin. Archiving sets status to archived.
+         * @description Requires project admin. Archiving sets status to archived and is irreversible (reactivating fails with 409). In the same transaction, archiving cancels non-terminal tasks (superseding current offers/acceptances and emitting task.cancelled) and revokes all pending/approved execution authorizations; active worker Runs are cancelled through the Run lifecycle. After archiving, settings changes and member add/role-change/removal fail with 409; only name and description remain editable. See docs/architecture/state-machines.md section 9.
          */
         patch: operations["updateProject"];
         trace?: never;
@@ -826,8 +826,8 @@ export interface paths {
         put?: never;
         /**
          * Add a project member
-         * @description Requires project admin. Cross-team users must be added explicitly;
-         *     there is no implicit team-wide project access.
+         * @description Requires project admin and an active (non-archived) project. Cross-team
+         *     users must be added explicitly; there is no implicit team-wide project access.
          */
         post: operations["addProjectMember"];
         delete?: never;
@@ -851,18 +851,25 @@ export interface paths {
         post?: never;
         /**
          * Remove a project member
-         * @description Requires project admin. Removal invalidates the member's worker
-         *     Agent bindings and reassigns or releases their task responsibility
-         *     per the state machine; the last owner/admin cannot be removed.
+         * @description Requires project admin and an active (non-archived) project. Removal releases
+         *     offers held by the member: the current offer is declined, the assignee is
+         *     cleared, and the task returns to open (emitting task.acceptance_declined).
+         *     If the member still holds non-releasable task responsibility — they are the
+         *     human owner of any non-terminal task, or the current assignee of an
+         *     accepted, in_progress, or in_review task —
+         *     removal is rejected with 409 until those tasks are reassigned or cancelled.
+         *     v0.1 has no automatic task-reassignment command; callers must reassign or
+         *     cancel first. Removal invalidates the member's worker Agent bindings.
+         *     The last owner/admin cannot be removed.
          */
         delete: operations["removeProjectMember"];
         options?: never;
         head?: never;
         /**
          * Change a project member role
-         * @description Requires project admin. A project must retain at least one active
-         *     owner/admin; manager Agent owners must remain project admins while
-         *     their binding is active.
+         * @description Requires project admin and an active (non-archived) project. A project must
+         *     retain at least one active owner/admin; manager Agent owners must remain
+         *     project admins while their binding is active.
          */
         patch: operations["updateProjectMember"];
         trace?: never;
@@ -2664,7 +2671,15 @@ export interface components {
             /** @description Present when ok is false. */
             error?: components["schemas"]["McpToolError"];
         };
-        /** @enum {string} */
+        /**
+         * @description Project lifecycle state. `active` is the initial state and accepts normal work.
+         *     `archived` is a terminal state: it cannot return to `active` (409), archiving
+         *     cancels non-terminal tasks and revokes pending/approved execution authorizations
+         *     in the same transaction, and archived projects reject new tasks/offers/
+         *     authorizations/Runs as well as settings and member-management writes. Only
+         *     reading, name/description edits, and audit history remain available.
+         * @enum {string}
+         */
         ProjectStatus: "active" | "archived";
         ProjectSettings: {
             /** @description Offer expiry for newly created offers. */
