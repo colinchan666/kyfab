@@ -78,11 +78,11 @@ Contract pipeline (X-01):
 ```bash
 make protocol-generate   # regenerate OpenAPI/AsyncAPI/JSON Schema/TypeScript
 make protocol-check      # validate sources, fixtures, generated outputs and mock
-make protocol-mock       # stateful A-slice mock at http://127.0.0.1:4010
+make protocol-mock       # stateful contract mock at http://127.0.0.1:4010
 ```
 
 See the [protocol package README](packages/protocol/README.md) for ownership,
-output layout, and the B-19/C-16 shared-contract boundary.
+output layout, and the merged A/B/C contract source.
 
 Real OIDC provider for M1:
 

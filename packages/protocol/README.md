@@ -6,11 +6,12 @@ generated cross-language artifacts.
 > Status: **W2 draft**. The A-owned contract input is complete and mockable,
 > covering A-03 through A-09: auth/session, IAM and enterprise governance,
 > permission decisions, service credentials/Run Token claims, quota policies,
-> notifications, and the shared audit/event envelopes. The C-owned work slice
-> (C-16) and the B-owned agent slice (B-19: agents, project agent directory,
-> runs, tool approvals, gateway/A2A/MCP component contracts) are merged, so
-> the W2 contract cut is complete pending review. W4 freeze follows the
-> M1 PoC. Contract changes follow the change-control process in the
+> notifications, and the shared audit/event envelopes. The C-owned work
+> surface (C-16) and the B-owned agent surface (B-19: agents, project agent
+> directory, runs, tool approvals, gateway/A2A/MCP component contracts) are
+> merged into the single contract source, so the W2 contract cut is complete
+> pending review. W4 freeze follows the M1 PoC. Contract changes follow the
+> change-control process in the
 > [development standards](../../docs/engineering/development-standards.md).
 
 The normative semantic source is [interface contracts](../../docs/architecture/interface-contracts.md).
@@ -51,7 +52,7 @@ domain-event envelope.
 | [`scripts/fake_agent_node.py`](scripts/fake_agent_node.py) | Fake gateway-side agent node adapter producing schema-valid frames with monotonic run event seqs, idempotent command acks, and the worker-lease authorization guard |
 
 There is deliberately no public run-creation endpoint: worker runs are created
-by the control plane after human execution-authorization approval (C slice)
+by the control plane after human execution-authorization approval (C surface)
 and scheduler runs under the manager role; the gateway lease is the only node
 start entry point.
 
@@ -89,7 +90,7 @@ generation step runs through the `@kyfab/protocol` pnpm workspace package.
 
 ## Shared contract boundary (A ↔ B/C)
 
-B-19 and C-16 are **peer domain contract slices**, not implementation
+B-19 and C-16 are **peer domain surfaces**, not implementation
 dependencies on A-04/A-05/A-06. They keep their independent development
 schedule and can use X-01 mocks while A implements its modules.
 
@@ -100,10 +101,11 @@ They do consume A-owned shared contract pieces published by X-01:
 - pagination (`limit`, `cursor`, `items`, `next_cursor`) and `Idempotency-Key`;
 - the common domain-event envelope (and later audit/outbox helpers).
 
-B/C slices should `$ref` the A-generated JSON Schemas (or copy the published
-component reference in the source contract) rather than define a second
-“almost the same” envelope. This is a dependency on **X-01 contract artifacts**,
-not on A's implementation tasks. X-01 owns the cut and reviews all slices.
+In the merged source, the B/C surfaces reference the shared components
+owned by the A surface in the same `openapi.yaml` rather than define a
+second “almost the same” envelope. This is a dependency on **X-01
+contract artifacts**, not on A's implementation tasks. X-01 owns the
+cut and reviews all surfaces.
 
 ## Included mock behavior
 

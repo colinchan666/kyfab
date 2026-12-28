@@ -125,16 +125,16 @@ def _owner_uri_segment(owner: str) -> str:
 def _load_openapi_sources() -> tuple[
     list[tuple[Path, dict[str, Any]]], list[tuple[Path, dict[str, Any]]]
 ]:
-    """Load OpenAPI sources and resolve cross-slice component references.
+    """Load OpenAPI sources and verify component-reference self-containment.
 
-    A slice referencing a component owned by another slice uses a plain
-    #/components/... ref. This step injects the owning definition into the
-    referencing document so every bundle is self-contained and
-    standalone-valid; slices never redefine shared components themselves.
+    The merged contract is the single source, so every #/components/... ref
+    must resolve inside the same document. The resolution loop below stays
+    as a self-containment check (it would inject nothing on a self-contained
+    document but raises on any unresolved reference).
 
-    Returns (raw_sources, resolved_sources): the raw documents define the
-    per-slice schema pool (shared components belong only to their owner),
-    while the resolved documents are validated and emitted as bundles.
+    Returns (raw_sources, resolved_sources): both are single-entry lists for
+    the merged source; raw is the untouched document and resolved is the
+    validated, emitted bundle.
     """
 
     raw = [(path, _load_yaml(path)) for path in OPENAPI_SOURCES]
