@@ -2471,7 +2471,7 @@ export interface components {
             type: "command.ack";
             payload?: components["schemas"]["GatewayCommandAck"];
         };
-        /** @description node.hello payload; registers or reconnects a runtime with a one-time registration token or node credential. */
+        /** @description node.hello payload; registers or reconnects a runtime. First registration carries the one-time registration_token; reconnects carry the node_credential plus the runtime_id it was issued for. Exactly one of the two credential fields must be present. */
         GatewayNodeHello: {
             node_name: string;
             dsh_version: string;
@@ -2481,13 +2481,24 @@ export interface components {
             max_concurrent_runs: number;
             /** @description Runs in flight at (re)connect; the control plane reconciles them with leases and event seqs. */
             active_run_ids: string[];
+            /** @description One-time runtime registration token (first registration only); never logged, never stored in the clear. */
+            registration_token?: string;
+            /** @description Node credential for reconnects (mutually exclusive with registration_token). */
+            node_credential?: string;
+            /**
+             * Format: uuid
+             * @description The runtime the node_credential was issued for; required on reconnect.
+             */
+            runtime_id?: string;
         };
-        /** @description node.welcome payload; the control plane resumes or creates the runtime and returns pacing. */
+        /** @description node.welcome payload; the control plane resumes or creates the runtime and returns pacing. On first registration the welcome also carries the issued node credential (shown once, never logged). */
         GatewayNodeWelcome: {
             /** Format: uuid */
             runtime_id: string;
             heartbeat_interval_seconds: number;
             lease_ttl_seconds: number;
+            /** @description Issued on first registration only; the node persists it and uses it for reconnects. */
+            node_credential?: string;
         };
         /** @description node.heartbeat payload; carries the current lease scope and load. */
         GatewayNodeHeartbeat: {
