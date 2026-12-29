@@ -29,6 +29,8 @@ export type {
   RunFailedPayload,
   RunCancelledPayload,
   RunDriver,
+  A2AMessage,
+  MessageDeliverPayload,
 } from "./bridge-session.ts";
 export { GatewayTransport } from "./gateway-transport.ts";
 export type {

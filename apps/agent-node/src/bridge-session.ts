@@ -104,6 +104,29 @@ export interface RunCancelledPayload {
   reason: string | null;
 }
 
+/**
+ * Contract A2AMessage (minimal subset the bridge consumes for
+ * message.deliver — B-13 minimal / X-02 minimal A2A loop).
+ */
+export interface A2AMessage {
+  message_id: string;
+  project_id: string;
+  task_id?: string | null;
+  from: { type: "agent" | "system"; id: string };
+  to: { type: "agent"; id: string };
+  type: string;
+  protocol_version?: number;
+  correlation_id?: string | null;
+  idempotency_key?: string | null;
+  created_at?: string;
+  payload?: unknown;
+}
+
+/** Contract GatewayMessageDeliver payload. */
+export interface MessageDeliverPayload {
+  message: A2AMessage;
+}
+
 let messageCounter = 0;
 
 function nextMessageId(): string {
@@ -168,6 +191,13 @@ export class BridgeSession {
   private readonly activeRuns = new Set<string>();
   /** run_id -> cancel reason recorded from a run.cancel command (IND-04). */
   private readonly cancelReasons = new Map<string, string>();
+  /**
+   * message_id -> the delivered A2A message (B-13 minimal: the node's
+   * inbox record). Pruned with the command retention window.
+   */
+  private readonly deliveredMessages = new Map<string, A2AMessage>();
+  /** message_id -> the command that delivered it (retention pruning). */
+  private readonly messageCommandIds = new Map<string, string>();
 
   constructor(
     driver: RunDriver,
@@ -208,6 +238,14 @@ export class BridgeSession {
     this.ackedCommands.delete(commandId);
     this.commandFingerprints.delete(commandId);
     this.executedLeases.delete(commandId);
+    // The inbox record for this command's message leaves the dedup
+    // window with it (minimal inbox; full TTL semantics is B-13 proper).
+    for (const [messageId, messageIdCommandId] of this.messageCommandIds) {
+      if (messageIdCommandId === commandId) {
+        this.deliveredMessages.delete(messageId);
+        this.messageCommandIds.delete(messageId);
+      }
+    }
   }
 
   private reportProtocolError(message: string): void {
@@ -446,6 +484,54 @@ export class BridgeSession {
   }
 
   /**
+   * Handle a server-originated message.deliver (B-13 minimal): record
+   * the A2A message into the node's inbox and ack ok. Duplicate
+   * command ids replay the ack via ackCommand without re-recording;
+   * a malformed payload is rejected with invalid_payload. Full inbox
+   * semantics (TTL, offline replay, subscription matching) are the
+   * formal B-13 scope (W11–19).
+   */
+  handleMessageDeliver(frame: GatewayFrame): void {
+    const commandId = commandIdOf(frame);
+    if (commandId === null) {
+      this.reportProtocolError("message.deliver without command_id: refused (GatewayCommandAck requires a non-empty command_id)");
+      return;
+    }
+    const payload = frame.payload as unknown as Partial<MessageDeliverPayload>;
+    const message = payload?.message;
+    if (
+      typeof message !== "object" ||
+      message === null ||
+      typeof message.message_id !== "string" ||
+      message.message_id.length === 0 ||
+      typeof message.to !== "object" ||
+      typeof message.to?.id !== "string"
+    ) {
+      this.callbacks.sendFrame(this.ackCommand(commandId, "rejected", "invalid_payload"));
+      return;
+    }
+    const fingerprint = JSON.stringify(message);
+    const conflict = this.commandGuard(commandId, fingerprint);
+    if (conflict !== null) {
+      this.callbacks.sendFrame(this.conflictAck(commandId));
+      return;
+    }
+    if (this.ackedCommands.has(commandId)) {
+      // Same command replayed: the ack replays, no second record.
+      this.callbacks.sendFrame(this.ackCommand(commandId, "ok"));
+      return;
+    }
+    this.deliveredMessages.set(message.message_id, message as A2AMessage);
+    this.messageCommandIds.set(message.message_id, commandId);
+    this.callbacks.sendFrame(this.ackCommand(commandId, "ok"));
+  }
+
+  /** Delivered A2A messages recorded in this session (test surface). */
+  get deliveredMessageIds(): string[] {
+    return [...this.deliveredMessages.keys()];
+  }
+
+  /**
    * Dispatch a server-originated command frame. Unknown command types
    * are rejected with their ack rather than silently dropped; commands
    * whose command_id is missing or empty are refused without an ack
@@ -458,6 +544,9 @@ export class BridgeSession {
         return;
       case "run.cancel":
         await this.handleCancel(frame);
+        return;
+      case "message.deliver":
+        this.handleMessageDeliver(frame);
         return;
       default: {
         const commandId = commandIdOf(frame);

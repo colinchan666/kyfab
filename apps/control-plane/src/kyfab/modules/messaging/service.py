@@ -156,7 +156,10 @@ async def dispatch_message_deliver(
     row.delivered_at = _now()
     row.delivery_command_id = command_id
     await session.flush()
-    frame = _message_frame(command_id, {"message": message_payload})
+    # The frame payload is the A2A message itself (contract:
+    # GatewayMessageDeliver.payload.message == A2AMessage) — not
+    # re-wrapped in a "message" envelope.
+    frame = _message_frame(command_id, message_payload)
     if connection is not None:
         await connection.send_frame(frame)
     return frame

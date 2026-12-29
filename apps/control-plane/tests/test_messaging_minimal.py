@@ -152,6 +152,11 @@ async def test_message_deliver_dispatches_once_and_marks_delivered() -> None:
     assert frame["type"] == "message.deliver"
     assert frame["command_id"]
     assert sent and sent[0]["type"] == "message.deliver"
+    # Contract shape (GatewayMessageDeliver): the payload message is
+    # the A2AMessage itself, not double-nested (REV-02 regression).
+    assert sent[0]["payload"]["message"]["message_id"] == str(row.message_id)
+    assert sent[0]["payload"]["message"]["to"]["id"] == TO_AGENT
+    assert "message" not in sent[0]["payload"]["message"]
     assert row.delivered_at is not None
     assert row.delivery_command_id == frame["command_id"]
 
