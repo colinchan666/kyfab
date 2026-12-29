@@ -48,6 +48,8 @@ C 的独立测试方式：使用 fake IAM/权限、fake Agent/Run/结果回写�
 | **C-15** | **C 域隔离和安全测试** | 无授权 Run 前置状态、manager 自派/审批拒绝、成员移除级联、任务越权、个人 KB 隔离、知识 ACL、跨企业/项目/团队、并发版本；纳入 X-04 | C-01、C-02、C-06、C-10 | W6–21 |
 | **C-16** | **C 域契约和文档** | 任务、受理、授权、知识、产物和领域事件 schema；mock 数据、字段说明、生成物校验和示例；W2 供 B/D 使用，W4 随 X-01 冻结 | — | W1–2 |
 
+> **C-02 跨任务待闭合跟踪项**：manager binding 真实创建与所有权校验（C-03 + B-02/B-03）、成员移除 worker binding 失效与 manager-owner 保护（B-03 + C）、归档取消活跃 worker Run 与 Run 创建 Guard（B-10 + C-15/X-04）的当前基线和闭合验收条件，统一登记在 [state-machines.md §9.6](../../architecture/state-machines.md#96-跨任务依赖与待闭合项开放跟踪记录)。C-02 未声称这三项已完成。
+
 ## 4. 跨角色任务中的责任
 
 完整的 X 任务验收标准见[总览第 5 节](../phase1-work-breakdown.md)。C 的承诺如下：

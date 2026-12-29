@@ -23,15 +23,15 @@
 ```json
 {
   "error": {
-    "code": "task_version_conflict",
+    "code": "state_conflict",
     "message": "Task state changed; refresh and retry.",
-    "details": {"current_version": 5},
+    "details": {"expected_version": 4, "current": 5},
     "request_id": "req_..."
   }
 }
 ```
 
-至少约定以下错误码：`validation_failed`、`unauthenticated`、`forbidden`、`not_found`、`version_conflict`、`state_conflict`、`idempotency_conflict`、`quota_exceeded`、`rate_limited`、`dependency_unavailable`、`internal_error`。HTTP 状态映射：400/401/403/404/409/429/503/500。
+至少约定以下错误码：`validation_failed`、`unauthenticated`、`forbidden`、`not_found`、`state_conflict`、`idempotency_conflict`、`quota_exceeded`、`rate_limited`、`dependency_unavailable`、`internal_error`。HTTP 状态映射：400/401/403/404/409/429/503/500。乐观并发版本冲突（`expected_version` 与 `state_version` 不匹配）统一返回 409 `state_conflict`，不另设 `version_conflict`。
 
 ### 1.2 Actor
 
@@ -106,19 +106,19 @@
 | `DELETE` | `/projects/{project_id}/agents/{binding_id}` | 移除 worker | owner 或项目管理员；manager 只能通过 manager 替换接口移除 |
 | `PUT` | `/projects/{project_id}/manager-agent` | 替换项目调度 Agent | 项目管理员；新 Agent 必须属于该管理员 |
 
-项目创建请求同时创建 manager binding，详见 4.2。没有项目级全局 Agent 搜索接口；没有企业级 Agent 注册中心接口。
+项目创建请求在目标态同时创建 manager binding（C-03/B-03 绑定落表后生效；C-02 阶段仅存预留引用，见 §3.3 落地节奏与 `state-machines.md` §9.6），详见 4.2。没有项目级全局 Agent 搜索接口；没有企业级 Agent 注册中心接口。
 
 ### 3.3 项目、成员、知识挂载和审计
 
 | Method | Path | 作用 | 主要 actor |
 |---|---|---|---|
-| `POST` | `/teams/{team_id}/projects` | 创建项目并绑定 manager Agent | 团队内允许创建项目的用户；成为项目 owner/admin |
+| `POST` | `/teams/{team_id}/projects` | 创建项目并绑定 manager Agent（C-03 起同事务建真实 binding；C-02 返回预留 `manager_binding_id`） | 团队内允许创建项目的用户；成为项目 owner（角色 `owner`） |
 | `GET` | `/projects/{project_id}` | 项目详情与设置 | 项目成员 |
-| `PATCH` | `/projects/{project_id}` | 项目名称/描述/设置；归档置 `archived` | 项目管理员 |
+| `PATCH` | `/projects/{project_id}` | 项目名称/描述/设置；须带 `expected_version`（不匹配 409 `state_conflict`，真实变更递增 `state_version`，重复归档匹配版本时幂等 200 不递增）；归档不可逆（回 active 409），本地事务取消全部非终态任务并撤销 pending/approved 授权，活跃 worker Run 由 B-10 异步幂等取消；归档后任务命令/offer/受理/授权决定/启动 Run 与改 settings、成员写操作均 409，仅 name/description 可改 | 项目管理员 |
 | `GET` | `/projects/{project_id}/members` | 项目成员 | 项目成员 |
-| `POST` | `/projects/{project_id}/members` | 添加项目成员 | 项目管理员；跨团队成员需显式添加 |
-| `PATCH` | `/projects/{project_id}/members/{user_id}` | 修改项目角色；须保留至少一名 active owner/admin，manager Agent 所有者在其绑定存续期间必须保持管理员 | 项目管理员 |
-| `DELETE` | `/projects/{project_id}/members/{user_id}` | 移除项目成员；失效其 worker Agent 绑定并按状态机转移/释放其任务责任，不能移除最后一个 owner/admin | 项目管理员 |
+| `POST` | `/projects/{project_id}/members` | 添加项目成员（归档项目 409） | 项目管理员；跨团队成员需显式添加 |
+| `PATCH` | `/projects/{project_id}/members/{user_id}` | 修改项目角色（归档项目 409）；须保留至少一名 active owner/admin；manager Agent 所有者在其绑定存续期间必须保持管理员（后者随 B-03 绑定表落地后强制） | 项目管理员 |
+| `DELETE` | `/projects/{project_id}/members/{user_id}` | 移除项目成员（归档项目 409）；offered 自动释放回 open，仍持未完结任务责任（非终态 human_owner 或 accepted/in_progress/in_review assignee）则 409，不能移除最后一个 owner/admin；失效其 worker Agent 绑定（随 B-03 绑定表落地后执行） | 项目管理员 |
 | `GET` | `/projects/{project_id}/audit-events` | 项目动作审计 | 项目管理员 |
 | `POST` | `/projects/{project_id}/knowledge-mounts` | 挂载企业/团队知识集合 | 项目管理员或知识管理员（按目标权限） |
 | `PATCH` | `/projects/{project_id}/knowledge-mounts/{mount_id}` | 切换 latest/pinned 或快照 | 项目管理员/知识管理员 |
@@ -130,6 +130,8 @@
 - manager binding 的 role 为 `manager`，同事务创建；
 - 当前项目不存在其他 active manager；
 - manager 不能同时被创建为 worker。
+
+落地节奏：C-02 先持久化三个 manager 引用预留列（`manager_binding_id` 为预留主键，**尚未创建真实 binding 行**），`agent.project_agent_bindings` 与 B-02 Agent 表就绪后由 C-03 调用 B-03 绑定服务同事务创建真实 binding（新创建项目沿用预留 `manager_binding_id`；C-03 前的存量预留项目走 C-03 补绑方案）并强制上述规则。跨任务开放项与验收条件见 `state-machines.md` §9.6。
 
 ### 3.4 Task 与执行授权
 
@@ -151,7 +153,7 @@
 | `POST` | `/projects/{project_id}/tasks/{task_id}/comments` | 发表评论/人工意见 | 项目成员；Agent 走消息/工具，不冒充用户评论 |
 | `GET` | `/projects/{project_id}/tasks/{task_id}/comments` | 评论列表 | 项目成员 |
 
-所有命令都带 `expected_version`；状态迁移成功后返回最新 Task。仅人工用户能调用审批/验收/取消命令；Agent 通过 A2A 消息表达受理、拒绝或进度，不能调用这些人类命令。人工 `submit` 与 worker Run 完成驱动同一服务端状态迁移。Run 与工具审批接口归 B 切片（B-19），C 域只在 Task 状态上记录 Run 引用。
+所有命令都带 `expected_version`；状态迁移成功后返回最新 Task。仅人工用户能调用审批/验收/取消命令；Agent 通过 A2A 消息表达受理、拒绝或进度，不能调用这些人类命令。人工 `submit` 与 worker Run 完成驱动同一服务端状态迁移。Run 与工具审批接口的**契约 schema 归 B-19**，而 **worker Run 的运行时创建与取消执行归 B-10**（Run 取消路径与编排见 `state-machines.md` §9.3），C 域只在 Task 状态上记录 Run 引用并处理 `run_started` 等任务状态回写。
 
 ### 3.5 Run、工具审批和收件箱
 
@@ -257,7 +259,7 @@ Idempotency-Key: 8c3f...
 }
 ```
 
-`201 Created` 返回项目、manager binding、项目角色和初始资源摘要。创建者成为项目 owner/admin。`manager_agent_id` 由调用者拥有；不能把 manager 绑定给其他所有者的 Agent。
+`201 Created` 返回 `ProjectCreateResponse`（字段为 `project`、`manager_binding_id`、`membership`），其中创建者项目角色在 `membership.role` 中为 `owner`。目标态（C-03/B-03 绑定落表后）`manager_binding_id` 指向同事务创建的真实 manager binding 行；C-02 阶段它是预留标识（落地节奏见 §3.3）。`manager_agent_id` 必须由调用者拥有（C-03 落真实绑定时校验）；不能把 manager 绑定给其他所有者的 Agent。
 
 创建 Agent 和首个版本的请求示例：
 
@@ -424,11 +426,13 @@ POST /api/v1/projects/{project_id}/execution-authorizations/{authorization_id}/d
 | `task.review_approved` | 人工验收通过 | `task_id`、`reviewed_by` |
 | `task.review_returned` | 人工验收退回 | `task_id`、`reviewed_by`、`reason` |
 | `task.execution_failed` | worker Run 失败/失联 | `task_id`、`run_id`、`failure_code` |
-| `task.cancelled` | 人工取消 | `task_id`、`cancelled_by` |
+| `task.cancelled` | 人工取消或项目归档取消非终态任务 | `task_id`、`reason`（项目归档取消时为 `"project archived"`）、`acceptance_id` / `authorization_id`（如有） |
 | `run.created` / `run.started` | Run 生命周期 | `run_id`、`kind`、`task_id`/`authorization_id`、`runtime_id` |
 | `run.completed` / `run.failed` / `run.lost` | Run 终态 | `run_id`、`failure_code`、`ended_at` |
 | `message.delivered` / `message.failed` | 消息投递 | `message_id`、`recipient_agent_id`、`status` |
 | `knowledge.mounted` / `knowledge.revoked` | 项目知识挂载 | `project_id`、`mount_id`、`collection_id` |
+
+注：上表只列关键提示字段；Task 事件的正式 `data` 字段集以 `packages/protocol/contracts/openapi/openapi.yaml` 的 `TaskEventData`（`additionalProperties: false`）为准。操作者身份统一由公共 envelope 的 `actor`（`type` + `id`）承载，不在单个事件的 `data` 里另设 `cancelled_by` 之类的专用字段。
 
 事件消费者必须以 `event_id` 去重，以 `subject` 重新读取当前资源；不能只靠事件里的快照做授权决策。领域事件不包含模型提示全文、Git 凭据或未脱敏的日志。
 

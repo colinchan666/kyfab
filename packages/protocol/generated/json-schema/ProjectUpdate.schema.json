@@ -35,6 +35,7 @@
     },
     "ProjectStatus": {
       "type": "string",
+      "description": "Project lifecycle state. `active` is the initial state and accepts normal work.\n`archived` is a terminal state: it cannot return to `active` (409), archiving\ncancels non-terminal tasks and revokes pending/approved execution authorizations\nin the same transaction, and archived projects reject new tasks/offers/\nauthorizations/Runs as well as settings and member-management writes. Only\nreading, name/description edits, and audit history remain available.\n",
       "enum": [
         "active",
         "archived"
@@ -43,8 +44,16 @@
     "ProjectUpdate": {
       "type": "object",
       "additionalProperties": false,
-      "minProperties": 1,
+      "minProperties": 2,
+      "required": [
+        "expected_version"
+      ],
       "properties": {
+        "expected_version": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Last observed project state_version; mismatch returns 409 state_conflict."
+        },
         "name": {
           "type": "string",
           "minLength": 1,

@@ -89,7 +89,7 @@ User ── Agent (owner_user_id)
 
 | 实体 | 关键字段 | 约束/说明 |
 |---|---|---|
-| `work.projects` | `id`、`enterprise_id`、`team_id`、`name`、`description`、`status`、`settings`、`created_by_user_id`、`created_at`、`updated_at` | 必须属于同企业团队；status 为 active/archived |
+| `work.projects` | `id`、`enterprise_id`、`team_id`、`name`、`description`、`status`、`state_version`、`settings`、`created_by_user_id`、`created_at`、`updated_at` | 必须属于同企业团队；status 为 active/archived，归档不可逆（`archived → active` 禁止，409）；`state_version` 初始 1，`PATCH` 带 `expected_version`，不匹配 409 `state_conflict`，仅真实变更递增。C-02 起另带 `manager_agent_id`、`manager_agent_version_id`、`manager_binding_id` 三个 manager 引用预留列（无外键，尚未建真实 binding 行）：绑定行在 `agent.project_agent_bindings`（表与领域服务归 B），C-03 落真实 binding 行时沿用 `manager_binding_id` 作为该 binding 主键（存量预留项目按 C-03 补绑方案处理，见 state-machines.md §9.6） |
 | `work.project_members` | `id`、`enterprise_id`、`project_id`、`user_id`、`role`、`created_at` | 唯一 `(project_id, user_id)`；role 为 owner/admin/member/viewer；至少一个 owner/admin |
 | `work.tasks` | `id`、`enterprise_id`、`project_id`、`parent_task_id`、`human_owner_id`、`created_by_type`、`created_by_id`、`assignee_type`、`assignee_id`、`title`、`description`、`status`、`state_version`、`offer_expires_at`、`created_at`、`updated_at` | `human_owner_id` 必填且为项目成员；status 见 Task 状态机；`created_by` 为用户或 manager Agent；assignee 为用户或 worker Agent |
 | `work.task_acceptances` | `id`、`enterprise_id`、`project_id`、`task_id`、`actor_type`、`actor_id`、`mode`、`status`、`offered_at`、`expires_at`、`accepted_at`、`declined_at`、`reason`、`created_at`、`updated_at` | 当前 `offered`/`accepted` 每个任务最多一条；mode 为 auto/manual；历史记录保留 |
@@ -178,7 +178,7 @@ User ── Agent (owner_user_id)
 
 ## 6. 事务边界和一致性
 
-- 创建项目 + 项目管理员成员 + 调度 Agent binding 必须同一事务完成；不能产生没有 manager 的 active 项目。
+- 创建项目 + 项目管理员成员 + 调度 Agent binding 必须同一事务完成；不能产生没有 manager 的 active 项目。（目标态规则，C-03 落真实绑定后强制；C-02 阶段先持久化项目、`role=owner` 成员行与 manager 预留引用，跨任务闭合条件见 `state-machines.md` §9.6 OI-1。）
 - 任务状态迁移、`state_version` 递增、当前 acceptance/authorization 变更和 outbox 写入同一事务。
 - 工作 Run 创建与授权批准必须可以追溯；创建成功后才发 `run.created`。
 - 成员移出项目、binding 失效、任务释放/重新分配、授权作废和 worker Run 取消需要按一个业务用例处理，不能在客户端分多次“猜测”状态。
@@ -187,7 +187,7 @@ User ── Agent (owner_user_id)
 
 ## 7. 生命周期和保留
 
-- 企业/团队归档保留历史；项目归档使活跃 offer/授权失效，阻止新 Run。
-- 用户离开企业/项目时：Worker binding 失效；其创建/负责任务按项目管理员重新分配；manager owner 离开必须先更换 manager。
+- 企业/团队归档保留历史；项目 `archived` 为不可逆终态（回 `active` 为 409）。归档事务内取消全部非终态任务（offer/acceptance 失效）、撤销全部 `pending`/`approved` 执行授权，并通过 Run 取消路径取消活跃 worker Run、阻止一切新 Run；归档后锁定 settings 和成员管理写操作，仅保留只读检索与名称/描述修改。
+- 用户离开企业/项目时：Worker binding 失效；成员移除时其 `offered` 任务自动释放回 `open`，若仍持有未完结任务责任（任一非终态任务的 `human_owner_id`，或 `accepted`/`in_progress`/`in_review` 的当前 `assignee`）则以 409 拒绝移除，须由项目管理员先转派/取消；manager owner 离开必须先更换 manager。
 - 审计、Run 历史、授权记录和消息不可硬删除；按企业数据保留策略归档。
 - 私密个人知识库在用户退出企业后的数据处理需要单独隐私策略；不能默认暴露给企业管理员。

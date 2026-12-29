@@ -2029,7 +2029,7 @@
         ],
         "operationId": "createProject",
         "summary": "Create a project and bind its manager Agent",
-        "description": "Creates the project, the creator's project membership (owner), and\nthe manager Agent binding in one transaction. The caller must own\nthe referenced manager Agent; the binding details are owned by the\nB slice. There is no API to create a project without a manager\nbinding.\n",
+        "description": "Creates the project and the creator's project membership (role=owner)\nin one transaction. Target contract (once C-03 lands with B-02/B-03):\nthe manager Agent binding row is also created in the same transaction\nand the caller's ownership of manager_agent_id is verified; the binding\ndetails are owned by the B slice and there is no API to create a project\nwithout a manager binding. In the C-02 baseline, manager reference\ncolumns and a reserved manager_binding_id are persisted instead (no\nbinding row exists yet); C-03 creates the real binding adopting that ID\nfor post-C-03 projects and backfills pre-existing ones. See\ndocs/architecture/state-machines.md section 9.6 (OI-1).\n",
         "parameters": [
           {
             "$ref": "#/components/parameters/TeamId"
@@ -2050,7 +2050,7 @@
         },
         "responses": {
           "201": {
-            "description": "Project created with manager binding and creator membership",
+            "description": "ProjectCreateResponse (project, manager_binding_id, membership with role=owner); manager_binding_id is a real binding ID from C-03 onward and a reserved placeholder ID in the C-02 baseline",
             "content": {
               "application/json": {
                 "schema": {
@@ -2121,7 +2121,7 @@
         ],
         "operationId": "updateProject",
         "summary": "Update project name, description, or settings",
-        "description": "Requires project admin. Archiving sets status to archived.",
+        "description": "Requires project admin. expected_version must match Project.state_version\n(mismatch fails with 409 state_conflict); state_version increments on each\nreal change, while a repeat-archive no-op returns 200 without bumping it.\nArchiving sets status to archived and is irreversible (reactivating fails\nwith 409 state_conflict). In one local database transaction it cancels\nnon-terminal tasks (superseding current offers/acceptances and emitting\ntask.cancelled with reason=\"project archived\"), revokes all pending/approved\nexecution authorizations, writes audit, and increments state_version.\nActive worker Runs are NOT cancelled inside this DB transaction: B's Run\nlifecycle (B-10) cancels them asynchronously and idempotently through the\nRun cancellation path. After archiving, task creation, offers, accepts,\nauthorization decisions, human start, run_started, settings changes, and\nmember add/role-change/removal fail with 409; only name and description\nremain editable. See docs/architecture/state-machines.md section 9.\n",
         "parameters": [
           {
             "$ref": "#/components/parameters/IdempotencyKey"
@@ -2215,7 +2215,7 @@
         ],
         "operationId": "addProjectMember",
         "summary": "Add a project member",
-        "description": "Requires project admin. Cross-team users must be added explicitly;\nthere is no implicit team-wide project access.\n",
+        "description": "Requires project admin and an active (non-archived) project. Cross-team\nusers must be added explicitly; there is no implicit team-wide project access.\n",
         "parameters": [
           {
             "$ref": "#/components/parameters/IdempotencyKey"
@@ -2275,7 +2275,7 @@
         ],
         "operationId": "updateProjectMember",
         "summary": "Change a project member role",
-        "description": "Requires project admin. A project must retain at least one active\nowner/admin; manager Agent owners must remain project admins while\ntheir binding is active.\n",
+        "description": "Requires project admin and an active (non-archived) project. A project must\nretain at least one active owner/admin (enforced now). Manager Agent owners\nmust remain project admins while their binding is active; that binding-owner\ncheck is enforced once the B-03 binding table/contract is available.\n",
         "parameters": [
           {
             "$ref": "#/components/parameters/IdempotencyKey"
@@ -2325,7 +2325,7 @@
         ],
         "operationId": "removeProjectMember",
         "summary": "Remove a project member",
-        "description": "Requires project admin. Removal invalidates the member's worker\nAgent bindings and reassigns or releases their task responsibility\nper the state machine; the last owner/admin cannot be removed.\n",
+        "description": "Requires project admin and an active (non-archived) project. Removal releases\noffers held by the member: the current offer is declined, the assignee is\ncleared, and the task returns to open (emitting task.acceptance_declined).\nIf the member still holds non-releasable task responsibility — they are the\nhuman owner of any non-terminal task, or the current assignee of an\naccepted, in_progress, or in_review task —\nremoval is rejected with 409 until those tasks are reassigned or cancelled.\nv0.1 has no automatic task-reassignment command; callers must reassign or\ncancel first. The last owner/admin cannot be removed. Worker Agent binding\ninvalidation runs through the B-03 binding contract once\nagent.project_agent_bindings lands (tracked cross-slice open item; task\nrelease/blocking is enforced now).\n",
         "parameters": [
           {
             "$ref": "#/components/parameters/IdempotencyKey"
@@ -7779,6 +7779,7 @@
       },
       "ProjectStatus": {
         "type": "string",
+        "description": "Project lifecycle state. `active` is the initial state and accepts normal work.\n`archived` is a terminal state: it cannot return to `active` (409), archiving\ncancels non-terminal tasks and revokes pending/approved execution authorizations\nin the same transaction, and archived projects reject new tasks/offers/\nauthorizations/Runs as well as settings and member-management writes. Only\nreading, name/description edits, and audit history remain available.\n",
         "enum": [
           "active",
           "archived"
@@ -7823,6 +7824,7 @@
           "team_id",
           "name",
           "status",
+          "state_version",
           "settings",
           "created_by_user_id",
           "created_at",
@@ -7855,6 +7857,11 @@
           },
           "status": {
             "$ref": "#/components/schemas/ProjectStatus"
+          },
+          "state_version": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Optimistic concurrency version; increments on each real project change."
           },
           "settings": {
             "$ref": "#/components/schemas/ProjectSettings"
@@ -7894,7 +7901,7 @@
           "manager_agent_id": {
             "type": "string",
             "format": "uuid",
-            "description": "Manager Agent owned by the caller; binding details are owned by the B slice."
+            "description": "Manager Agent owned by the caller (ownership verified when C-03 persists the binding with B-03); binding details are owned by the B slice."
           },
           "manager_agent_version_id": {
             "type": "string",
@@ -7920,7 +7927,7 @@
           "manager_binding_id": {
             "type": "string",
             "format": "uuid",
-            "description": "Identifier of the manager binding created in the same transaction; the full binding schema is owned by the B slice."
+            "description": "Reserved manager binding identifier persisted on the project row. Until C-03/B-03 persist agent.project_agent_bindings, no binding row exists yet and this is only a reserved identifier. Once C-03 lands, new projects create the binding row in the same transaction adopting this ID; projects created before C-03 require the C-03 backfill/adoption step. The full binding schema is owned by the B slice."
           },
           "membership": {
             "$ref": "#/components/schemas/ProjectMember"
@@ -7930,8 +7937,16 @@
       "ProjectUpdate": {
         "type": "object",
         "additionalProperties": false,
-        "minProperties": 1,
+        "minProperties": 2,
+        "required": [
+          "expected_version"
+        ],
         "properties": {
+          "expected_version": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Last observed project state_version; mismatch returns 409 state_conflict."
+          },
           "name": {
             "type": "string",
             "minLength": 1,

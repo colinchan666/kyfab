@@ -770,11 +770,16 @@ export interface paths {
         put?: never;
         /**
          * Create a project and bind its manager Agent
-         * @description Creates the project, the creator's project membership (owner), and
-         *     the manager Agent binding in one transaction. The caller must own
-         *     the referenced manager Agent; the binding details are owned by the
-         *     B slice. There is no API to create a project without a manager
-         *     binding.
+         * @description Creates the project and the creator's project membership (role=owner)
+         *     in one transaction. Target contract (once C-03 lands with B-02/B-03):
+         *     the manager Agent binding row is also created in the same transaction
+         *     and the caller's ownership of manager_agent_id is verified; the binding
+         *     details are owned by the B slice and there is no API to create a project
+         *     without a manager binding. In the C-02 baseline, manager reference
+         *     columns and a reserved manager_binding_id are persisted instead (no
+         *     binding row exists yet); C-03 creates the real binding adopting that ID
+         *     for post-C-03 projects and backfills pre-existing ones. See
+         *     docs/architecture/state-machines.md section 9.6 (OI-1).
          */
         post: operations["createProject"];
         delete?: never;
@@ -804,7 +809,20 @@ export interface paths {
         head?: never;
         /**
          * Update project name, description, or settings
-         * @description Requires project admin. Archiving sets status to archived.
+         * @description Requires project admin. expected_version must match Project.state_version
+         *     (mismatch fails with 409 state_conflict); state_version increments on each
+         *     real change, while a repeat-archive no-op returns 200 without bumping it.
+         *     Archiving sets status to archived and is irreversible (reactivating fails
+         *     with 409 state_conflict). In one local database transaction it cancels
+         *     non-terminal tasks (superseding current offers/acceptances and emitting
+         *     task.cancelled with reason="project archived"), revokes all pending/approved
+         *     execution authorizations, writes audit, and increments state_version.
+         *     Active worker Runs are NOT cancelled inside this DB transaction: B's Run
+         *     lifecycle (B-10) cancels them asynchronously and idempotently through the
+         *     Run cancellation path. After archiving, task creation, offers, accepts,
+         *     authorization decisions, human start, run_started, settings changes, and
+         *     member add/role-change/removal fail with 409; only name and description
+         *     remain editable. See docs/architecture/state-machines.md section 9.
          */
         patch: operations["updateProject"];
         trace?: never;
@@ -826,8 +844,8 @@ export interface paths {
         put?: never;
         /**
          * Add a project member
-         * @description Requires project admin. Cross-team users must be added explicitly;
-         *     there is no implicit team-wide project access.
+         * @description Requires project admin and an active (non-archived) project. Cross-team
+         *     users must be added explicitly; there is no implicit team-wide project access.
          */
         post: operations["addProjectMember"];
         delete?: never;
@@ -851,18 +869,28 @@ export interface paths {
         post?: never;
         /**
          * Remove a project member
-         * @description Requires project admin. Removal invalidates the member's worker
-         *     Agent bindings and reassigns or releases their task responsibility
-         *     per the state machine; the last owner/admin cannot be removed.
+         * @description Requires project admin and an active (non-archived) project. Removal releases
+         *     offers held by the member: the current offer is declined, the assignee is
+         *     cleared, and the task returns to open (emitting task.acceptance_declined).
+         *     If the member still holds non-releasable task responsibility — they are the
+         *     human owner of any non-terminal task, or the current assignee of an
+         *     accepted, in_progress, or in_review task —
+         *     removal is rejected with 409 until those tasks are reassigned or cancelled.
+         *     v0.1 has no automatic task-reassignment command; callers must reassign or
+         *     cancel first. The last owner/admin cannot be removed. Worker Agent binding
+         *     invalidation runs through the B-03 binding contract once
+         *     agent.project_agent_bindings lands (tracked cross-slice open item; task
+         *     release/blocking is enforced now).
          */
         delete: operations["removeProjectMember"];
         options?: never;
         head?: never;
         /**
          * Change a project member role
-         * @description Requires project admin. A project must retain at least one active
-         *     owner/admin; manager Agent owners must remain project admins while
-         *     their binding is active.
+         * @description Requires project admin and an active (non-archived) project. A project must
+         *     retain at least one active owner/admin (enforced now). Manager Agent owners
+         *     must remain project admins while their binding is active; that binding-owner
+         *     check is enforced once the B-03 binding table/contract is available.
          */
         patch: operations["updateProjectMember"];
         trace?: never;
@@ -2664,7 +2692,15 @@ export interface components {
             /** @description Present when ok is false. */
             error?: components["schemas"]["McpToolError"];
         };
-        /** @enum {string} */
+        /**
+         * @description Project lifecycle state. `active` is the initial state and accepts normal work.
+         *     `archived` is a terminal state: it cannot return to `active` (409), archiving
+         *     cancels non-terminal tasks and revokes pending/approved execution authorizations
+         *     in the same transaction, and archived projects reject new tasks/offers/
+         *     authorizations/Runs as well as settings and member-management writes. Only
+         *     reading, name/description edits, and audit history remain available.
+         * @enum {string}
+         */
         ProjectStatus: "active" | "archived";
         ProjectSettings: {
             /** @description Offer expiry for newly created offers. */
@@ -2688,6 +2724,8 @@ export interface components {
             name: string;
             description?: string | null;
             status: components["schemas"]["ProjectStatus"];
+            /** @description Optimistic concurrency version; increments on each real project change. */
+            state_version: number;
             settings: components["schemas"]["ProjectSettings"];
             /** Format: uuid */
             created_by_user_id: string;
@@ -2701,7 +2739,7 @@ export interface components {
             description?: string;
             /**
              * Format: uuid
-             * @description Manager Agent owned by the caller; binding details are owned by the B slice.
+             * @description Manager Agent owned by the caller (ownership verified when C-03 persists the binding with B-03); binding details are owned by the B slice.
              */
             manager_agent_id: string;
             /** Format: uuid */
@@ -2712,12 +2750,14 @@ export interface components {
             project: components["schemas"]["Project"];
             /**
              * Format: uuid
-             * @description Identifier of the manager binding created in the same transaction; the full binding schema is owned by the B slice.
+             * @description Reserved manager binding identifier persisted on the project row. Until C-03/B-03 persist agent.project_agent_bindings, no binding row exists yet and this is only a reserved identifier. Once C-03 lands, new projects create the binding row in the same transaction adopting this ID; projects created before C-03 require the C-03 backfill/adoption step. The full binding schema is owned by the B slice.
              */
             manager_binding_id: string;
             membership: components["schemas"]["ProjectMember"];
         };
         ProjectUpdate: {
+            /** @description Last observed project state_version; mismatch returns 409 state_conflict. */
+            expected_version: number;
             name?: string;
             description?: string | null;
             status?: components["schemas"]["ProjectStatus"];
@@ -4540,7 +4580,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Project created with manager binding and creator membership */
+            /** @description ProjectCreateResponse (project, manager_binding_id, membership with role=owner); manager_binding_id is a real binding ID from C-03 onward and a reserved placeholder ID in the C-02 baseline */
             201: {
                 headers: {
                     [name: string]: unknown;

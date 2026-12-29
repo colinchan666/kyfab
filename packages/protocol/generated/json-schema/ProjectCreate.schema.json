@@ -24,7 +24,7 @@
         "manager_agent_id": {
           "type": "string",
           "format": "uuid",
-          "description": "Manager Agent owned by the caller; binding details are owned by the B slice."
+          "description": "Manager Agent owned by the caller (ownership verified when C-03 persists the binding with B-03); binding details are owned by the B slice."
         },
         "manager_agent_version_id": {
           "type": "string",

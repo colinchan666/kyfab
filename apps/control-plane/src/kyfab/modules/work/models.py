@@ -1,14 +1,16 @@
-"""SQLAlchemy models for the C-owned task state machine.
+"""SQLAlchemy models for the C-owned project and task state machine domain.
 
 Columns follow docs/architecture/data-model.md section 2 (work schema).
-``project_id`` is a plain indexed UUID for now: the projects table lands
-with C-02 and the foreign key will be added in that slice's migration.
+``Task.project_id`` references ``work.projects`` (added by C-02); the
+manager Agent binding row itself is owned by the B slice and lands with
+it — ``Project`` keeps only the contract-mandated manager reference
+columns until then.
 """
 
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import JSON, DateTime, ForeignKey, Index, String, func
+from sqlalchemy import JSON, DateTime, ForeignKey, Index, String, UniqueConstraint, func
 from sqlalchemy import text as sa_text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
@@ -20,6 +22,95 @@ from kyfab.core.ids import new_id
 
 def _utcnow() -> datetime:
     return datetime.now(UTC)
+
+
+class Project(Base):
+    """A team project; the manager binding row itself is owned by B (C-03 adds it)."""
+
+    __tablename__ = "projects"
+    __table_args__ = (
+        Index("ix_work_projects_enterprise_id", "enterprise_id"),
+        Index("ix_work_projects_team_id", "team_id"),
+        {"schema": "work"},
+    )
+
+    id: Mapped[str] = mapped_column(Uuid(as_uuid=False), primary_key=True, default=new_id)
+    enterprise_id: Mapped[str] = mapped_column(
+        Uuid(as_uuid=False),
+        ForeignKey("iam.enterprises.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    team_id: Mapped[str] = mapped_column(
+        Uuid(as_uuid=False),
+        ForeignKey("iam.teams.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    description: Mapped[str | None] = mapped_column(String(2000), nullable=True)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="active")
+    state_version: Mapped[int] = mapped_column(nullable=False, default=1, server_default="1")
+    settings: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    created_by_user_id: Mapped[str] = mapped_column(
+        Uuid(as_uuid=False),
+        ForeignKey("iam.users.id"),
+        nullable=False,
+    )
+    # Manager binding reference columns (reserved placeholders until C-03 /
+    # B-03 land agent.project_agent_bindings). manager_binding_id is the
+    # reserved primary key that the future manager binding row will adopt.
+    manager_agent_id: Mapped[str] = mapped_column(Uuid(as_uuid=False), nullable=False)
+    manager_agent_version_id: Mapped[str] = mapped_column(Uuid(as_uuid=False), nullable=False)
+    manager_binding_id: Mapped[str] = mapped_column(Uuid(as_uuid=False), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=_utcnow,
+        server_default=func.now(),
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=_utcnow,
+        onupdate=_utcnow,
+        server_default=func.now(),
+    )
+
+
+class ProjectMember(Base):
+    """A user's role in one project; at least one owner/admin must remain."""
+
+    __tablename__ = "project_members"
+    __table_args__ = (
+        UniqueConstraint("project_id", "user_id", name="uq_work_project_members_project_user"),
+        Index("ix_work_project_members_project_id", "project_id"),
+        Index("ix_work_project_members_enterprise_id", "enterprise_id"),
+        Index("ix_work_project_members_user_id", "user_id"),
+        {"schema": "work"},
+    )
+
+    id: Mapped[str] = mapped_column(Uuid(as_uuid=False), primary_key=True, default=new_id)
+    enterprise_id: Mapped[str] = mapped_column(
+        Uuid(as_uuid=False),
+        ForeignKey("iam.enterprises.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    project_id: Mapped[str] = mapped_column(
+        Uuid(as_uuid=False),
+        ForeignKey("work.projects.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    user_id: Mapped[str] = mapped_column(
+        Uuid(as_uuid=False),
+        ForeignKey("iam.users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    role: Mapped[str] = mapped_column(String(20), nullable=False, default="member")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=_utcnow,
+        server_default=func.now(),
+    )
 
 
 class Task(Base):
@@ -45,8 +136,11 @@ class Task(Base):
         ForeignKey("iam.enterprises.id", ondelete="CASCADE"),
         nullable=False,
     )
-    # No foreign key yet: work.projects is created by C-02.
-    project_id: Mapped[str] = mapped_column(Uuid(as_uuid=False), nullable=False)
+    project_id: Mapped[str] = mapped_column(
+        Uuid(as_uuid=False),
+        ForeignKey("work.projects.id", ondelete="CASCADE"),
+        nullable=False,
+    )
     parent_task_id: Mapped[str | None] = mapped_column(
         Uuid(as_uuid=False),
         ForeignKey("work.tasks.id"),

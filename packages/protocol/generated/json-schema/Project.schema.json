@@ -12,6 +12,7 @@
         "team_id",
         "name",
         "status",
+        "state_version",
         "settings",
         "created_by_user_id",
         "created_at",
@@ -44,6 +45,11 @@
         },
         "status": {
           "$ref": "#/$defs/ProjectStatus"
+        },
+        "state_version": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Optimistic concurrency version; increments on each real project change."
         },
         "settings": {
           "$ref": "#/$defs/ProjectSettings"
@@ -94,6 +100,7 @@
     },
     "ProjectStatus": {
       "type": "string",
+      "description": "Project lifecycle state. `active` is the initial state and accepts normal work.\n`archived` is a terminal state: it cannot return to `active` (409), archiving\ncancels non-terminal tasks and revokes pending/approved execution authorizations\nin the same transaction, and archived projects reject new tasks/offers/\nauthorizations/Runs as well as settings and member-management writes. Only\nreading, name/description edits, and audit history remain available.\n",
       "enum": [
         "active",
         "archived"
