@@ -100,6 +100,12 @@ class FakeSession:
     async def scalars(self, *_args: Any, **_kwargs: Any) -> list[Any]:
         return []
 
+    async def execute(self, *_args: Any, **_kwargs: Any) -> Any:
+        class _Result:
+            rowcount = 0
+
+        return _Result()
+
 
 class FakeCredentials:
     """Stand-in for ServiceCredentialService."""
@@ -209,8 +215,8 @@ async def test_command_ack_reconciles_the_dispatch_record() -> None:
 
 async def test_command_ack_rejects_unknown_command_and_bad_shape() -> None:
     service = _service(FakeSession())
-    with pytest.raises(GatewayError, match="no such command"):
-        await service.handle_command_ack({"command_id": "missing", "status": "ok"})
+    # REV-05: an ack for an unknown command is dropped (not fatal).
+    await service.handle_command_ack({"command_id": "missing", "status": "ok"})
     with pytest.raises(GatewayError, match="command_id"):
         await service.handle_command_ack({"command_id": "", "status": "ok"})
     with pytest.raises(GatewayError, match="status"):
@@ -235,6 +241,48 @@ async def test_lease_dispatch_requires_an_authorized_worker_run() -> None:
     with pytest.raises(AppError) as excinfo:
         await service.dispatch_run_lease(connection, run_id=run.id)
     assert "authorization" in str(excinfo.value)
+
+
+async def test_lease_dispatch_refuses_a_terminal_run() -> None:
+    """REV-06: a completed/cancelled run must never be re-leased."""
+
+    session = FakeSession()
+    run = _run(status="completed")
+    session.objects[(Run, run.id)] = run
+    runtime = _runtime()
+    connection, _ = _connection(runtime)
+    service = _service(session)
+
+    from kyfab.api.errors import AppError
+
+    with pytest.raises(AppError) as excinfo:
+        await service.dispatch_run_lease(connection, run_id=run.id)
+    assert "terminal" in str(excinfo.value)
+    assert run.status == "completed"
+
+
+async def test_run_started_cannot_resurrect_a_terminal_run() -> None:
+    """REV-06: a replayed run.started is ignored for terminal runs."""
+
+    session = FakeSession()
+    run = _run(status="cancelled")
+    session.objects[(Run, run.id)] = run
+    runtime = _runtime()
+    connection, _ = _connection(runtime)
+    service = _service(session)
+    stored = await service.handle_run_frame(
+        connection,
+        {
+            "protocol_version": 1,
+            "message_id": "m1",
+            "type": "run.started",
+            "command_id": None,
+            "correlation_id": None,
+            "payload": {"run_id": run.id, "lease_id": run.lease_id, "seq": 1},
+        },
+    )
+    assert stored is False
+    assert run.status == "cancelled"
 
 
 async def test_lease_dispatch_sends_one_command_and_marks_leased() -> None:
@@ -402,15 +450,26 @@ async def test_run_frames_reject_unknown_runs_and_foreign_runtimes() -> None:
 async def test_heartbeat_updates_last_seen() -> None:
     session = FakeSession()
     runtime = _runtime()
-    before = runtime.last_seen_at
+    executed: list[Any] = []
+
+    async def execute(stmt: Any, *_a: Any, **_kw: Any) -> Any:
+        executed.append(stmt)
+
+        class _Result:
+            rowcount = 1
+
+        return _Result()
+
+    session.execute = execute  # type: ignore[method-assign]
     connection, _ = _connection(runtime)
     service = _service(session)
     await service.handle_node_heartbeat(
         connection, {"runtime_id": runtime.id, "active_run_ids": [], "load": 0.0}
     )
-    assert runtime.last_seen_at is not None
-    if before is not None:
-        assert runtime.last_seen_at >= before
+    # REV-03: the heartbeat must issue a targeted UPDATE against the
+    # runtime row (the detached attribute write never flushed).
+    assert len(executed) == 1
+    assert "last_seen_at" in str(executed[0])
 
 
 async def test_stale_runtimes_flip_offline() -> None:
@@ -419,15 +478,22 @@ async def test_stale_runtimes_flip_offline() -> None:
     runtime.status = "online"
     runtime.last_seen_at = datetime.now(UTC) - timedelta(minutes=10)
     session.objects[(Runtime, runtime.id)] = runtime
+    updated: dict[str, dict[str, Any]] = {}
 
-    async def stream_factory(*_a: Any, **_kw: Any) -> FakeResult:
-        return FakeResult([runtime])
+    class ExecResult:
+        rowcount = 1
 
-    session.stream = stream_factory  # type: ignore[method-assign]
+    async def execute(stmt: Any, *_a: Any, **_kw: Any) -> ExecResult:
+        # Capture a targeted UPDATE's where-values pair.
+        compiled = stmt.compile(compile_kwargs={"literal_binds": False})
+        updated["where"] = str(compiled.params)[:200]
+        return ExecResult()
+
+    session.execute = execute  # type: ignore[method-assign]
     service = _service(session)
     count = await service.mark_stale_runtimes_offline(heartbeat_seconds=30)
     assert count == 1
-    assert runtime.status == "offline"
+    assert "online" in updated["where"]
 
 
 # ----------------------------------------------------------------------

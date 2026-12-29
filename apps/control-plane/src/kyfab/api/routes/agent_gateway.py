@@ -19,8 +19,10 @@ import contextlib
 import logging
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Body, Request, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Body, Depends, Request, WebSocket, WebSocketDisconnect
+from sqlalchemy.exc import IntegrityError
 
+from kyfab.api.dependencies import get_current_principal
 from kyfab.api.errors import AppError
 from kyfab.core.database import Database
 from kyfab.modules.agent.gateway import (
@@ -31,6 +33,7 @@ from kyfab.modules.agent.gateway import (
 )
 from kyfab.modules.agent.models import Run, Runtime
 from kyfab.modules.agent.registry import get_registry
+from kyfab.modules.iam.service import AuthPrincipal
 from kyfab.modules.iam.service_credentials import ServiceCredentialService
 from kyfab.modules.messaging.service import dispatch_message_deliver, handle_message_send
 
@@ -60,10 +63,24 @@ async def agent_gateway(websocket: WebSocket) -> None:
             registration_token = _optional_str(payload.get("registration_token"))
             node_credential = _optional_str(payload.get("node_credential"))
             runtime_hint = _optional_str(payload.get("runtime_id"))
+            # REV-17: the contract requires exactly one credential
+            # field; a hello carrying both (or a reconnect without
+            # runtime_id) is refused here rather than silently
+            # ignoring one of them.
+            if registration_token is not None and node_credential is not None:
+                raise GatewayError(
+                    "invalid_credentials",
+                    "node.hello carries both credential kinds; exactly one is required",
+                )
             if node_credential is not None and runtime_hint is not None:
                 auth = await service.resolve_hello_reconnect(
                     node_credential_token=node_credential,
                     runtime_id=runtime_hint,
+                )
+            elif node_credential is not None and runtime_hint is None:
+                raise GatewayError(
+                    "invalid_credentials",
+                    "node.hello reconnect requires runtime_id with node_credential",
                 )
             elif registration_token is not None:
                 auth = await service.resolve_hello_auth(
@@ -113,6 +130,11 @@ async def _frame_loop(
     Each frame runs in its own session/transaction: event persistence,
     acks, and heartbeat updates commit independently so one bad frame
     cannot roll back the stream before it.
+
+    REV-05: a malformed or unprocessable frame is dropped (logged) —
+    it must NOT kill the connection: the node may have in-flight runs
+    whose event stream would be severed. Only mid-stream hello/welcome
+    (protocol confusion) refuse the connection.
     """
 
     while True:
@@ -120,6 +142,8 @@ async def _frame_loop(
         frame = parse_frame(raw)
         frame_type = frame.get("type")
         payload = frame.get("payload") or {}
+        if frame_type in ("node.hello", "node.welcome"):
+            raise GatewayError("invalid_frame", f"{frame_type} is not valid mid-stream")
         async with database.session_factory() as session:
             service = GatewayService(session, credentials)
             connection = NodeConnection(
@@ -127,31 +151,53 @@ async def _frame_loop(
                 credential_service=credentials,
                 send_json=lambda f: websocket.send_json(f),
             )
-            if frame_type == "node.heartbeat":
-                await service.handle_node_heartbeat(connection, payload)
-            elif frame_type == "command.ack":
-                await service.handle_command_ack(payload)
-            elif frame_type == "message.send":
-                # B-13 minimal: persist the A2A message. message.send is
-                # a node frame, not a command (no command_id): the
-                # contract defines no ack frame for it; persistence is
-                # the side effect and message.deliver is the reply path.
-                await handle_message_send(session, connection, payload)
-            elif frame_type in (
-                "run.started",
-                "run.event",
-                "run.completed",
-                "run.cancelled",
-                "run.failed",
-            ):
-                await service.handle_run_frame(connection, frame)
-            elif frame_type in ("node.hello", "node.welcome"):
-                raise GatewayError("invalid_frame", f"{frame_type} is not valid mid-stream")
-            else:
-                # Unknown node-originated frame types: ignore for forward
-                # compatibility.
-                logger.info("gateway: ignoring node frame type %s", frame_type)
-            await session.commit()
+            try:
+                if frame_type == "node.heartbeat":
+                    await service.handle_node_heartbeat(connection, payload)
+                elif frame_type == "command.ack":
+                    await service.handle_command_ack(payload)
+                elif frame_type == "message.send":
+                    # B-13 minimal: persist the A2A message. message.send is
+                    # a node frame, not a command (no command_id): the
+                    # contract defines no ack frame for it; persistence is
+                    # the side effect and message.deliver is the reply path.
+                    await handle_message_send(session, connection, payload)
+                elif frame_type in (
+                    "run.started",
+                    "run.event",
+                    "run.completed",
+                    "run.cancelled",
+                    "run.failed",
+                ):
+                    await service.handle_run_frame(connection, frame)
+                else:
+                    # Unknown node-originated frame types: ignore for
+                    # forward compatibility.
+                    logger.info("gateway: ignoring node frame type %s", frame_type)
+                await session.commit()
+            except AppError as exc:
+                # Frame-level refusal (invalid payload, unknown ack
+                # target, ...): drop the frame, keep the connection.
+                logger.info(
+                    "gateway: dropping %s frame (%s): %s",
+                    frame_type,
+                    exc.code,
+                    exc.message,
+                )
+            except ValueError as exc:
+                # Dirty input surfaced as a raw ValueError (e.g. a
+                # non-numeric protocol_version in message.send): treat
+                # as an invalid frame, not a connection failure.
+                logger.warning("gateway: invalid %s frame payload: %r", frame_type, exc)
+            except IntegrityError as exc:
+                # A persistence constraint raced (duplicate message_id,
+                # ...): the row already exists — idempotent enough.
+                logger.info("gateway: duplicate-persistence on %s frame: %s", frame_type, exc)
+            except GatewayError:
+                # Protocol-level frame errors still refuse (e.g. run
+                # frames without a lease context): the connection
+                # state is no longer trustworthy.
+                raise
 
 
 async def _receive_hello(websocket: WebSocket) -> str:
@@ -191,53 +237,100 @@ def _settings(websocket: WebSocket) -> Any:
     return websocket.app.state.settings
 
 
+# REV-04: the dispatch driver entries must not be open HTTP surfaces.
+# They carry a user-token dependency AND are environment-gated to
+# local/test only — staging is a trusted deployment environment
+# (config validates real credentials there) and stays closed.
+PrincipalDep = Annotated[AuthPrincipal, Depends(get_current_principal)]
+
+
+def _require_driver_environment(request: Request) -> None:
+    """The X-02/B-10 driver entries exist only in local/test."""
+
+    settings = request.app.state.settings
+    if settings.environment not in ("local", "test"):
+        raise AppError("not_found", "Resource not found", status_code=404)
+
+
+def _required_str(payload: dict[str, Any], key: str) -> str:
+    value = payload.get(key)
+    if not isinstance(value, str) or not value:
+        raise AppError("invalid_state", f"{key} required", status_code=422)
+    return value
+
+
+def _live_socket(request: Request, runtime_id: str) -> WebSocket:
+    registry = get_registry(request.app)
+    websocket = registry.get(runtime_id)
+    if websocket is None:
+        raise AppError("invalid_state", "node not connected", status_code=409)
+    return websocket
+
+
+def _registry_sender(request: Request) -> Any:
+    """send_json routing frames to a runtime's live socket (if any).
+
+    The runtime id is read at send time so a driver-provided
+    runtime_id (message.deliver, queued-run lease) resolves like a
+    bound one; B-03's binding tables will own the mapping later.
+    """
+
+    registry = get_registry(request.app)
+
+    async def send_json(frame: dict[str, Any], runtime_id: str | None = None) -> None:
+        websocket = registry.get(str(runtime_id)) if runtime_id else None
+        if websocket is not None:
+            await websocket.send_json(frame)
+
+    return send_json
+
+
 @router.post(
     "/agent-gateway/dispatch/run-lease",
     operation_id="dispatchRunLease",
 )
 async def dispatch_run_lease_endpoint(
     request: Request,
+    _principal: PrincipalDep,
     payload: Annotated[dict[str, Any], Body(...)],
 ) -> dict[str, Any]:
     """Dispatch a run.lease to the run's connected node (driver entry).
 
-    Gated to non-production environments: this is the X-02/B-10
-    integration driver, not a public run-creation surface (there is
-    deliberately none). The run must already exist in agent.runs and
-    carry an authorization for worker kind — the
-    zero-unauthorized-run guard. The dispatch reuses the live
-    connection registry; the GatewayService validates and records the
-    command, and the frame goes out on the connected WebSocket.
+    Authenticated (user token) and gated to local/test (REV-04). The
+    run must already exist in agent.runs and carry an authorization
+    for worker kind — the zero-unauthorized-run guard. REV-07: a
+    queued run (no runtime bound yet) is dispatched to the
+    runtime_id the driver names; the service layer then performs the
+    queued -> leased transition.
     """
-    assert request is not None
-    settings = request.app.state.settings
-    if settings.environment == "production":
-        raise AppError("not_found", "Resource not found", status_code=404)
-    run_id = payload.get("run_id")
-    if not isinstance(run_id, str) or not run_id:
-        raise AppError("invalid_state", "run_id required", status_code=422)
+
+    _require_driver_environment(request)
+    run_id = _required_str(payload, "run_id")
     database: Database = request.app.state.infrastructure.database
     registry = get_registry(request.app)
     async with database.session_factory() as session:
         run = await session.get(Run, run_id)
-        if run is None or run.runtime_id is None:
+        if run is None:
             raise AppError("not_found", "run not found", status_code=404)
-        runtime = await session.get(Runtime, str(run.runtime_id))
+        runtime_id = _optional_str(run.runtime_id) or _optional_str(payload.get("runtime_id"))
+        if runtime_id is None:
+            raise AppError("invalid_state", "run is queued; runtime_id required", status_code=422)
+        runtime = await session.get(Runtime, runtime_id)
         if runtime is None:
             raise AppError("not_found", "runtime not found", status_code=404)
-        websocket = registry.get(str(runtime.id))
-        if websocket is None:
+        if registry.get(runtime_id) is None:
             raise AppError("invalid_state", "node not connected", status_code=409)
-        credentials = ServiceCredentialService(settings)
+        credentials = ServiceCredentialService(request.app.state.settings)
         service = GatewayService(session, credentials)
+        send_json = _registry_sender(request)
 
-        async def send_json(frame: dict[str, Any]) -> None:
-            await websocket.send_json(frame)
+        async def sender(frame: dict[str, Any]) -> None:
+            await send_json(frame, runtime_id)
 
         connection = NodeConnection(
             runtime=runtime,
             credential_service=credentials,
-            send_json=send_json,
+            send_json=sender,
         )
         frame = await service.dispatch_run_lease(
             connection,
@@ -256,25 +349,18 @@ async def dispatch_run_lease_endpoint(
 )
 async def dispatch_run_cancel_endpoint(
     request: Request,
+    _principal: PrincipalDep,
     payload: Annotated[dict[str, Any], Body(...)],
 ) -> dict[str, Any]:
     """Dispatch a run.cancel to the run's connected node (driver entry).
 
-    Same gating and registry reuse as the lease dispatch: non-local
-    environments get a 404; the run must be active (non-terminal) and
-    its node connected.
+    Authenticated and gated like the lease entry; the run must be
+    non-terminal (service layer refuses terminal runs) and its node
+    connected.
     """
 
-    settings = request.app.state.settings
-    if settings.environment == "production":
-        raise AppError("not_found", "Resource not found", status_code=404)
-    run_id = payload.get("run_id")
-    if not isinstance(run_id, str) or not run_id:
-        raise AppError("invalid_state", "run_id required", status_code=422)
-    reason_code = payload.get("reason_code")
-    if not isinstance(reason_code, str) or not reason_code:
-        reason_code = "owner_abort"
-    detail = payload.get("detail") if isinstance(payload.get("detail"), str) else None
+    _require_driver_environment(request)
+    run_id = _required_str(payload, "run_id")
     database: Database = request.app.state.infrastructure.database
     registry = get_registry(request.app)
     async with database.session_factory() as session:
@@ -284,19 +370,23 @@ async def dispatch_run_cancel_endpoint(
         runtime = await session.get(Runtime, str(run.runtime_id))
         if runtime is None:
             raise AppError("not_found", "runtime not found", status_code=404)
-        websocket = registry.get(str(runtime.id))
-        if websocket is None:
+        if registry.get(str(run.runtime_id)) is None:
             raise AppError("invalid_state", "node not connected", status_code=409)
-        credentials = ServiceCredentialService(settings)
+        reason_code = payload.get("reason_code")
+        if not isinstance(reason_code, str) or not reason_code:
+            reason_code = "owner_abort"
+        detail = payload.get("detail") if isinstance(payload.get("detail"), str) else None
+        credentials = ServiceCredentialService(request.app.state.settings)
         service = GatewayService(session, credentials)
+        send_json = _registry_sender(request)
 
-        async def send_json(frame: dict[str, Any]) -> None:
-            await websocket.send_json(frame)
+        async def sender(frame: dict[str, Any]) -> None:
+            await send_json(frame, str(run.runtime_id))
 
         connection = NodeConnection(
             runtime=runtime,
             credential_service=credentials,
-            send_json=send_json,
+            send_json=sender,
         )
         frame = await service.dispatch_run_cancel(
             connection,
@@ -314,40 +404,35 @@ async def dispatch_run_cancel_endpoint(
 )
 async def dispatch_message_deliver_endpoint(
     request: Request,
+    _principal: PrincipalDep,
     payload: Annotated[dict[str, Any], Body(...)],
 ) -> dict[str, Any]:
     """Dispatch a message.deliver to a connected node (driver entry).
 
-    B-13 minimal: records the delivery command, marks the message
-    delivered, and (when the recipient node is connected) sends the
-    frame on its live WebSocket. Gated to non-production environments
-    like the other driver entries.
+    Authenticated and gated like the other driver entries. B-13
+    minimal: records the delivery command, marks the message
+    delivered, and sends the frame on the recipient node's live
+    WebSocket (the driver names the runtime; B-03 binding tables own
+    the mapping later).
     """
 
-    settings = request.app.state.settings
-    if settings.environment == "production":
-        raise AppError("not_found", "Resource not found", status_code=404)
-    message_id = payload.get("message_id")
-    if not isinstance(message_id, str) or not message_id:
-        raise AppError("invalid_state", "message_id required", status_code=422)
+    _require_driver_environment(request)
+    message_id = _required_str(payload, "message_id")
+    runtime_id = _optional_str(payload.get("runtime_id"))
     database: Database = request.app.state.infrastructure.database
-    registry = get_registry(request.app)
     async with database.session_factory() as session:
-        credentials = ServiceCredentialService(settings)
+        credentials = ServiceCredentialService(request.app.state.settings)
+        registry = get_registry(request.app)
 
-        async def send_json(frame: dict[str, Any]) -> None:
-            # The recipient's node: with B-03 binding tables this maps
-            # the recipient agent to its runtime; until then the driver
-            # passes runtime_id explicitly.
-            runtime_id = payload.get("runtime_id")
-            websocket = registry.get(str(runtime_id)) if isinstance(runtime_id, str) else None
+        async def sender(frame: dict[str, Any]) -> None:
+            websocket = registry.get(str(runtime_id)) if runtime_id else None
             if websocket is not None:
                 await websocket.send_json(frame)
 
         connection = NodeConnection(
-            runtime=Runtime(id="driver-entry"),  # placeholder; service checks none
+            runtime=object.__new__(Runtime),  # stand-in, unread by the service
             credential_service=credentials,
-            send_json=send_json,
+            send_json=sender,
         )
         frame = await dispatch_message_deliver(session, connection, message_id=message_id)
         await session.commit()

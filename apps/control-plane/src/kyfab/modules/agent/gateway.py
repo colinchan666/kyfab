@@ -20,11 +20,11 @@ may be created through any public surface.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kyfab.api.errors import AppError
@@ -73,8 +73,6 @@ class NodeConnection:
     runtime: Runtime
     credential_service: ServiceCredentialService
     send_json: Any  # callable(dict) -> Awaitable[None]
-    # command_id -> ack record pending reconcile
-    pending_ack_ids: set[str] = field(default_factory=set)
 
     async def send_frame(self, frame: dict[str, Any]) -> None:
         await self.send_json(frame)
@@ -241,31 +239,38 @@ class GatewayService:
         connection: NodeConnection,
         payload: dict[str, Any],
     ) -> None:
-        """Record a heartbeat; drift reconciliation happens on receipt."""
+        """Record a heartbeat; drift reconciliation happens on receipt.
 
-        runtime = connection.runtime
-        runtime.last_seen_at = _now()
-        await self._session.flush()
+        REV-03: the frame loop owns one detached runtime (the hello
+        session committed long ago), so mutating its attribute never
+        flushes. Use a targeted UPDATE — the row is the source of
+        truth for stale-offline sweeps.
+        """
+
+        await self._session.execute(
+            update(Runtime).where(Runtime.id == connection.runtime.id).values(last_seen_at=_now())
+        )
         for run_id in payload.get("active_run_ids", []) or []:
             await self._reconcile_run_state(str(run_id))
 
     async def mark_stale_runtimes_offline(self, *, heartbeat_seconds: int) -> int:
-        """Flip runtimes whose heartbeat window elapsed to offline."""
+        """Flip runtimes whose heartbeat window elapsed to offline.
+
+        Targeted UPDATE (no ORM row iteration): works regardless of the
+        caller's session identity map state.
+        """
 
         cutoff = _now() - timedelta(seconds=heartbeat_seconds * _HEARTBEAT_TIMEOUT_MULTIPLIER)
-        result = await self._session.stream(
-            select(Runtime).where(
+        result = await self._session.execute(
+            update(Runtime)
+            .where(
                 Runtime.status == "online",
                 Runtime.last_seen_at.isnot(None),
                 Runtime.last_seen_at < cutoff,
             )
+            .values(status="offline")
         )
-        count = 0
-        async for runtime in result:
-            runtime.status = "offline"
-            count += 1
-        await self._session.flush()
-        return count
+        return int(getattr(result, "rowcount", 0) or 0)
 
     # ------------------------------------------------------------------
     # command dispatch (run.lease / run.cancel) — at-most-once
@@ -293,6 +298,16 @@ class GatewayService:
         run = await self._session.get(Run, run_id)
         if run is None:
             raise AppError("not_found", "run not found", status_code=404)
+        # REV-06: terminal runs are never re-leased; replaying a lease
+        # over a terminal run must not resurrect it (the cancel
+        # dispatch already refused terminal runs — the lease needs the
+        # same guard).
+        if run.status in RUN_TERMINAL_STATUSES:
+            raise AppError(
+                "invalid_state",
+                "run is terminal; refusing to lease",
+                status_code=409,
+            )
         if run.kind == "worker" and not run.authorization_id:
             raise AppError(
                 "invalid_state",
@@ -415,10 +430,10 @@ class GatewayService:
             raise GatewayError("invalid_frame", "command.ack status must be ok or rejected")
         command = await self._session.get(GatewayCommand, command_id)
         if command is None:
-            # A node acking an unknown command is a protocol violation
-            # worth surfacing, but not connection-fatal: log via error
-            # path and drop the frame.
-            raise GatewayError("unknown_command", f"no such command {command_id}")
+            # REV-05: a node acking an unknown command (retention
+            # window lapse, cleanup race) is dropped, not fatal — the
+            # connection carries live runs whose stream must survive.
+            return
         command.ack_status = status
         command.acked_at = _now()
         await self._session.flush()
@@ -452,6 +467,10 @@ class GatewayService:
             raise GatewayError("wrong_runtime", "run belongs to another runtime")
 
         if frame_type == "run.started":
+            # REV-06: a replayed run.started must not resurrect a
+            # terminal run — the terminal state is authoritative.
+            if run.status in RUN_TERMINAL_STATUSES:
+                return False
             run.status = RUN_STATUS_RUNNING
             run.started_at = run.started_at or _now()
             await self._session.flush()
@@ -516,8 +535,11 @@ class GatewayService:
                 Run.status.in_(_WAITING_STATUSES),
             )
         )
-        for run_id in rows:
-            connection.pending_ack_ids.add(f"resume:{run_id}")
+        # v1 reconciliation: waiting runs converge on the node's next
+        # frames; nothing is pushed proactively (the ids are the
+        # reconciliation surface for the ack bookkeeping that X-02
+        # wires up; see the module docstring).
+        _ = rows
 
     async def _reconcile_run_state(self, run_id: str) -> None:
         """Heartbeat-declared run sanity check (gap detection basis)."""

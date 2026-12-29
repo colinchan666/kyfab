@@ -216,6 +216,79 @@ test("non-JSON and unknown frames are ignored without killing the loop", async (
   }
 });
 
+test("server close after welcome paces the reconnect with backoff (REV-01)", async () => {
+  // The server closes the socket 300ms after every welcome; the
+  // transport must reconnect (credential reuse) but NOT at hammering
+  // rate: at least the base backoff separates the reconnects.
+  const harness = await startServer();
+  const sockets: import("ws").WebSocket[] = [];
+  harness.server.on("connection", (socket) => {
+    sockets.push(socket);
+    setTimeout(() => socket.close(1000, "restart"), 300);
+  });
+  try {
+    const logs: string[] = [];
+    const statuses: string[] = [];
+    const transport = new GatewayTransport({
+      url: `ws://127.0.0.1:${harness.port}`,
+      registrationToken: "reg-token-b",
+      session: { handleCommand: fake.handleCommand, activeRunIds: fake.activeRunIds },
+      onStatus: (status) => statuses.push(status.kind),
+      log: (message) => logs.push(message),
+    });
+    harness.sendQueue.push(welcomeFrame("runtime-b", "node-cred-b"));
+    await transport.start();
+    // Two server closes must have produced backoff-paced reconnects.
+    await waitForCondition(() => sockets.length >= 2, 4_000);
+    const reconnectLogs = logs.filter((m) => m.includes("gateway closed; reconnecting in"));
+    assert.ok(reconnectLogs.length >= 1, `expected paced reconnect logs, got: ${JSON.stringify(logs)}`);
+    // The first paced reconnect waits at least the base backoff.
+    const first = reconnectLogs[0] ?? "";
+    const waited = Number(first.match(/in (\d+)ms/)?.[1] ?? 0);
+    assert.ok(waited >= 1_000, `reconnect backoff too short: ${waited}ms`);
+    transport.dispose();
+  } finally {
+    await harness.close();
+  }
+});
+
+test("handleCommand crash does not kill the transport (REV-19)", async () => {
+  const harness = await startServer();
+  try {
+    const logs: string[] = [];
+    const session = {
+      handleCommand: async () => {
+        throw new Error("handler exploded");
+      },
+      activeRunIds: [] as string[],
+    };
+    const transport = new GatewayTransport({
+      url: `ws://127.0.0.1:${harness.port}`,
+      registrationToken: "reg-token-c",
+      session,
+      log: (message) => logs.push(message),
+    });
+    harness.sendQueue.push(
+      welcomeFrame("runtime-c"),
+      JSON.stringify({
+        protocol_version: 1,
+        message_id: "lease-1",
+        type: "run.lease",
+        command_id: "cmd-c1",
+        correlation_id: null,
+        payload: { run_id: "run-c1", kind: "scheduler", lease_id: "l1" },
+      }),
+    );
+    await transport.start();
+    await waitForCondition(() => logs.some((m) => m.includes("handler error")));
+    // The transport is still connected (no crash, no reconnect storm).
+    assert.ok(logs.some((m) => m.includes("handler error")));
+    transport.dispose();
+  } finally {
+    await harness.close();
+  }
+});
+
 function waitForCondition(
   condition: () => boolean,
   timeoutMs = 2_000,

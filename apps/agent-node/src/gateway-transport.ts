@@ -147,19 +147,37 @@ export class GatewayTransport {
         void this.sendHello(socket);
       });
       socket.addEventListener("message", (event) => {
-        void this.handleMessage(event.data as string);
+        // REV-19: a handler crash must not become an unhandled
+        // rejection (process-fatal in Node 22) — log and keep the
+        // loop alive; the gateway re-reconciles on the next frame.
+        this.handleMessage(event.data as string).catch((error) => {
+          this.options.log?.(`gateway frame handler error: ${String(error)}`);
+        });
       });
       socket.addEventListener("error", () => {
         reject(new Error("gateway socket error"));
       });
       socket.addEventListener("close", () => {
         this.clearHeartbeat();
-        if (!this.stopped) {
-          // Reconnect loop with backoff; the contract's reconnect
-          // semantics (redeclared runs, replayed unacked events,
-          // idempotent commands) make this safe.
-          void this.connect();
-        }
+        if (this.stopped) return;
+        // REV-01: if the welcome never arrived, connect()'s catch owns
+        // the retry (its backoff ladder is already running); only
+        // welcome-then-close reconnects here, paced with the same
+        // ladder + jitter so a crashing server is not hammered and a
+        // fleet reconnecting after a restart spreads out.
+        if (this.welcomeResolve !== null) return;
+        this.reconnectAttempts += 1;
+        const backoff = Math.min(
+          RECONNECT_BACKOFF_BASE_MS * 2 ** (this.reconnectAttempts - 1),
+          RECONNECT_BACKOFF_MAX_MS,
+        );
+        const jitter = Math.floor(Math.random() * Math.min(backoff, 1_000));
+        this.options.log?.(
+          `gateway closed; reconnecting in ${backoff + jitter}ms (attempt ${this.reconnectAttempts})`,
+        );
+        setTimeout(() => {
+          if (!this.stopped) void this.connect();
+        }, backoff + jitter);
       });
       // Resolve when the welcome arrives (handleMessage sets it up).
       this.welcomeResolve = resolve;

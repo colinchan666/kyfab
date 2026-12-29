@@ -6,10 +6,11 @@ idempotent, audited) and the control plane records the delivery
 intent as a message.deliver command. Full subscriptions, offline
 queues, TTL, and retries stay out (the formal B-13 scope).
 
-Sender validation (interface-contracts.md 7.3): the sending agent
-must belong to the same project; the recipient is a project agent;
-cross-project sends are refused. A message never changes task
-authorization state — offer/accept are informational.
+Validation today: shape/enumeration/UUID/idempotency only. Project
+membership of the sender/recipient agent and the enterprise/project
+boundary check land with B-03's binding tables in the formal B-13
+scope (see the REV-08 note in handle_message_send). A message never
+changes task authorization state — offer/accept are informational.
 """
 
 from __future__ import annotations
@@ -26,8 +27,6 @@ from kyfab.core.ids import new_id
 from kyfab.modules.agent.gateway import NodeConnection
 from kyfab.modules.agent.models import GatewayCommand
 from kyfab.modules.messaging.models import A2A_MESSAGE_TYPES, Message
-
-_MESSAGE_IDEMPOTENCY_TOLERATED = "duplicate"
 
 
 def _now() -> datetime:
@@ -71,6 +70,14 @@ async def handle_message_send(
         raise _invalid("message sender must be an agent or system")
     if recipient.get("type") != "agent" or not recipient.get("id"):
         raise _invalid("message recipient must be an agent")
+    # NOTE (REV-08, honest scope): no cross-enterprise/cross-project
+    # membership check happens here yet. It needs the project ->
+    # enterprise mapping (C's projects table) and the sender/recipient
+    # agent -> project bindings (B-03), both outside the minimal
+    # slice. Until they land, the persisted rows carry whatever
+    # project_id the authenticated node declared; the driver entry
+    # (X-02) is the only caller, and the formal B-13 scope (W11-19)
+    # owns "跨项目/跨企业消息拒绝".
 
     message_type = str(message.get("type"))
     if message_type not in A2A_MESSAGE_TYPES:
