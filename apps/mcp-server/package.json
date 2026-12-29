@@ -1,0 +1,17 @@
+{
+  "name": "@kyfab/mcp-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "B-07 DSH Adapter MCP tool bridge: a stdio MCP server that maps the v0.1 minimal tool set to runToken-scoped control-plane operations. Tool approval is enforced by the kyfab MCP/permission layer (ADR 0005), never by DSH's headless approval channel.",
+  "main": "src/index.ts",
+  "bin": "src/cli.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test --experimental-strip-types --no-warnings test/*.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.5",
+    "typescript": "5.9.3"
+  }
+}

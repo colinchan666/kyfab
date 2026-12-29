@@ -13,6 +13,7 @@ from kyfab.api.routes.authorization import router as authorization_router
 from kyfab.api.routes.credentials import router as credentials_router
 from kyfab.api.routes.health import router as health_router
 from kyfab.api.routes.iam import router as iam_router
+from kyfab.api.routes.mcp import router as mcp_router
 from kyfab.api.routes.me import router as me_router
 from kyfab.api.routes.notifications import router as notifications_router
 from kyfab.api.routes.projects import router as projects_router
@@ -70,5 +71,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # The Agent Gateway is a WebSocket route: prefix applies to the
     # path (/api/v1/agent-gateway) per the B-19 contract.
     application.include_router(agent_gateway_router, prefix=prefix)
+    application.include_router(mcp_router, prefix=prefix)
     application.state.oidc_client = OIDCClient(resolved_settings)
     return application
