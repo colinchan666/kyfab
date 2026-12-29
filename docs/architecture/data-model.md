@@ -178,7 +178,7 @@ User ── Agent (owner_user_id)
 
 ## 6. 事务边界和一致性
 
-- 创建项目 + 项目管理员成员 + 调度 Agent binding 必须同一事务完成；不能产生没有 manager 的 active 项目。
+- 创建项目 + 项目管理员成员 + 调度 Agent binding 必须同一事务完成；不能产生没有 manager 的 active 项目。（目标态规则，C-03 落真实绑定后强制；C-02 阶段先持久化项目、`role=owner` 成员行与 manager 预留引用，跨任务闭合条件见 `state-machines.md` §9.6 OI-1。）
 - 任务状态迁移、`state_version` 递增、当前 acceptance/authorization 变更和 outbox 写入同一事务。
 - 工作 Run 创建与授权批准必须可以追溯；创建成功后才发 `run.created`。
 - 成员移出项目、binding 失效、任务释放/重新分配、授权作废和 worker Run 取消需要按一个业务用例处理，不能在客户端分多次“猜测”状态。

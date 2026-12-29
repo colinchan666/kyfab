@@ -23,15 +23,15 @@
 ```json
 {
   "error": {
-    "code": "task_version_conflict",
+    "code": "state_conflict",
     "message": "Task state changed; refresh and retry.",
-    "details": {"current_version": 5},
+    "details": {"expected_version": 4, "current": 5},
     "request_id": "req_..."
   }
 }
 ```
 
-至少约定以下错误码：`validation_failed`、`unauthenticated`、`forbidden`、`not_found`、`version_conflict`、`state_conflict`、`idempotency_conflict`、`quota_exceeded`、`rate_limited`、`dependency_unavailable`、`internal_error`。HTTP 状态映射：400/401/403/404/409/429/503/500。
+至少约定以下错误码：`validation_failed`、`unauthenticated`、`forbidden`、`not_found`、`state_conflict`、`idempotency_conflict`、`quota_exceeded`、`rate_limited`、`dependency_unavailable`、`internal_error`。HTTP 状态映射：400/401/403/404/409/429/503/500。乐观并发版本冲突（`expected_version` 与 `state_version` 不匹配）统一返回 409 `state_conflict`，不另设 `version_conflict`。
 
 ### 1.2 Actor
 
@@ -106,13 +106,13 @@
 | `DELETE` | `/projects/{project_id}/agents/{binding_id}` | 移除 worker | owner 或项目管理员；manager 只能通过 manager 替换接口移除 |
 | `PUT` | `/projects/{project_id}/manager-agent` | 替换项目调度 Agent | 项目管理员；新 Agent 必须属于该管理员 |
 
-项目创建请求同时创建 manager binding，详见 4.2。没有项目级全局 Agent 搜索接口；没有企业级 Agent 注册中心接口。
+项目创建请求在目标态同时创建 manager binding（C-03/B-03 绑定落表后生效；C-02 阶段仅存预留引用，见 §3.3 落地节奏与 `state-machines.md` §9.6），详见 4.2。没有项目级全局 Agent 搜索接口；没有企业级 Agent 注册中心接口。
 
 ### 3.3 项目、成员、知识挂载和审计
 
 | Method | Path | 作用 | 主要 actor |
 |---|---|---|---|
-| `POST` | `/teams/{team_id}/projects` | 创建项目并绑定 manager Agent | 团队内允许创建项目的用户；成为项目 owner/admin |
+| `POST` | `/teams/{team_id}/projects` | 创建项目并绑定 manager Agent（C-03 起同事务建真实 binding；C-02 返回预留 `manager_binding_id`） | 团队内允许创建项目的用户；成为项目 owner（角色 `owner`） |
 | `GET` | `/projects/{project_id}` | 项目详情与设置 | 项目成员 |
 | `PATCH` | `/projects/{project_id}` | 项目名称/描述/设置；须带 `expected_version`（不匹配 409 `state_conflict`，真实变更递增 `state_version`，重复归档匹配版本时幂等 200 不递增）；归档不可逆（回 active 409），本地事务取消全部非终态任务并撤销 pending/approved 授权，活跃 worker Run 由 B-10 异步幂等取消；归档后任务命令/offer/受理/授权决定/启动 Run 与改 settings、成员写操作均 409，仅 name/description 可改 | 项目管理员 |
 | `GET` | `/projects/{project_id}/members` | 项目成员 | 项目成员 |
@@ -259,7 +259,7 @@ Idempotency-Key: 8c3f...
 }
 ```
 
-`201 Created` 返回项目、manager binding、项目角色和初始资源摘要。创建者成为项目 owner/admin。`manager_agent_id` 由调用者拥有；不能把 manager 绑定给其他所有者的 Agent。
+`201 Created` 返回 `ProjectCreateResponse`（字段为 `project`、`manager_binding_id`、`membership`），其中创建者项目角色在 `membership.role` 中为 `owner`。目标态（C-03/B-03 绑定落表后）`manager_binding_id` 指向同事务创建的真实 manager binding 行；C-02 阶段它是预留标识（落地节奏见 §3.3）。`manager_agent_id` 必须由调用者拥有（C-03 落真实绑定时校验）；不能把 manager 绑定给其他所有者的 Agent。
 
 创建 Agent 和首个版本的请求示例：
 
