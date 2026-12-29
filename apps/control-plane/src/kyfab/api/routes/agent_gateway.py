@@ -32,6 +32,7 @@ from kyfab.modules.agent.gateway import (
 from kyfab.modules.agent.models import Run, Runtime
 from kyfab.modules.agent.registry import get_registry
 from kyfab.modules.iam.service_credentials import ServiceCredentialService
+from kyfab.modules.messaging.service import dispatch_message_deliver, handle_message_send
 
 logger = logging.getLogger(__name__)
 
@@ -130,6 +131,12 @@ async def _frame_loop(
                 await service.handle_node_heartbeat(connection, payload)
             elif frame_type == "command.ack":
                 await service.handle_command_ack(payload)
+            elif frame_type == "message.send":
+                # B-13 minimal: persist the A2A message. message.send is
+                # a node frame, not a command (no command_id): the
+                # contract defines no ack frame for it; persistence is
+                # the side effect and message.deliver is the reply path.
+                await handle_message_send(session, connection, payload)
             elif frame_type in (
                 "run.started",
                 "run.event",
@@ -141,8 +148,8 @@ async def _frame_loop(
             elif frame_type in ("node.hello", "node.welcome"):
                 raise GatewayError("invalid_frame", f"{frame_type} is not valid mid-stream")
             else:
-                # Unknown node-originated frame types (message.send is
-                # B-13 minimal scope): ignore for forward compatibility.
+                # Unknown node-originated frame types: ignore for forward
+                # compatibility.
                 logger.info("gateway: ignoring node frame type %s", frame_type)
             await session.commit()
 
@@ -298,4 +305,52 @@ async def dispatch_run_cancel_endpoint(
             detail=detail,
         )
         await session.commit()
+        return {"dispatched": True, "command_id": frame.get("command_id")}
+
+
+@router.post(
+    "/agent-gateway/dispatch/message-deliver",
+    operation_id="dispatchMessageDeliver",
+)
+async def dispatch_message_deliver_endpoint(
+    request: Request,
+    payload: Annotated[dict[str, Any], Body(...)],
+) -> dict[str, Any]:
+    """Dispatch a message.deliver to a connected node (driver entry).
+
+    B-13 minimal: records the delivery command, marks the message
+    delivered, and (when the recipient node is connected) sends the
+    frame on its live WebSocket. Gated to non-production environments
+    like the other driver entries.
+    """
+
+    settings = request.app.state.settings
+    if settings.environment == "production":
+        raise AppError("not_found", "Resource not found", status_code=404)
+    message_id = payload.get("message_id")
+    if not isinstance(message_id, str) or not message_id:
+        raise AppError("invalid_state", "message_id required", status_code=422)
+    database: Database = request.app.state.infrastructure.database
+    registry = get_registry(request.app)
+    async with database.session_factory() as session:
+        credentials = ServiceCredentialService(settings)
+
+        async def send_json(frame: dict[str, Any]) -> None:
+            # The recipient's node: with B-03 binding tables this maps
+            # the recipient agent to its runtime; until then the driver
+            # passes runtime_id explicitly.
+            runtime_id = payload.get("runtime_id")
+            websocket = registry.get(str(runtime_id)) if isinstance(runtime_id, str) else None
+            if websocket is not None:
+                await websocket.send_json(frame)
+
+        connection = NodeConnection(
+            runtime=Runtime(id="driver-entry"),  # placeholder; service checks none
+            credential_service=credentials,
+            send_json=send_json,
+        )
+        frame = await dispatch_message_deliver(session, connection, message_id=message_id)
+        await session.commit()
+        if frame is None:
+            return {"dispatched": False, "reason": "already delivered"}
         return {"dispatched": True, "command_id": frame.get("command_id")}
