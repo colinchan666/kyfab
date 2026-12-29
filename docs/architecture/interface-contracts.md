@@ -153,7 +153,7 @@
 | `POST` | `/projects/{project_id}/tasks/{task_id}/comments` | 发表评论/人工意见 | 项目成员；Agent 走消息/工具，不冒充用户评论 |
 | `GET` | `/projects/{project_id}/tasks/{task_id}/comments` | 评论列表 | 项目成员 |
 
-所有命令都带 `expected_version`；状态迁移成功后返回最新 Task。仅人工用户能调用审批/验收/取消命令；Agent 通过 A2A 消息表达受理、拒绝或进度，不能调用这些人类命令。人工 `submit` 与 worker Run 完成驱动同一服务端状态迁移。Run 与工具审批接口归 B 切片（B-19），C 域只在 Task 状态上记录 Run 引用。
+所有命令都带 `expected_version`；状态迁移成功后返回最新 Task。仅人工用户能调用审批/验收/取消命令；Agent 通过 A2A 消息表达受理、拒绝或进度，不能调用这些人类命令。人工 `submit` 与 worker Run 完成驱动同一服务端状态迁移。Run 与工具审批接口的**契约 schema 归 B-19**，而 **worker Run 的运行时创建与取消执行归 B-10**（Run 取消路径与编排见 `state-machines.md` §9.3），C 域只在 Task 状态上记录 Run 引用并处理 `run_started` 等任务状态回写。
 
 ### 3.5 Run、工具审批和收件箱
 
