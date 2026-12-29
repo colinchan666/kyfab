@@ -770,11 +770,16 @@ export interface paths {
         put?: never;
         /**
          * Create a project and bind its manager Agent
-         * @description Creates the project, the creator's project membership (owner), and
-         *     the manager Agent binding in one transaction. The caller must own
-         *     the referenced manager Agent; the binding details are owned by the
-         *     B slice. There is no API to create a project without a manager
-         *     binding.
+         * @description Creates the project and the creator's project membership (role=owner)
+         *     in one transaction. Target contract (once C-03 lands with B-02/B-03):
+         *     the manager Agent binding row is also created in the same transaction
+         *     and the caller's ownership of manager_agent_id is verified; the binding
+         *     details are owned by the B slice and there is no API to create a project
+         *     without a manager binding. In the C-02 baseline, manager reference
+         *     columns and a reserved manager_binding_id are persisted instead (no
+         *     binding row exists yet); C-03 creates the real binding adopting that ID
+         *     for post-C-03 projects and backfills pre-existing ones. See
+         *     docs/architecture/state-machines.md section 9.6 (OI-1).
          */
         post: operations["createProject"];
         delete?: never;
@@ -4575,7 +4580,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Project created with manager binding and creator membership */
+            /** @description ProjectCreateResponse (project, manager_binding_id, membership with role=owner); manager_binding_id is a real binding ID from C-03 onward and a reserved placeholder ID in the C-02 baseline */
             201: {
                 headers: {
                     [name: string]: unknown;
