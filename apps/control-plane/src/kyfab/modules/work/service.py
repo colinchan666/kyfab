@@ -18,7 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kyfab.core.errors import DomainError
-from kyfab.modules.platform.outbox import append_outbox_event
+from kyfab.modules.work.events import DEFAULT_SYSTEM_ACTOR_ID, append_task_outbox_event
 from kyfab.modules.work.models import (
     Project,
     Task,
@@ -53,6 +53,9 @@ class TaskActor:
 
     type: TaskActorType
     id: str
+
+
+SYSTEM_TASK_ACTOR = TaskActor(type="system", id=DEFAULT_SYSTEM_ACTOR_ID)
 
 
 @dataclass(frozen=True)
@@ -213,7 +216,13 @@ class TaskStateMachineService:
         task.offer_expires_at = acceptance.expires_at
         await self._session.flush()
         transitions = apply_transitions(task, ("task.offered",))
-        self._emit(task, transitions, acceptance_id=acceptance.id, assignee_id=assignee_id)
+        self._emit(
+            task,
+            transitions,
+            actor=actor,
+            acceptance_id=acceptance.id,
+            assignee_id=assignee_id,
+        )
         return task
 
     async def accept_task(
@@ -256,7 +265,7 @@ class TaskStateMachineService:
             policy_key = "accept_user"
         assert_command_allowed(task, policy_key)
         transitions = apply_transitions(task, TASK_COMMAND_POLICIES[policy_key].events)
-        self._emit(task, transitions, **data)
+        self._emit(task, transitions, actor=actor, **data)
         return task
 
     async def decline_task(
@@ -275,7 +284,7 @@ class TaskStateMachineService:
         if not await self._guard.may_accept(task=task, actor=actor):
             raise DomainError("forbidden", "Only the current assignee or owner may decline")
         transitions = decline_offer(task, acceptance, reason=reason, now=_utcnow())
-        self._emit(task, transitions, acceptance_id=acceptance.id, reason=reason)
+        self._emit(task, transitions, actor=actor, acceptance_id=acceptance.id, reason=reason)
         return task
 
     async def expire_offer(self, *, task_id: str) -> Task:
@@ -310,7 +319,7 @@ class TaskStateMachineService:
             raise DomainError("forbidden", "Only the current human assignee may start work")
         assert_command_allowed(task, "start")
         transitions = apply_transitions(task, ("task.started",))
-        self._emit(task, transitions)
+        self._emit(task, transitions, actor=actor)
         return task
 
     async def submit_task(
@@ -330,7 +339,7 @@ class TaskStateMachineService:
             raise DomainError("forbidden", "Only the current assignee may submit")
         assert_command_allowed(task, "submit")
         transitions = apply_transitions(task, ("task.submitted",))
-        self._emit(task, transitions, reason=summary)
+        self._emit(task, transitions, actor=actor, reason=summary)
         return task
 
     async def review_task(
@@ -361,7 +370,7 @@ class TaskStateMachineService:
                 data["acceptance_id"] = acceptance.id
             self._clear_assignee(task)
         transitions = apply_transitions(task, TASK_COMMAND_POLICIES[policy_key].events)
-        self._emit(task, transitions, **data)
+        self._emit(task, transitions, actor=actor, **data)
         return task
 
     async def cancel_task(
@@ -395,7 +404,7 @@ class TaskStateMachineService:
             data["authorization_id"] = authorization.id
         self._clear_assignee(task)
         transitions = apply_transitions(task, ("task.cancelled",))
-        self._emit(task, transitions, **data)
+        self._emit(task, transitions, actor=actor, **data)
         return task
 
     async def decide_authorization(
@@ -453,7 +462,7 @@ class TaskStateMachineService:
             policy_key = "authorization_reject"
         assert_command_allowed(task, policy_key)
         transitions = apply_transitions(task, TASK_COMMAND_POLICIES[policy_key].events)
-        self._emit(task, transitions, **data)
+        self._emit(task, transitions, actor=actor, **data)
         return task
 
     async def expire_authorization(self, *, authorization_id: str) -> Task:
@@ -682,18 +691,22 @@ class TaskStateMachineService:
         self,
         task: Task,
         transitions: list[AppliedTransition],
+        *,
+        actor: TaskActor | None = None,
         **extra: Any,
     ) -> None:
+        origin = actor or SYSTEM_TASK_ACTOR
         for transition in transitions:
             payload: dict[str, Any] = dict(transition.payload())
             payload.update({key: value for key, value in extra.items() if value is not None})
-            append_outbox_event(
+            append_task_outbox_event(
                 self._session,
                 enterprise_id=task.enterprise_id,
-                aggregate_type="task",
                 aggregate_id=task.id,
                 event_type=transition.event_type,
                 payload=payload,
+                actor_type=origin.type,
+                actor_id=origin.id,
             )
 
 
