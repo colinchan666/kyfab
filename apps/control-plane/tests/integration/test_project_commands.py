@@ -17,6 +17,7 @@ import jsonschema
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession
 from tests.integration.test_work_commands import PermissiveGuard
 
 from kyfab.api.app import create_app
@@ -391,6 +392,19 @@ def test_project_lifecycle_membership_and_isolation() -> None:
             detail_after_stale = client.get(f"/api/v1/projects/{project_id}").json()
             assert detail_after_stale["name"] == "Payments v2"
             assert detail_after_stale["state_version"] == 2
+
+            # Same-value field edits are no-ops: no version bump, no audit noise.
+            unchanged = client.patch(
+                f"/api/v1/projects/{project_id}",
+                headers={"Idempotency-Key": f"project-unchanged-{suffix}"},
+                json={
+                    "name": "Payments v2",
+                    "settings": {"max_active_worker_runs": 1},
+                    "expected_version": 2,
+                },
+            )
+            assert unchanged.status_code == 200
+            assert unchanged.json()["state_version"] == 2
 
             # Explicit null clears description; omitted field leaves it alone.
             still_set = client.patch(
@@ -1233,5 +1247,90 @@ def test_create_task_racing_archive_never_leaves_live_tasks() -> None:
 
     try:
         asyncio.run(_run())
+    finally:
+        _cleanup(data)
+
+
+def test_project_writes_commit_once_with_idempotency_result(monkeypatch: Any) -> None:
+    """Business changes and the idempotency record commit in one transaction."""
+
+    data = _seed()
+    settings = data["settings"]
+    app = create_app(settings)
+    holder: dict[str, AuthPrincipal] = {"principal": _principal(data, "owner")}
+    app.dependency_overrides[get_current_principal] = lambda: holder["principal"]
+
+    commit_count = 0
+    real_commit = AsyncSession.commit
+
+    async def counting_commit(self: AsyncSession) -> None:
+        nonlocal commit_count
+        commit_count += 1
+        await real_commit(self)
+
+    monkeypatch.setattr(AsyncSession, "commit", counting_commit)
+    suffix = data["suffix"]
+
+    try:
+        with TestClient(app) as client:
+            create_url = f"/api/v1/teams/{data['team_id']}/projects"
+            create_key = {"Idempotency-Key": f"tx-create-{suffix}"}
+            create_body = {
+                "name": "Tx project",
+                "manager_agent_id": str(new_id()),
+                "manager_agent_version_id": str(new_id()),
+            }
+            before = commit_count
+            created = client.post(create_url, headers=create_key, json=create_body)
+            assert created.status_code == 201, created.text
+            assert commit_count - before == 1
+
+            before = commit_count
+            replay = client.post(create_url, headers=create_key, json=create_body)
+            assert replay.status_code == 201
+            assert replay.json() == created.json()
+            assert commit_count - before == 0
+
+            project_id = created.json()["project"]["id"]
+            patch_url = f"/api/v1/projects/{project_id}"
+            patch_key = {"Idempotency-Key": f"tx-patch-{suffix}"}
+            patch_body = {"name": "Tx project v2", "expected_version": 1}
+            before = commit_count
+            patched = client.patch(patch_url, headers=patch_key, json=patch_body)
+            assert patched.status_code == 200, patched.text
+            assert patched.json()["state_version"] == 2
+            assert commit_count - before == 1
+
+            before = commit_count
+            replay_patch = client.patch(patch_url, headers=patch_key, json=patch_body)
+            assert replay_patch.status_code == 200
+            assert replay_patch.json() == patched.json()
+            assert commit_count - before == 0
+
+            members_url = f"{patch_url}/members"
+            member_key = {"Idempotency-Key": f"tx-member-add-{suffix}"}
+            member_body = {"user_id": data["worker_id"], "role": "member"}
+            before = commit_count
+            added = client.post(members_url, headers=member_key, json=member_body)
+            assert added.status_code == 201, added.text
+            assert commit_count - before == 1
+
+            member_url = f"{members_url}/{data['worker_id']}"
+            role_key = {"Idempotency-Key": f"tx-member-role-{suffix}"}
+            before = commit_count
+            role_changed = client.patch(member_url, headers=role_key, json={"role": "admin"})
+            assert role_changed.status_code == 200, role_changed.text
+            assert commit_count - before == 1
+
+            del_key = {"Idempotency-Key": f"tx-member-del-{suffix}"}
+            before = commit_count
+            removed = client.delete(member_url, headers=del_key)
+            assert removed.status_code == 204, removed.text
+            assert commit_count - before == 1
+
+            before = commit_count
+            replay_del = client.delete(member_url, headers=del_key)
+            assert replay_del.status_code == 204
+            assert commit_count - before == 0
     finally:
         _cleanup(data)

@@ -5630,7 +5630,7 @@ components:
     ProjectUpdate:
       type: object
       additionalProperties: false
-      minProperties: 1
+      minProperties: 2
       required:
       - expected_version
       properties:

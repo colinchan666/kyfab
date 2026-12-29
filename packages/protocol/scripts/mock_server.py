@@ -219,9 +219,12 @@ class ProjectUpdate(BaseModel):
     settings: dict | None = None
 
     def require_change(self) -> ProjectUpdate:
-        no_text_change = self.name is None and self.description is None and self.status is None
-        if no_text_change and (self.settings is None or not self.settings):
+        present = self.model_fields_set & {"name", "description", "status", "settings"}
+        if not present:
             raise MockError(400, "validation_failed", "At least one field is required")
+        for field in present - {"description"}:
+            if getattr(self, field) is None:
+                raise MockError(400, "validation_failed", f"{field} must not be null")
         return self
 
 
@@ -1666,21 +1669,32 @@ def create_mock_app() -> FastAPI:
         project = _require_project(project_id)
         _require_project_admin(project_id, session)
         if project["state_version"] != payload.expected_version:
-            raise MockError(409, "state_conflict", "expected_version does not match current state_version")
-        changed = (
-            payload.name is not None
-            or payload.description is not None
-            or (payload.status is not None and payload.status != project["status"])
-            or payload.settings is not None
-        )
-        if payload.name is not None:
+            raise MockError(
+                409, "state_conflict", "expected_version does not match current state_version"
+            )
+        archived = project["status"] == "archived"
+        if archived and payload.settings is not None:
+            raise MockError(
+                409, "state_conflict", "An archived project only allows name/description"
+            )
+        if archived and payload.status == "active":
+            raise MockError(409, "state_conflict", "Archived projects cannot be reactivated")
+        changed = False
+        if payload.name is not None and payload.name != project["name"]:
             project["name"] = payload.name
-        if payload.description is not None:
+            changed = True
+        if (
+            "description" in payload.model_fields_set
+            and payload.description != project["description"]
+        ):
             project["description"] = payload.description
-        if payload.status is not None:
+            changed = True
+        if payload.status is not None and payload.status != project["status"]:
             project["status"] = payload.status
-        if payload.settings is not None:
+            changed = True
+        if payload.settings is not None and payload.settings != project["settings"]:
             project["settings"] = payload.settings
+            changed = True
         if changed:
             project["state_version"] += 1
             project["updated_at"] = _iso(_utcnow())
@@ -1718,6 +1732,8 @@ def create_mock_app() -> FastAPI:
             return _idempotent_result(replay)
         project = _require_project(project_id)
         _require_project_admin(project_id, session)
+        if project["status"] == "archived":
+            raise MockError(409, "state_conflict", "Project is archived")
         if _project_role(project_id, payload.user_id) is not None:
             raise MockError(409, "conflict", "User is already a project member")
         enterprise_user = next(
@@ -1760,8 +1776,10 @@ def create_mock_app() -> FastAPI:
         replay = _idempotency_replay(session, scope, idempotency_key, fingerprint)
         if replay is not None:
             return _idempotent_result(replay)
-        _require_project(project_id)
+        project = _require_project(project_id)
         _require_project_admin(project_id, session)
+        if project["status"] == "archived":
+            raise MockError(409, "state_conflict", "Project is archived")
         member = next(
             (
                 member
@@ -1804,8 +1822,10 @@ def create_mock_app() -> FastAPI:
         replay = _idempotency_replay(session, scope, idempotency_key, fingerprint)
         if replay is not None:
             return _idempotent_result(replay)
-        _require_project(project_id)
+        project = _require_project(project_id)
         _require_project_admin(project_id, session)
+        if project["status"] == "archived":
+            raise MockError(409, "state_conflict", "Project is archived")
         index = next(
             (
                 index
@@ -2532,9 +2552,7 @@ def create_mock_app() -> FastAPI:
     # ------------------------------------------------------------------
 
     def _require_agent(agent_id: str) -> dict:
-        agent = next(
-            (item for item in mock_state.agents if item["id"] == agent_id), None
-        )
+        agent = next((item for item in mock_state.agents if item["id"] == agent_id), None)
         if agent is None:
             raise MockError(404, "not_found", "Agent not found")
         return agent
@@ -2563,14 +2581,17 @@ def create_mock_app() -> FastAPI:
     def _append_agent_version(
         agent: dict, payload: AgentVersionCreate, session: MockSession
     ) -> dict:
-        version_no = max(
-            (
-                item["version_no"]
-                for item in mock_state.agent_versions
-                if item["agent_id"] == agent["id"]
-            ),
-            default=0,
-        ) + 1
+        version_no = (
+            max(
+                (
+                    item["version_no"]
+                    for item in mock_state.agent_versions
+                    if item["agent_id"] == agent["id"]
+                ),
+                default=0,
+            )
+            + 1
+        )
         now = _iso(_utcnow())
         version = {
             "id": new_id(),
@@ -2643,10 +2664,13 @@ def create_mock_app() -> FastAPI:
 
     def _emit_run_event(run: dict, event_type: str, data: dict) -> None:
         """Append a run stream record and the matching domain event."""
-        seq = max(
-            (item["seq"] for item in mock_state.run_events if item["run_id"] == run["id"]),
-            default=0,
-        ) + 1
+        seq = (
+            max(
+                (item["seq"] for item in mock_state.run_events if item["run_id"] == run["id"]),
+                default=0,
+            )
+            + 1
+        )
         now = _iso(_utcnow())
         mock_state.run_events.append(
             {
@@ -2699,8 +2723,7 @@ def create_mock_app() -> FastAPI:
             raise MockError(
                 409,
                 "state_conflict",
-                f"run.{run['status']} cannot transition to "
-                f"{RUN_EVENT_TARGET_STATE[event_type]}",
+                f"run.{run['status']} cannot transition to {RUN_EVENT_TARGET_STATE[event_type]}",
             )
         if RUN_EVENT_TARGET_STATE[event_type] in RUN_TERMINAL_STATUSES:
             run["ended_at"] = _iso(_utcnow())
@@ -2767,9 +2790,7 @@ def create_mock_app() -> FastAPI:
         cursor: str | None = None,
     ) -> dict:
         session = _require_session(request)
-        items = [
-            item for item in mock_state.agents if item["owner_user_id"] == session.user_id
-        ]
+        items = [item for item in mock_state.agents if item["owner_user_id"] == session.user_id]
         page, next_cursor = _paginate(items, cursor, limit)
         return {"items": copy.deepcopy(page), "next_cursor": next_cursor}
 
@@ -2846,10 +2867,7 @@ def create_mock_app() -> FastAPI:
             item
             for item in mock_state.runtimes
             if item["enterprise_id"] == enterprise_id
-            and (
-                item["owner_type"] != "user"
-                or item["owner_id"] == session.user_id
-            )
+            and (item["owner_type"] != "user" or item["owner_id"] == session.user_id)
         ]
         page, next_cursor = _paginate(items, cursor, limit)
         return {"items": copy.deepcopy(page), "next_cursor": next_cursor}
@@ -2877,7 +2895,9 @@ def create_mock_app() -> FastAPI:
         for member in mock_state.project_members:
             if member["project_id"] != project_id:
                 continue
-            entries.append({"entry_type": "human", "binding": None, "member": copy.deepcopy(member)})
+            entries.append(
+                {"entry_type": "human", "binding": None, "member": copy.deepcopy(member)}
+            )
         page, next_cursor = _paginate(entries, cursor, limit)
         return {"items": page, "next_cursor": next_cursor}
 

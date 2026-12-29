@@ -224,13 +224,13 @@ class ProjectService:
                 "An archived project only allows name or description edits",
             )
         changed: list[str] = []
-        if name is not None:
+        if name is not None and name != project.name:
             project.name = name
             changed.append("name")
-        if description is not None or clear_description:
+        if (description is not None or clear_description) and description != project.description:
             project.description = description
             changed.append("description")
-        if settings is not None:
+        if settings is not None and settings != project.settings:
             project.settings = settings
             changed.append("settings")
         archiving = status == "archived" and not archived

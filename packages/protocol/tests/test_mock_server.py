@@ -597,6 +597,99 @@ def test_mock_c_project_and_membership_are_stateful() -> None:
         assert stale.status_code == 409
         assert stale.json()["error"]["code"] == "state_conflict"
 
+        # Schema and mock both reject expected_version-only updates.
+        assert not Draft202012Validator(_schema("ProjectUpdate")).is_valid({"expected_version": 1})
+        only_version = client.patch(
+            f"/api/v1/projects/{new_project_id}",
+            headers=_auth(tokens, "c-project-only-ver"),
+            json={"expected_version": 2},
+        )
+        assert only_version.status_code == 400
+
+        # Same-value edit does not bump state_version.
+        same = client.patch(
+            f"/api/v1/projects/{new_project_id}",
+            headers=_auth(tokens, "c-project-same"),
+            json={"name": "Billing Rewrite v2", "expected_version": 2},
+        )
+        assert same.status_code == 200
+        assert same.json()["state_version"] == 2
+
+        # Explicit null clears description; settings={} is a valid value.
+        set_desc = client.patch(
+            f"/api/v1/projects/{new_project_id}",
+            headers=_auth(tokens, "c-project-set-desc"),
+            json={"description": "Temp notes", "expected_version": 2},
+        )
+        assert set_desc.status_code == 200
+        clear_desc = client.patch(
+            f"/api/v1/projects/{new_project_id}",
+            headers=_auth(tokens, "c-project-clear-desc"),
+            json={"description": None, "expected_version": 3},
+        )
+        assert clear_desc.status_code == 200
+        assert clear_desc.json()["description"] is None
+        assert clear_desc.json()["state_version"] == 4
+
+        # Empty settings on a project whose settings are already {} is a no-op.
+        empty_settings = client.patch(
+            f"/api/v1/projects/{new_project_id}",
+            headers=_auth(tokens, "c-project-empty-settings"),
+            json={"settings": {}, "expected_version": 4},
+        )
+        assert empty_settings.status_code == 200
+        assert empty_settings.json()["state_version"] == 4
+
+        changed_settings = client.patch(
+            f"/api/v1/projects/{new_project_id}",
+            headers=_auth(tokens, "c-project-changed-settings"),
+            json={"settings": {"offer_ttl_seconds": 1800}, "expected_version": 4},
+        )
+        assert changed_settings.status_code == 200
+        assert changed_settings.json()["state_version"] == 5
+
+        # Archiving is irreversible and locks settings and member writes.
+        archived = client.patch(
+            f"/api/v1/projects/{new_project_id}",
+            headers=_auth(tokens, "c-project-archive"),
+            json={"status": "archived", "expected_version": 5},
+        )
+        assert archived.status_code == 200
+        assert archived.json()["state_version"] == 6
+
+        reactivate = client.patch(
+            f"/api/v1/projects/{new_project_id}",
+            headers=_auth(tokens, "c-project-reactivate"),
+            json={"status": "active", "expected_version": 6},
+        )
+        assert reactivate.status_code == 409
+        assert reactivate.json()["error"]["code"] == "state_conflict"
+
+        archived_settings = client.patch(
+            f"/api/v1/projects/{new_project_id}",
+            headers=_auth(tokens, "c-project-arch-settings"),
+            json={"settings": {"offer_ttl_seconds": 60}, "expected_version": 6},
+        )
+        assert archived_settings.status_code == 409
+
+        member_writes = [
+            client.post(
+                f"/api/v1/projects/{new_project_id}/members",
+                headers=_auth(tokens, "c-project-arch-add"),
+                json={"user_id": GRACE_ID, "role": "member"},
+            ),
+            client.patch(
+                f"/api/v1/projects/{new_project_id}/members/{USER_ID}",
+                headers=_auth(tokens, "c-project-arch-patch"),
+                json={"role": "admin"},
+            ),
+            client.delete(
+                f"/api/v1/projects/{new_project_id}/members/{USER_ID}",
+                headers=_auth(tokens, "c-project-arch-del"),
+            ),
+        ]
+        assert [response.status_code for response in member_writes] == [409, 409, 409]
+
 
 def test_mock_c_task_human_lifecycle_reaches_done() -> None:
     with TestClient(create_mock_app()) as client:

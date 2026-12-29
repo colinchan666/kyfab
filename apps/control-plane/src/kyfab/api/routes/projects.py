@@ -206,7 +206,6 @@ async def create_project(
         manager_agent_id=str(payload.manager_agent_id),
         manager_agent_version_id=str(payload.manager_agent_version_id),
     )
-    await session.commit()
     user = await session.get(User, membership.user_id)
     assert user is not None
     body = ProjectCreateResponse(
@@ -261,7 +260,6 @@ async def update_project(
         status=payload.status,
         settings=(payload.settings.model_dump(exclude_none=True) if payload.settings else None),
     )
-    await session.commit()
     body = _project_response(project).model_dump(mode="json")
     return await complete_idempotent_write(claim, status_code=200, body=body)
 
@@ -325,7 +323,6 @@ async def add_project_member(
         user_id=str(payload.user_id),
         role=payload.role,
     )
-    await session.commit()
     user = await session.get(User, member.user_id)
     assert user is not None
     body = _member_response(member, user).model_dump(mode="json")
@@ -359,7 +356,6 @@ async def update_project_member(
         user_id=str(user_id),
         role=payload.role,
     )
-    await session.commit()
     user = await session.get(User, member.user_id)
     assert user is not None
     body = _member_response(member, user).model_dump(mode="json")
@@ -395,7 +391,6 @@ async def remove_project_member(
         project_id=str(project_id),
         user_id=str(user_id),
     )
-    await session.commit()
     return await complete_idempotent_write(claim, status_code=204, body=None)
 
 
