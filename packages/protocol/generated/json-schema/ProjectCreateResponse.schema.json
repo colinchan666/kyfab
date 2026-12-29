@@ -91,7 +91,7 @@
         "manager_binding_id": {
           "type": "string",
           "format": "uuid",
-          "description": "Identifier of the manager binding created in the same transaction; the full binding schema is owned by the B slice."
+          "description": "Reserved manager binding identifier persisted on the project row. Until C-03/B-03 persist agent.project_agent_bindings, no binding row exists yet and this is only a reserved identifier. Once C-03 lands, new projects create the binding row in the same transaction adopting this ID; projects created before C-03 require the C-03 backfill/adoption step. The full binding schema is owned by the B slice."
         },
         "membership": {
           "$ref": "#/$defs/ProjectMember"

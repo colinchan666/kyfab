@@ -114,11 +114,11 @@
 |---|---|---|---|
 | `POST` | `/teams/{team_id}/projects` | 创建项目并绑定 manager Agent | 团队内允许创建项目的用户；成为项目 owner/admin |
 | `GET` | `/projects/{project_id}` | 项目详情与设置 | 项目成员 |
-| `PATCH` | `/projects/{project_id}` | 项目名称/描述/设置；归档不可逆（回 active 409），同事务取消全部非终态任务并撤销 pending/approved 授权；归档后改 settings 为 409，仅 name/description 可改 | 项目管理员 |
+| `PATCH` | `/projects/{project_id}` | 项目名称/描述/设置；须带 `expected_version`（不匹配 409 `state_conflict`，真实变更递增 `state_version`，重复归档匹配版本时幂等 200 不递增）；归档不可逆（回 active 409），本地事务取消全部非终态任务并撤销 pending/approved 授权，活跃 worker Run 由 B-10 异步幂等取消；归档后任务命令/offer/受理/授权决定/启动 Run 与改 settings、成员写操作均 409，仅 name/description 可改 | 项目管理员 |
 | `GET` | `/projects/{project_id}/members` | 项目成员 | 项目成员 |
 | `POST` | `/projects/{project_id}/members` | 添加项目成员（归档项目 409） | 项目管理员；跨团队成员需显式添加 |
-| `PATCH` | `/projects/{project_id}/members/{user_id}` | 修改项目角色（归档项目 409）；须保留至少一名 active owner/admin，manager Agent 所有者在其绑定存续期间必须保持管理员 | 项目管理员 |
-| `DELETE` | `/projects/{project_id}/members/{user_id}` | 移除项目成员（归档项目 409）；offered 自动释放回 open，仍持未完结任务责任（非终态 human_owner 或 accepted/in_progress/in_review assignee）则 409；失效其 worker Agent 绑定，不能移除最后一个 owner/admin | 项目管理员 |
+| `PATCH` | `/projects/{project_id}/members/{user_id}` | 修改项目角色（归档项目 409）；须保留至少一名 active owner/admin；manager Agent 所有者在其绑定存续期间必须保持管理员（后者随 B-03 绑定表落地后强制） | 项目管理员 |
+| `DELETE` | `/projects/{project_id}/members/{user_id}` | 移除项目成员（归档项目 409）；offered 自动释放回 open，仍持未完结任务责任（非终态 human_owner 或 accepted/in_progress/in_review assignee）则 409，不能移除最后一个 owner/admin；失效其 worker Agent 绑定（随 B-03 绑定表落地后执行） | 项目管理员 |
 | `GET` | `/projects/{project_id}/audit-events` | 项目动作审计 | 项目管理员 |
 | `POST` | `/projects/{project_id}/knowledge-mounts` | 挂载企业/团队知识集合 | 项目管理员或知识管理员（按目标权限） |
 | `PATCH` | `/projects/{project_id}/knowledge-mounts/{mount_id}` | 切换 latest/pinned 或快照 | 项目管理员/知识管理员 |
@@ -130,6 +130,8 @@
 - manager binding 的 role 为 `manager`，同事务创建；
 - 当前项目不存在其他 active manager；
 - manager 不能同时被创建为 worker。
+
+落地节奏：C-02 先持久化三个 manager 引用预留列（`manager_binding_id` 为预留主键，**尚未创建真实 binding 行**），`agent.project_agent_bindings` 与 B-02 Agent 表就绪后由 C-03 调用 B-03 绑定服务同事务创建真实 binding（新创建项目沿用预留 `manager_binding_id`；C-03 前的存量预留项目走 C-03 补绑方案）并强制上述规则。跨任务开放项与验收条件见 `state-machines.md` §9.6。
 
 ### 3.4 Task 与执行授权
 

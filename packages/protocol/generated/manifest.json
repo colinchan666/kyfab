@@ -7,7 +7,7 @@
       "version": "0.1.0-w2-draft",
       "status": "w2-draft",
       "source": "contracts/openapi/openapi.yaml",
-      "source_sha256": "6b92f7a4f9611a7d568ba498cb380bf566bfd071b41db5d3b37a11cab7bfe5c2",
+      "source_sha256": "5fdd476238602f5257b9ad0198babda4b520b07261e104de9e6fd1a06a6ddf74",
       "bundle": "generated/openapi/openapi.json"
     }
   ],

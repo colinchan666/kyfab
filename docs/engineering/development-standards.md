@@ -100,7 +100,7 @@
 - 使用 [接口契约](../architecture/interface-contracts.md) 中的路径、字段、状态机和错误格式。
 - 写操作支持 `Idempotency-Key`；客户端重试必须复用同一个 key。服务端至少保存幂等结果到业务承诺窗口结束。
 - 带 `Idempotency-Key` 的写接口必须复用共享的幂等编排能力，统一处理 scope、request fingerprint、replay 和结果存储；不得在每个路由复制 claim/replay/store 流程。需要返回不可持久化秘密（如 token/credential）的接口可以使用明确的专用重放逻辑，但不得保存秘密明文。
-- 任务等状态对象使用 `state_version`；并发修改传 `expected_version`，冲突返回 `409 version_conflict`，不得最后写入覆盖。
+- 任务等状态对象使用 `state_version`；并发修改传 `expected_version`，冲突返回 `409 state_conflict`（`error.code = state_conflict`），不得最后写入覆盖。
 - 事件通过 outbox 发布，采用至少一次投递；消费者按 `event_id` 去重。不得声称“恰好一次”。
 - 实现 outbox dispatcher、worker 或其他跨进程副作用前，必须在设计或 PR 中写明交付语义、幂等键、重试与退避、毒丸/死信、consumer checkpoint 所有权和保留策略；未定义这些约定的异步接线不得合并。
 - Agent 消息使用项目内信封、幂等键和确认机制；必须按项目 ID 隔离，跨项目消息一律拒绝。

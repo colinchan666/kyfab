@@ -303,26 +303,28 @@ Agent 消息使用持久化投递，不直接做 Agent-to-Agent 网络连接：
 
 | 状态 | 含义 | 备注 |
 |---|---|---|
-| `active` | 初始状态；正常进行成员管理、任务调度与知识挂载 | 创建时必须同事务绑定 manager（要求「恰好一个 active manager」只约束 active 项目） |
+| `active` | 初始状态；正常进行成员管理、任务调度与知识挂载 | 目标契约要求创建时同事务绑定 manager（要求「恰好一个 active manager」只约束 active 项目）；C-03 真实绑定落表前为预留引用，见 §9.6 |
 | `archived` | 终态；只读保留历史，不再执行工作，不调度新 Run | 不可回 `active`；不要求 active manager binding |
 
 ### 9.2 迁移
 
+Project 是带版本的状态资源：`Project.state_version` 初始为 1，`PATCH` 必须携带 `expected_version`。服务端在项目行 `FOR UPDATE` 锁内比对版本，不匹配返回 409 `state_conflict`（`error.code = state_conflict`）；仅在字段或状态真实变化时递增 `state_version`。
+
 | 动作 / 审计 action | 源状态 | 目标状态 | 执行者 | 规则与副作用 |
 |---|---|---|---|---|
-| `project.archived`（审计 action；不新增领域事件类型） | `active` | `archived` | 项目 owner/admin | 见下「归档事务副作用」 |
-| 重复提交 `status = "archived"` | `archived` | `archived` | 项目 owner/admin | 幂等 no-op：返回 200，不重复触发副作用，不重复写 `project.archived` 审计 |
+| `project.archived`（审计 action；不新增领域事件类型） | `active` | `archived` | 项目 owner/admin | 校验 `expected_version` 通过后执行下节「归档副作用」，`state_version` 递增 1 |
+| 重复提交 `status = "archived"` | `archived` | `archived` | 项目 owner/admin | 仍需匹配 `expected_version`（过期版本 409）；匹配则幂等 no-op：返回 200，不递增 `state_version`、不重复触发副作用、不重复写 `project.archived` 审计 |
 | 任何 `archived → active` | `archived` | 拒绝 | — | 409 `state_conflict`（`error.code = state_conflict`） |
 
-### 9.3 归档事务副作用
+### 9.3 归档副作用
 
-`PATCH /projects/{project_id}` 提交 `status = "archived"` 时，以下动作**必须在同一数据库事务内完成**（锁顺序 project → task）：
+`PATCH /projects/{project_id}`（携带 `expected_version`）提交 `status = "archived"` 时：**第 1、2、4 步在同一个 C 侧数据库本地事务内原子完成**（锁顺序 project → task）；**第 3 步的 worker Run 取消不在该本地事务内**，通过 B 的 Run 生命周期异步、幂等完成（外部 Run 取消不可能与本地 DB 提交原子合并）；第 5 步的 Guard 随本地事务提交立即生效。
 
-1. **取消非终态任务**：项目内所有处于 `open`/`offered`/`accepted`/`pending_authorization`/`authorized`/`in_progress`/`in_review` 的任务按 C-01 `cancel` 迁移到 `cancelled`：当前 `offered`/`accepted` 的 acceptance 置 `superseded`、清空 `assignee`、写入 `task.cancelled` outbox 事件（`reason = "project archived"`）。
-2. **撤销执行授权**：项目内所有 `pending`/`approved` 的 `TaskExecutionAuthorization` 置为 `revoked` 并记录 `revoked_at`、`state_version` 递增；即使其关联任务已是终态，残留 pending/approved 授权也不允许存活。
-3. **取消活跃 worker Run**：项目内非终态 worker Run 必须通过 Run 取消路径（B 拥有的 Run 生命周期，不直接改 Run 表）一并取消。实现说明：`runtime.runs` 表归 B 且尚未在控制面落地前，C 侧先保证第 1、2 步（取消关联任务并撤销授权）与第 5 步守卫拒绝，Run 行的取消由 B 接入后补齐联调。
-4. **写状态与审计**：项目 `status` 改为 `archived`，追加一条 `project.archived` 审计事件（`metadata` 含 `cancelled_tasks`）。项目归档不新增 `project.*` 领域事件类型——活跃任务取消已由 `task.cancelled` 事件承载，授权失效由授权状态查询保证。
-5. **立即生效的 Guard 拒绝**：提交后，一切针对该项目的新建任务、发 offer、受理、授权批准、启动 worker Run 必须被拒绝（与 `authorization.md` §4 的 Guard 实时计算要求一致）。
+1. **取消非终态任务**（本地事务内）：项目内所有处于 `open`/`offered`/`accepted`/`pending_authorization`/`authorized`/`in_progress`/`in_review` 的任务按 C-01 `cancel` 迁移到 `cancelled`：当前 `offered`/`accepted` 的 acceptance 置 `superseded`、清空 `assignee`、写入 `task.cancelled` outbox 事件（`reason = "project archived"`）。
+2. **撤销执行授权**（本地事务内）：项目内所有 `pending`/`approved` 的 `TaskExecutionAuthorization` 置为 `revoked` 并记录 `revoked_at`、`state_version` 递增；即使其关联任务已是终态，残留 pending/approved 授权也不允许存活。
+3. **取消活跃 worker Run**（异步、幂等，由 B-10 执行）：项目内非终态 worker Run 必须通过 Run 取消路径（B 拥有的 Run 生命周期，C 不直接改 `runtime.runs` 表）取消。B-10 消费带 `reason = "project archived"` 的 `task.cancelled` 事件或接收幂等取消请求，负责去重、重试直至对应 Run 进入终态。B-10 落地前 C 侧先保证第 1、2、4 步与第 5 步 C 侧入口的 Guard，Run 取消与联调作为跨任务开放项跟踪（见 §9.6 OI-3）。
+4. **写状态、版本与审计**（本地事务内）：项目 `status` 改为 `archived`、`state_version` 递增 1，追加一条 `project.archived` 审计事件（`metadata` 含 `cancelled_tasks`）。项目归档不新增 `project.*` 领域事件类型——活跃任务取消已由 `task.cancelled` 事件承载，授权失效由授权状态查询保证。
+5. **立即生效的 Guard 拒绝**：本地事务提交后，一切针对该项目的新建任务、发 offer、受理、授权决定、人工 `start_task`、`run_started` 必须返回 409 `state_conflict`（与 `authorization.md` §4 的 Guard 实时计算要求一致）。实现要点：`create_task` 先锁 project 行 `FOR UPDATE` 再写入（与归档按 project → task 串行化，防止快照后插入的任务漏取消）；`offer_task` 检查已锁的 project 行；task-first 命令在持有 task 锁后**非加锁**读取项目状态（绝不在持 task 锁时再锁 project 行造成锁序倒置），未完结任务的最终一致由归档持有的 task 行锁保证。
 
 ### 9.4 状态 × 操作守卫矩阵
 
@@ -335,8 +337,10 @@ Agent 消息使用持久化投递，不直接做 Agent-to-Agent 网络连接：
 | 新增成员 / 改角色 / 移除成员 | 允许（owner/admin；受最后 owner/admin、成员责任保护约束） | 409 `state_conflict` |
 | 绑定 / 更换 manager | 允许（owner/admin，且调用者拥有目标 Agent；原子替换） | 409 `state_conflict`（C-03 落地绑定后强制） |
 | 知识挂载新增 / 修改 / 撤销 | 允许（owner/admin 或知识管理员） | 409（C-08/C-10 落地挂载接口后强制） |
-| 新建任务 / 发 offer / 受理 / 授权决定 / 启动 Run | 允许（按 Task 状态机与 Guard 校验） | 409（项目 Guard 拒绝） |
-| 归档项目（`status = "archived"`） | 允许（owner/admin） | 幂等 200 no-op |
+| 新建任务 / 发 offer / 受理 / 授权决定 / 启动 Run | 允许（按 Task 状态机与 Guard 校验） | 409 `state_conflict`（项目 Guard 拒绝） |
+| 归档项目（`status = "archived"`） | 允许（owner/admin，校验 `expected_version`） | 校验 `expected_version` 后幂等 200 no-op（不递增 `state_version`） |
+
+注：矩阵中「新建任务 / 发 offer / 受理 / 授权决定」以及人工 `start_task`、C 侧 `run_started` 的项目归档 Guard 已在 `TaskStateMachineService` 强制（任务 HTTP 路由随 C-04/C-05/C-06 暴露后自动继承该守卫）；worker Run 创建接口入口的拒绝由 B-10 在创建 Run 前实时检查项目状态，知识挂载接口守卫由 C-08/C-10 落地时强制。归档后的 `name`/`description` 修改同样需要匹配 `expected_version`。
 
 ### 9.5 成员移除与任务责任（与契约口径一致）
 
@@ -345,4 +349,14 @@ Agent 消息使用持久化投递，不直接做 Agent-to-Agent 网络连接：
 - **自动释放**：该成员当前被 offer 的任务（`status = offered` 且 `assignee` 为该成员）在同一事务中释放——offer 置 `declined`（记 `declined_at`）、清空 assignee、任务回 `open`、写 `task.acceptance_declined` outbox 事件，审计 actor 记执行移除的管理员。
 - **阻断保护**：若成员仍是任何非终态任务的 `human_owner_id`，或是 `accepted`/`in_progress`/`in_review` 任务的当前 `assignee`，移除返回 409（`state_conflict`），调用方须先将任务转派/取消。v0.1 没有自动任务转派命令，状态机不做隐式转派。
 - **并发约束**：移除过程先锁 project 行，再对被释放和被阻断任务加 `FOR UPDATE`（project → task 锁顺序）；`offer_task` 同样先锁 project 行，保证并发受理/发 offer 与移除不产生丢失更新或指向已移除成员的孤儿 offer。
+
+### 9.6 跨任务依赖与待闭合项（开放跟踪记录）
+
+以下规则属于目标契约，但依赖尚未落地的 B/C 任务表或服务。它们**不是 C-02 已完成项**，在对应任务落地时必须闭合并以测试证明：
+
+| 编号 | 待闭合项 | 责任归属与前置依赖 | C-02 当前基线 | 闭合验收条件 |
+|---|---|---|---|---|
+| **OI-1** | 项目创建/换绑时真实创建 manager binding、校验 manager Agent 所有权与版本、保证 active 项目恰好一个 active manager、manager owner 必须为项目管理员、manager 原子替换 | **C-03** 主导项目创建/换绑编排，调用 **B-03** 绑定服务；依赖 **B-02** `Agent`/`AgentVersion` 表与 **B-03** `agent.project_agent_bindings` 表。职责边界：B 拥有 binding 表和绑定领域服务/原子不变量，C-03 在创建/换绑流程中同事务调用（消除 B-03 与 C-03 清单中“manager 原子替换”的重叠表述） | 仅存 `manager_agent_id`、`manager_agent_version_id` 与预留 `manager_binding_id`（无外键、无真实 binding 行，不校验 Agent 存在性或所有权） | 新项目创建事务以预留 `manager_binding_id` 为主键插入 `role=manager` 的真实 binding 行；非本人拥有的 Agent 或非 active 版本拒绝；并定义存量预留项目（C-03 前创建）的补绑/迁移方案与测试；归档项目绑定/换绑 409 |
+| **OI-2** | 成员移除/降权时失效其 worker Agent bindings；manager binding 存续期间其 owner 必须保持项目管理员 | **B-03** 提供绑定表与绑定失效契约；**C**（C-02 接口扩展/C-15）在 `remove_member`、`update_member_role` 接入；**X-04** 安全验收覆盖 | 仅完成 offered 自动释放、任务责任阻断、最后 owner/admin 保护与成员删除；不触碰 binding | B-03 绑定契约可用后同事务/可靠事件级联失效 worker binding；manager owner 非替换直接降权/移除返回 409；补齐集成测试并通过 X-04「成员移除后 Agent 失效」用例 |
+| **OI-3** | 归档时取消全部非终态 worker Run（B-10）；新建 worker Run 入口拒绝已归档项目（B-10 Run Guard） | **B-10**（Worker Run 编排与取消路径）主责；**C-15 / X-04** 提供归档与隔离联调验证。Run 取消不在 C 的归档本地 DB 事务内，按异步幂等语义验收 | C 本地事务已取消全部非终态任务并撤销全部 pending/approved 授权；C 侧 `run_started` 等入口已拒绝归档项目 | B-10 消费 `task.cancelled`（`reason="project archived"`）或幂等取消端口，去重/重试直至对应非终态 Run 全部进入 `cancelled`/终态；B-10 创建 Run 前实时检查项目非 `archived`；补充「带活跃 worker Run 的项目归档后 Run 全部取消且新 Run 被拒绝」联调测试 |
 
