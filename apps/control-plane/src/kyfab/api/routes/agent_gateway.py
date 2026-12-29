@@ -15,8 +15,10 @@ pattern the integration tests use.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
+import time
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Body, Depends, Request, WebSocket, WebSocketDisconnect
@@ -137,9 +139,24 @@ async def _frame_loop(
     (protocol confusion) refuse the connection.
     """
 
+    limiter = _FrameRateLimiter(
+        rate_per_second=_settings(websocket).gateway_frame_rate_per_second,
+        burst=_settings(websocket).gateway_frame_burst,
+    )
     while True:
         raw = await websocket.receive_text()
-        frame = parse_frame(raw)
+        # REV-18: a flooding connection is refused at the socket
+        # boundary — this is an abuse guard, not a frame-level error.
+        if not limiter.allow():
+            raise GatewayError("rate_limited", "frame rate limit exceeded")
+        try:
+            frame = parse_frame(raw)
+        except GatewayError as exc:
+            # Envelope-level rejection (REV-15 message_id, bad JSON,
+            # unsupported protocol_version): drop the frame, keep the
+            # connection — in-flight runs must keep reporting.
+            logger.info("gateway: dropping invalid frame (%s): %s", exc.code, exc.message)
+            continue
         frame_type = frame.get("type")
         payload = frame.get("payload") or {}
         if frame_type in ("node.hello", "node.welcome"):
@@ -201,12 +218,39 @@ async def _frame_loop(
 
 
 async def _receive_hello(websocket: WebSocket) -> str:
-    """Read the first frame; treat an immediate disconnect as refusal."""
+    """Read the first frame; treat an immediate disconnect as refusal.
 
+    REV-18: the hello must arrive within the configured timeout — an
+    accepted socket that never speaks would otherwise hold a registry
+    slot and a connection slot indefinitely.
+    """
+
+    timeout = _settings(websocket).gateway_hello_timeout_seconds
     try:
-        return await websocket.receive_text()
+        return await asyncio.wait_for(websocket.receive_text(), timeout=timeout)
     except WebSocketDisconnect as exc:
         raise GatewayError("invalid_credentials", "connection closed before hello") from exc
+    except TimeoutError as exc:
+        raise GatewayError("invalid_credentials", "node.hello not received in time") from exc
+
+
+class _FrameRateLimiter:
+    """Per-connection token bucket over inbound frames (REV-18)."""
+
+    def __init__(self, rate_per_second: float, burst: int) -> None:
+        self._rate = rate_per_second
+        self._capacity = float(burst)
+        self._tokens = float(burst)
+        self._updated_at = time.monotonic()
+
+    def allow(self) -> bool:
+        now = time.monotonic()
+        self._tokens = min(self._capacity, self._tokens + (now - self._updated_at) * self._rate)
+        self._updated_at = now
+        if self._tokens < 1.0:
+            return False
+        self._tokens -= 1.0
+        return True
 
 
 async def _refuse(websocket: WebSocket, reason: str) -> None:

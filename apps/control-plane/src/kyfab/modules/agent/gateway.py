@@ -588,4 +588,14 @@ def parse_frame(raw: str | bytes) -> dict[str, Any]:
     frame_type = frame.get("type")
     if not isinstance(frame_type, str) or not frame_type:
         raise GatewayError("invalid_frame", "frame requires a type")
+    # REV-15: the contract's GatewayFrame envelope requires message_id
+    # (non-empty string, maxLength 128) on every frame, node- and
+    # server-originated alike. Frames without one were previously
+    # accepted, which left the frame untraceable in logs and broke the
+    # contract's per-frame identity.
+    message_id = frame.get("message_id")
+    if not isinstance(message_id, str) or not message_id:
+        raise GatewayError("invalid_frame", "frame requires a message_id")
+    if len(message_id) > 128:
+        raise GatewayError("invalid_frame", "message_id exceeds 128 characters")
     return frame

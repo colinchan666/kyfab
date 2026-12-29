@@ -9,6 +9,7 @@ heartbeat pacing, and the un-authorized worker lease refusal.
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, cast
@@ -17,6 +18,8 @@ from uuid import uuid4
 import pytest
 
 import kyfab.modules.agent.gateway as gateway_module
+from kyfab.api.routes.agent_gateway import _FrameRateLimiter
+from kyfab.core.config import Settings
 from kyfab.modules.agent import gateway as gw
 from kyfab.modules.agent.gateway import (
     GatewayError,
@@ -187,6 +190,46 @@ def test_parse_frame_validates_the_envelope() -> None:
     for bad in ("not json", "[1,2]", '{"protocol_version":2}', '{"protocol_version":1}'):
         with pytest.raises(GatewayError):
             parse_frame(bad)
+
+
+def test_parse_frame_requires_a_contract_message_id() -> None:
+    """REV-15: message_id is required (non-empty, maxLength 128)."""
+
+    def frame(**overrides: Any) -> str:
+        base: dict[str, Any] = {
+            "protocol_version": 1,
+            "message_id": "m1",
+            "type": "node.heartbeat",
+            "payload": {},
+        }
+        base.update(overrides)
+        return json.dumps(base)
+
+    assert parse_frame(frame())["message_id"] == "m1"
+    for bad in (
+        frame(message_id=None),
+        frame(message_id=""),
+        frame(message_id=123),
+        frame(message_id="m" * 129),
+    ):
+        with pytest.raises(GatewayError):
+            parse_frame(bad)
+
+
+def test_frame_rate_limiter_refuses_a_flood() -> None:
+    """REV-18: the per-connection token bucket bounds inbound frames."""
+
+    limiter = _FrameRateLimiter(rate_per_second=1.0, burst=3)
+    assert [limiter.allow() for _ in range(4)] == [True, True, True, False]
+
+
+def test_gateway_socket_guard_settings_have_defaults() -> None:
+    """REV-18: the socket guards are configurable, with sane defaults."""
+
+    settings = Settings(environment="test", _env_file=None)
+    assert settings.gateway_hello_timeout_seconds > 0
+    assert settings.gateway_frame_rate_per_second > 0
+    assert settings.gateway_frame_burst >= 1
 
 
 # ----------------------------------------------------------------------

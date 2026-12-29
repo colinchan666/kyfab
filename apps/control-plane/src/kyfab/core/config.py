@@ -79,6 +79,14 @@ class Settings(BaseSettings):
     node_credential_ttl_seconds: int = Field(default=3600, ge=60, le=86400)
     run_token_ttl_seconds: int = Field(default=300, ge=30, le=3600)
     idempotency_ttl_seconds: int = Field(default=86_400, ge=60, le=604_800)
+    # Agent Gateway socket guards (REV-18): a connection must present
+    # node.hello within the timeout, and each connection is limited to a
+    # token-bucket frame rate so a flooding node cannot monopolize the
+    # event loop.
+    gateway_hello_timeout_seconds: float = Field(default=10.0, gt=0, le=120)
+    gateway_frame_rate_per_second: float = Field(default=50.0, gt=0, le=10_000)
+    gateway_frame_burst: int = Field(default=200, ge=1, le=100_000)
+
     outbox_batch_size: int = Field(default=100, ge=1, le=1000)
     notification_worker_batch_size: int = Field(default=100, ge=1, le=1000)
 
