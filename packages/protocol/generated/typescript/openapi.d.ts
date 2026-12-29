@@ -2688,6 +2688,8 @@ export interface components {
             name: string;
             description?: string | null;
             status: components["schemas"]["ProjectStatus"];
+            /** @description Optimistic concurrency version; increments on each real project change. */
+            state_version: number;
             settings: components["schemas"]["ProjectSettings"];
             /** Format: uuid */
             created_by_user_id: string;
@@ -2718,6 +2720,8 @@ export interface components {
             membership: components["schemas"]["ProjectMember"];
         };
         ProjectUpdate: {
+            /** @description Last observed project state_version; mismatch returns 409 state_conflict. */
+            expected_version: number;
             name?: string;
             description?: string | null;
             status?: components["schemas"]["ProjectStatus"];

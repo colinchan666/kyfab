@@ -23,6 +23,7 @@ from kyfab.api.app import create_app
 from kyfab.api.dependencies import get_current_principal
 from kyfab.core.config import Settings
 from kyfab.core.database import create_database
+from kyfab.core.errors import DomainError
 from kyfab.core.ids import new_id
 from kyfab.modules.iam.models import Enterprise, Team, TeamMembership, User
 from kyfab.modules.iam.service import AuthPrincipal
@@ -351,7 +352,7 @@ def test_project_lifecycle_membership_and_isolation() -> None:
             denied_update = client.patch(
                 f"/api/v1/projects/{project_id}",
                 headers={"Idempotency-Key": f"project-member-patch-{suffix}"},
-                json={"name": "Nope"},
+                json={"name": "Nope", "expected_version": 1},
             )
             assert denied_update.status_code == 403
             denied_members = client.get(f"/api/v1/projects/{project_id}/audit-events")
@@ -359,31 +360,56 @@ def test_project_lifecycle_membership_and_isolation() -> None:
 
             # --- update and archive ----------------------------------------
             act("owner")
+            only_version = client.patch(
+                f"/api/v1/projects/{project_id}",
+                headers={"Idempotency-Key": f"project-only-version-{suffix}"},
+                json={"expected_version": 1},
+            )
+            assert only_version.status_code == 400
+
             updated = client.patch(
                 f"/api/v1/projects/{project_id}",
                 headers={"Idempotency-Key": f"project-patch-{suffix}"},
-                json={"name": "Payments v2", "settings": {"max_active_worker_runs": 1}},
+                json={
+                    "name": "Payments v2",
+                    "settings": {"max_active_worker_runs": 1},
+                    "expected_version": 1,
+                },
             )
             assert updated.status_code == 200, updated.text
             assert updated.json()["name"] == "Payments v2"
+            assert updated.json()["state_version"] == 2
             assert updated.json()["settings"]["max_active_worker_runs"] == 1
+
+            stale = client.patch(
+                f"/api/v1/projects/{project_id}",
+                headers={"Idempotency-Key": f"project-stale-{suffix}"},
+                json={"name": "Stale overwrite", "expected_version": 1},
+            )
+            assert stale.status_code == 409
+            assert stale.json()["error"]["code"] == "state_conflict"
+            detail_after_stale = client.get(f"/api/v1/projects/{project_id}").json()
+            assert detail_after_stale["name"] == "Payments v2"
+            assert detail_after_stale["state_version"] == 2
 
             # Explicit null clears description; omitted field leaves it alone.
             still_set = client.patch(
                 f"/api/v1/projects/{project_id}",
                 headers={"Idempotency-Key": f"project-desc-keep-{suffix}"},
-                json={"name": "Payments v3"},
+                json={"name": "Payments v3", "expected_version": 2},
             )
             assert still_set.status_code == 200
+            assert still_set.json()["state_version"] == 3
             assert still_set.json()["description"] == "Consolidate payment providers"
 
             cleared = client.patch(
                 f"/api/v1/projects/{project_id}",
                 headers={"Idempotency-Key": f"project-desc-clear-{suffix}"},
-                json={"description": None},
+                json={"description": None, "expected_version": 3},
             )
             assert cleared.status_code == 200, cleared.text
             assert cleared.json()["description"] is None
+            assert cleared.json()["state_version"] == 4
 
             # --- roles and the last-owner/admin guard (while active) -------
             promoted = client.patch(
@@ -420,34 +446,43 @@ def test_project_lifecycle_membership_and_isolation() -> None:
             archived = client.patch(
                 f"/api/v1/projects/{project_id}",
                 headers={"Idempotency-Key": f"project-archive-{suffix}"},
-                json={"status": "archived"},
+                json={"status": "archived", "expected_version": 4},
             )
             assert archived.status_code == 200, archived.text
             assert archived.json()["status"] == "archived"
+            assert archived.json()["state_version"] == 5
 
             # Archiving is one-way (M-5): archived -> active is rejected.
             reactivate = client.patch(
                 f"/api/v1/projects/{project_id}",
                 headers={"Idempotency-Key": f"project-reactivate-{suffix}"},
-                json={"status": "active"},
+                json={"status": "active", "expected_version": 5},
             )
             assert reactivate.status_code == 409
             assert reactivate.json()["error"]["code"] == "state_conflict"
 
-            # Same-status no-op is allowed.
+            # Same-status no-op is allowed and does not bump state_version.
             still_archived = client.patch(
                 f"/api/v1/projects/{project_id}",
                 headers={"Idempotency-Key": f"project-rearchive-{suffix}"},
-                json={"status": "archived"},
+                json={"status": "archived", "expected_version": 5},
             )
             assert still_archived.status_code == 200
             assert still_archived.json()["status"] == "archived"
+            assert still_archived.json()["state_version"] == 5
+
+            stale_archive = client.patch(
+                f"/api/v1/projects/{project_id}",
+                headers={"Idempotency-Key": f"project-stale-archive-{suffix}"},
+                json={"status": "archived", "expected_version": 4},
+            )
+            assert stale_archive.status_code == 409
 
             # Archived projects lock settings and member management, keep name.
             settings_locked = client.patch(
                 f"/api/v1/projects/{project_id}",
                 headers={"Idempotency-Key": f"archived-settings-{suffix}"},
-                json={"settings": {"offer_ttl_seconds": 60}},
+                json={"settings": {"offer_ttl_seconds": 60}, "expected_version": 5},
             )
             assert settings_locked.status_code == 409
 
@@ -472,10 +507,11 @@ def test_project_lifecycle_membership_and_isolation() -> None:
             rename_archived = client.patch(
                 f"/api/v1/projects/{project_id}",
                 headers={"Idempotency-Key": f"archived-rename-{suffix}"},
-                json={"name": "Payments (archived)"},
+                json={"name": "Payments (archived)", "expected_version": 5},
             )
             assert rename_archived.status_code == 200
             assert rename_archived.json()["name"] == "Payments (archived)"
+            assert rename_archived.json()["state_version"] == 6
 
             audit = client.get(f"/api/v1/projects/{project_id}/audit-events")
             assert audit.status_code == 200, audit.text
@@ -912,10 +948,11 @@ def test_archive_cancels_tasks_and_revokes_authorizations() -> None:
             resp = client.patch(
                 f"/api/v1/projects/{project_id}",
                 headers={"Idempotency-Key": f"archive-cascade-{suffix}"},
-                json={"status": "archived"},
+                json={"status": "archived", "expected_version": 1},
             )
             assert resp.status_code == 200, resp.text
             assert resp.json()["status"] == "archived"
+            assert resp.json()["state_version"] == 2
 
         async def _verify() -> None:
             database = create_database(settings)
@@ -957,5 +994,244 @@ def test_archive_cancels_tasks_and_revokes_authorizations() -> None:
                 await database.dispose()
 
         asyncio.run(_verify())
+    finally:
+        _cleanup(data)
+
+
+def test_archived_project_rejects_all_task_command_entries() -> None:
+    """Every task/offer/accept/auth/start/run entry rejects an archived project."""
+
+    data = _seed()
+    settings = data["settings"]
+
+    async def _run() -> None:
+        database = create_database(settings)
+        try:
+            async with database.session_factory() as session:
+                project = Project(
+                    id=new_id(),
+                    enterprise_id=data["enterprise_id"],
+                    team_id=data["team_id"],
+                    name="Archived guard",
+                    status="active",
+                    settings={},
+                    created_by_user_id=data["owner_id"],
+                    manager_agent_id=new_id(),
+                    manager_agent_version_id=new_id(),
+                    manager_binding_id=new_id(),
+                )
+                session.add(project)
+                session.add(
+                    ProjectMember(
+                        id=new_id(),
+                        enterprise_id=data["enterprise_id"],
+                        project_id=project.id,
+                        user_id=data["owner_id"],
+                        role="owner",
+                    )
+                )
+                await session.commit()
+                service = TaskStateMachineService(session, PermissiveGuard())
+                human = TaskActor(type="user", id=data["owner_id"])
+                worker = TaskActor(type="user", id=data["worker_id"])
+                agent = TaskActor(type="agent", id=new_id())
+
+                t_offer = await service.create_task(
+                    enterprise_id=data["enterprise_id"],
+                    project_id=project.id,
+                    title="Offered",
+                    human_owner_id=data["owner_id"],
+                    created_by=human,
+                )
+                t_human = await service.create_task(
+                    enterprise_id=data["enterprise_id"],
+                    project_id=project.id,
+                    title="Human accepted",
+                    human_owner_id=data["owner_id"],
+                    created_by=human,
+                )
+                t_agent = await service.create_task(
+                    enterprise_id=data["enterprise_id"],
+                    project_id=project.id,
+                    title="Agent authorized",
+                    human_owner_id=data["owner_id"],
+                    created_by=human,
+                )
+                await service.offer_task(
+                    task_id=t_offer.id,
+                    expected_version=1,
+                    actor=human,
+                    assignee_type="user",
+                    assignee_id=data["worker_id"],
+                )
+                for task in (t_human, t_agent):
+                    await service.offer_task(
+                        task_id=task.id,
+                        expected_version=1,
+                        actor=human,
+                        assignee_type=("user" if task.id == t_human.id else "agent"),
+                        assignee_id=(data["worker_id"] if task.id == t_human.id else agent.id),
+                    )
+                await service.accept_task(task_id=t_human.id, expected_version=2, actor=worker)
+                await service.accept_task(task_id=t_agent.id, expected_version=2, actor=agent)
+                auth = await session.scalar(
+                    select(TaskExecutionAuthorization).where(
+                        TaskExecutionAuthorization.task_id == t_agent.id
+                    )
+                )
+                assert auth is not None
+                await service.decide_authorization(
+                    authorization_id=auth.id,
+                    expected_version=4,
+                    actor=human,
+                    decision="approve",
+                )
+                await session.commit()
+
+                project_id = project.id
+                auth_id = auth.id
+                t_offer_id, t_human_id, t_agent_id = t_offer.id, t_human.id, t_agent.id
+                await ProjectService(session).update_project(
+                    principal=_principal(data, "owner"),
+                    project_id=project_id,
+                    expected_version=1,
+                    status="archived",
+                )
+                await session.commit()
+
+                async def _assert_rejected(coro: Any) -> None:
+                    with pytest.raises(DomainError) as exc_info:
+                        await coro
+                    await session.rollback()
+                    assert exc_info.value.code == "state_conflict"
+                    assert exc_info.value.message == "Project is archived"
+
+                await _assert_rejected(
+                    service.create_task(
+                        enterprise_id=data["enterprise_id"],
+                        project_id=project_id,
+                        title="Late task",
+                        human_owner_id=data["owner_id"],
+                        created_by=human,
+                    )
+                )
+                await _assert_rejected(
+                    service.offer_task(
+                        task_id=t_offer_id,
+                        expected_version=2,
+                        actor=human,
+                        assignee_type="user",
+                        assignee_id=data["worker_id"],
+                    )
+                )
+                await _assert_rejected(
+                    service.accept_task(task_id=t_offer_id, expected_version=2, actor=worker)
+                )
+                await _assert_rejected(
+                    service.start_task(task_id=t_human_id, expected_version=3, actor=worker)
+                )
+                await _assert_rejected(
+                    service.decide_authorization(
+                        authorization_id=auth_id,
+                        expected_version=5,
+                        actor=human,
+                        decision="approve",
+                    )
+                )
+                await _assert_rejected(service.run_started(task_id=t_agent_id))
+        finally:
+            await database.dispose()
+
+    try:
+        asyncio.run(_run())
+    finally:
+        _cleanup(data)
+
+
+def test_create_task_racing_archive_never_leaves_live_tasks() -> None:
+    """Concurrent create_task and archive serialize on the project row."""
+
+    data = _seed()
+    settings = data["settings"]
+    human = TaskActor(type="user", id=data["owner_id"])
+
+    async def _archive(database: Any, project_id: str) -> None:
+        async with database.session_factory() as s:
+            await ProjectService(s).update_project(
+                principal=_principal(data, "owner"),
+                project_id=project_id,
+                expected_version=1,
+                status="archived",
+            )
+            await s.commit()
+
+    async def _create(database: Any, project_id: str) -> str:
+        await asyncio.sleep(0)
+        async with database.session_factory() as s:
+            try:
+                await TaskStateMachineService(s, PermissiveGuard()).create_task(
+                    enterprise_id=data["enterprise_id"],
+                    project_id=project_id,
+                    title="Concurrent task",
+                    human_owner_id=data["owner_id"],
+                    created_by=human,
+                )
+                await s.commit()
+                return "created"
+            except DomainError as exc:
+                await s.rollback()
+                return exc.code
+
+    async def _run() -> None:
+        database = create_database(settings)
+        try:
+            for round_no in range(12):
+                async with database.session_factory() as session:
+                    project = Project(
+                        id=new_id(),
+                        enterprise_id=data["enterprise_id"],
+                        team_id=data["team_id"],
+                        name=f"Race {round_no}",
+                        status="active",
+                        settings={},
+                        created_by_user_id=data["owner_id"],
+                        manager_agent_id=new_id(),
+                        manager_agent_version_id=new_id(),
+                        manager_binding_id=new_id(),
+                    )
+                    session.add(project)
+                    session.add(
+                        ProjectMember(
+                            id=new_id(),
+                            enterprise_id=data["enterprise_id"],
+                            project_id=project.id,
+                            user_id=data["owner_id"],
+                            role="owner",
+                        )
+                    )
+                    await session.commit()
+                    project_id = project.id
+
+                archive_result, create_result = await asyncio.gather(
+                    _archive(database, project_id), _create(database, project_id)
+                )
+                assert archive_result is None
+                assert create_result in ("created", "state_conflict")
+
+                async with database.session_factory() as s:
+                    archived_project = await s.get(Project, project_id)
+                    assert archived_project is not None
+                    assert archived_project.status == "archived"
+                    tasks = list(await s.scalars(select(Task).where(Task.project_id == project_id)))
+                    if create_result == "state_conflict":
+                        assert tasks == []
+                    else:
+                        assert len(tasks) == 1
+                        assert tasks[0].status == "cancelled"
+        finally:
+            await database.dispose()
+
+    try:
+        asyncio.run(_run())
     finally:
         _cleanup(data)

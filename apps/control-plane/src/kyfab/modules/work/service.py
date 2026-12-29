@@ -127,8 +127,22 @@ class TaskStateMachineService:
         description: str | None = None,
         parent_task_id: str | None = None,
     ) -> Task:
-        """Create a task in open; task creation itself is not a state transition."""
+        """Create a task in open; task creation itself is not a state transition.
 
+        Locks the project row FOR UPDATE first (project -> task order) and
+        requires it to be active so a concurrent archive cannot miss a
+        just-inserted task between its task scan snapshot and commit.
+        """
+
+        project = await self._session.scalar(
+            select(Project)
+            .where(Project.id == project_id, Project.enterprise_id == enterprise_id)
+            .with_for_update()
+        )
+        if project is None:
+            raise DomainError("not_found", "Project not found")
+        if project.status == "archived":
+            raise DomainError("state_conflict", "Project is archived")
         if not title.strip():
             raise DomainError("validation_failed", "Task title must not be empty")
         if created_by.type == "agent":
@@ -211,6 +225,7 @@ class TaskStateMachineService:
         auto_accept: bool = False,
     ) -> Task:
         task = await self._require_task(task_id)
+        await self._ensure_project_active(task.project_id)
         assert_expected_version(task, expected_version)
         acceptance = await self._load_current_acceptance(task)
         if acceptance is None or acceptance.status != ACCEPTANCE_OFFERED:
@@ -283,6 +298,7 @@ class TaskStateMachineService:
         """Human assignee starts work; the Agent path never uses this command."""
 
         task = await self._require_task(task_id)
+        await self._ensure_project_active(task.project_id)
         assert_expected_version(task, expected_version)
         self._require_human(actor, "start")
         if task.assignee_type != "user":
@@ -399,6 +415,7 @@ class TaskStateMachineService:
         # task first and only then touch authorizations.
         task_id = await self._peek_authorization_task_id(authorization_id)
         task = await self._require_task(task_id)
+        await self._ensure_project_active(task.project_id)
         authorization = await self._load_authorization(authorization_id)
         assert_expected_version(task, expected_version)
         self._require_human(actor, "decide")
@@ -474,6 +491,7 @@ class TaskStateMachineService:
         """System transition: the authorized worker Run started (consumes the approval)."""
 
         task = await self._require_task(task_id)
+        await self._ensure_project_active(task.project_id)
         authorization = await self._load_current_authorization(task)
         if authorization is None or authorization.status != AUTHORIZATION_APPROVED:
             raise DomainError(
@@ -558,21 +576,39 @@ class TaskStateMachineService:
             raise DomainError("not_found", "Task not found")
         return task
 
+    async def _ensure_project_active(self, project_id: str) -> None:
+        """Non-locking archived check for task-first commands.
+
+        Commands that already hold a task row lock must NOT acquire a project
+        row lock (that would invert project -> task and deadlock with archive).
+        Correctness for in-flight tasks comes from the task lock: a concurrent
+        archive either commits first (task already cancelled / authorization
+        revoked) or cancels the task after this command commits.
+        """
+
+        status = await self._session.scalar(select(Project.status).where(Project.id == project_id))
+        if status == "archived":
+            raise DomainError("state_conflict", "Project is archived")
+
     async def _require_task_locked_with_project(self, task_id: str) -> Task:
         """Lock the project row first, then the task row (project -> task order).
 
         offer_task uses this order so it serializes with
-        ProjectService.remove_member, which holds the project lock for its
-        whole removal and then locks task rows. Other commands only lock
-        task rows and never acquire a project lock while holding one.
+        ProjectService.remove_member (and archive), which holds the project
+        lock for its whole write and then locks task rows. Other commands
+        only lock task rows and never acquire a project lock while holding one.
         """
 
         project_id = await self._session.scalar(select(Task.project_id).where(Task.id == task_id))
         if project_id is None:
             raise DomainError("not_found", "Task not found")
-        await self._session.scalar(
+        project = await self._session.scalar(
             select(Project).where(Project.id == project_id).with_for_update()
         )
+        if project is None:
+            raise DomainError("not_found", "Project not found")
+        if project.status == "archived":
+            raise DomainError("state_conflict", "Project is archived")
         return await self._require_task(task_id)
 
     async def _load_current_acceptance(self, task: Task) -> TaskAcceptance | None:

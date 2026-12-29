@@ -580,6 +580,22 @@ def test_mock_c_project_and_membership_are_stateful() -> None:
         new_project = client.get(f"/api/v1/projects/{new_project_id}", headers=headers)
         assert new_project.status_code == 200
         assert new_project.json()["name"] == "Billing Rewrite"
+        assert new_project.json()["state_version"] == 1
+
+        renamed = client.patch(
+            f"/api/v1/projects/{new_project_id}",
+            headers=_auth(tokens, "c-project-rename"),
+            json={"name": "Billing Rewrite v2", "expected_version": 1},
+        )
+        assert renamed.status_code == 200
+        assert renamed.json()["state_version"] == 2
+        stale = client.patch(
+            f"/api/v1/projects/{new_project_id}",
+            headers=_auth(tokens, "c-project-stale"),
+            json={"name": "Stale", "expected_version": 1},
+        )
+        assert stale.status_code == 409
+        assert stale.json()["error"]["code"] == "state_conflict"
 
 
 def test_mock_c_task_human_lifecycle_reaches_done() -> None:

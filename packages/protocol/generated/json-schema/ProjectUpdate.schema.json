@@ -44,7 +44,15 @@
       "type": "object",
       "additionalProperties": false,
       "minProperties": 1,
+      "required": [
+        "expected_version"
+      ],
       "properties": {
+        "expected_version": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Last observed project state_version; mismatch returns 409 state_conflict."
+        },
         "name": {
           "type": "string",
           "minLength": 1,

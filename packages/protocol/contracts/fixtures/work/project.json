@@ -5,6 +5,7 @@
   "name": "Payment Platform",
   "description": "Payment service consolidation",
   "status": "active",
+  "state_version": 1,
   "settings": {
     "offer_ttl_seconds": 3600,
     "execution_authorization_ttl_seconds": 86400,

@@ -212,6 +212,7 @@ class ProjectCreate(BaseModel):
 class ProjectUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    expected_version: int = Field(ge=1)
     name: str | None = Field(default=None, min_length=1, max_length=200)
     description: str | None = Field(default=None, max_length=2000)
     status: Literal["active", "archived"] | None = None
@@ -1612,6 +1613,7 @@ def create_mock_app() -> FastAPI:
             "name": payload.name,
             "description": payload.description,
             "status": "active",
+            "state_version": 1,
             "settings": payload.settings or {},
             "created_by_user_id": session.user_id,
             "created_at": now,
@@ -1663,6 +1665,14 @@ def create_mock_app() -> FastAPI:
             return _idempotent_result(replay)
         project = _require_project(project_id)
         _require_project_admin(project_id, session)
+        if project["state_version"] != payload.expected_version:
+            raise MockError(409, "state_conflict", "expected_version does not match current state_version")
+        changed = (
+            payload.name is not None
+            or payload.description is not None
+            or (payload.status is not None and payload.status != project["status"])
+            or payload.settings is not None
+        )
         if payload.name is not None:
             project["name"] = payload.name
         if payload.description is not None:
@@ -1671,7 +1681,9 @@ def create_mock_app() -> FastAPI:
             project["status"] = payload.status
         if payload.settings is not None:
             project["settings"] = payload.settings
-        project["updated_at"] = _iso(_utcnow())
+        if changed:
+            project["state_version"] += 1
+            project["updated_at"] = _iso(_utcnow())
         body = copy.deepcopy(project)
         _remember_idempotency(session, scope, idempotency_key, fingerprint, 200, body)
         return JSONResponse(status_code=200, content=body)

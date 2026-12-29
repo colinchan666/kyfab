@@ -48,16 +48,16 @@ class Project(Base):
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     description: Mapped[str | None] = mapped_column(String(2000), nullable=True)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="active")
+    state_version: Mapped[int] = mapped_column(nullable=False, default=1, server_default="1")
     settings: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
     created_by_user_id: Mapped[str] = mapped_column(
         Uuid(as_uuid=False),
         ForeignKey("iam.users.id"),
         nullable=False,
     )
-    # Manager binding reference columns. The binding row itself lives in
-    # agent.project_agent_bindings (owned by B, not landed yet); these keep
-    # the C-16 contract's create response honest and give the future binding
-    # a stable reserved id. C-03 turns them into a real foreign key.
+    # Manager binding reference columns (reserved placeholders until C-03 /
+    # B-03 land agent.project_agent_bindings). manager_binding_id is the
+    # reserved primary key that the future manager binding row will adopt.
     manager_agent_id: Mapped[str] = mapped_column(Uuid(as_uuid=False), nullable=False)
     manager_agent_version_id: Mapped[str] = mapped_column(Uuid(as_uuid=False), nullable=False)
     manager_binding_id: Mapped[str] = mapped_column(Uuid(as_uuid=False), nullable=False)

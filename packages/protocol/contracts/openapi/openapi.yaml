@@ -5544,6 +5544,7 @@ components:
       - team_id
       - name
       - status
+      - state_version
       - settings
       - created_by_user_id
       - created_at
@@ -5569,6 +5570,10 @@ components:
           maxLength: 2000
         status:
           $ref: '#/components/schemas/ProjectStatus'
+        state_version:
+          type: integer
+          minimum: 1
+          description: Optimistic concurrency version; increments on each real project change.
         settings:
           $ref: '#/components/schemas/ProjectSettings'
         created_by_user_id:
@@ -5626,7 +5631,13 @@ components:
       type: object
       additionalProperties: false
       minProperties: 1
+      required:
+      - expected_version
       properties:
+        expected_version:
+          type: integer
+          minimum: 1
+          description: Last observed project state_version; mismatch returns 409 state_conflict.
         name:
           type: string
           minLength: 1

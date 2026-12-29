@@ -132,9 +132,10 @@ class ProjectService:
         """Create the project and the creator's owner membership in one transaction.
 
         The caller must be an active member of the team; cross-enterprise
-        teams resolve to 404. The manager binding row itself lands with the
-        B slice — the reference columns keep the C-16 contract response
-        honest until then.
+        teams resolve to 404. The manager binding row lands with C-03/B-03;
+        until then the project stores reserved manager reference columns
+        and returns a reserved ``manager_binding_id`` that the real binding
+        row will adopt (not a persisted binding yet).
         """
 
         team = await self._session.scalar(
@@ -192,6 +193,7 @@ class ProjectService:
         *,
         principal: AuthPrincipal,
         project_id: str,
+        expected_version: int,
         name: str | None = None,
         description: str | None = None,
         clear_description: bool = False,
@@ -200,12 +202,21 @@ class ProjectService:
     ) -> Project:
         """Update project fields; archiving is one-way (admin only).
 
+        ``expected_version`` is checked under the project row lock; stale
+        versions fail with 409 ``state_conflict``. ``state_version`` bumps
+        only on a real change (a same-status archive no-op does not bump).
         ``clear_description`` distinguishes an explicit null from an omitted
         field (the contract's ProjectUpdate.description allows null to clear).
         """
 
         project = await self._require_project(project_id, principal)
         await self._require_project_action(project, principal, "project.manage")
+        if project.state_version != expected_version:
+            raise DomainError(
+                "state_conflict",
+                "expected_version does not match current state_version",
+                details={"expected_version": expected_version, "current": project.state_version},
+            )
         archived = project.status == "archived"
         if archived and settings is not None:
             raise DomainError(
@@ -230,6 +241,7 @@ class ProjectService:
             )
         if not changed and not archiving:
             return project
+        project.state_version += 1
         project.updated_at = _utcnow()
         if changed:
             append_audit_event(

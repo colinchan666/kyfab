@@ -47,6 +47,7 @@ class ProjectResponse(BaseModel):
     name: str
     description: str | None
     status: ProjectStatus
+    state_version: int
     settings: dict[str, Any]
     created_by_user_id: str
     created_at: datetime
@@ -84,6 +85,7 @@ class ProjectCreateResponse(BaseModel):
 class ProjectUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    expected_version: int = Field(ge=1)
     name: str | None = Field(default=None, min_length=1, max_length=200)
     description: str | None = Field(default=None, max_length=2000)
     status: ProjectStatus | None = None
@@ -133,6 +135,7 @@ def _project_response(project: Project) -> ProjectResponse:
         name=project.name,
         description=project.description,
         status=project.status,  # type: ignore[arg-type]
+        state_version=project.state_version,
         settings=project.settings,
         created_by_user_id=project.created_by_user_id,
         created_at=project.created_at,
@@ -178,10 +181,9 @@ async def create_project(
 ) -> Response:
     """Create a project; the creator becomes the project owner.
 
-    The manager Agent binding row is owned by the B slice and has not
-    landed yet: the contract's manager reference is persisted on the
-    project row and returned as ``manager_binding_id`` so the future
-    binding can adopt the reserved identifier.
+    The manager Agent binding row is not persisted yet (C-03/B-03): the
+    project row stores reserved manager reference columns and returns a
+    reserved ``manager_binding_id`` that the future binding row will adopt.
     """
 
     claim = await begin_idempotent_write(
@@ -250,6 +252,7 @@ async def update_project(
     project = await ProjectService(session).update_project(
         principal=principal,
         project_id=str(project_id),
+        expected_version=payload.expected_version,
         name=payload.name,
         description=payload.description,
         clear_description=(

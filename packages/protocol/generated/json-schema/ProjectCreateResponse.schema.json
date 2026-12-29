@@ -20,6 +20,7 @@
         "team_id",
         "name",
         "status",
+        "state_version",
         "settings",
         "created_by_user_id",
         "created_at",
@@ -52,6 +53,11 @@
         },
         "status": {
           "$ref": "#/$defs/ProjectStatus"
+        },
+        "state_version": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Optimistic concurrency version; increments on each real project change."
         },
         "settings": {
           "$ref": "#/$defs/ProjectSettings"
