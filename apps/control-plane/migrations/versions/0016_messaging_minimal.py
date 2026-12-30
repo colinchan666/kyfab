@@ -1,7 +1,7 @@
 """Create the B-owned messaging tables (B-13 minimal).
 
-Revision ID: 0014_messaging_minimal
-Revises: 0013_agent_gateway
+Revision ID: 0016_messaging_minimal
+Revises: 0015_agent_gateway
 Create Date: 2026-12-28
 
 messaging.messages is the project-scoped A2A inbox: persisted on
@@ -16,8 +16,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0014_messaging_minimal"
-down_revision: str | Sequence[str] | None = "0013_agent_gateway"
+revision: str = "0016_messaging_minimal"
+down_revision: str | Sequence[str] | None = "0015_agent_gateway"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
