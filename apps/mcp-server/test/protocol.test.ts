@@ -7,7 +7,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { Readable } from "node:stream";
+import { Readable, Writable } from "node:stream";
 
 import { runLoop } from "../src/protocol.ts";
 import type { McpHandler, McpToolDef } from "../src/protocol.ts";
@@ -30,7 +30,7 @@ function fakeStdin(lines: string[]): Readable {
 
 function capture(handler: McpHandler, lines: string[]): Promise<string[]> {
   const out = new MemoryStdout();
-  const done = runLoop(fakeStdin(lines), (out as unknown as WritableStream), handler);
+  const done = runLoop(fakeStdin(lines), (out as unknown as Writable), handler);
   // The loop resolves on stdin end; give dispatched requests a beat to
   // settle, then read the captured frames.
   return done.then(() => out.lines);
@@ -40,7 +40,9 @@ test("initialize handshake responds with server info and capabilities", async ()
   const lines = await capture(simpleHandler(), [
     JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }),
   ]);
-  const response = JSON.parse(lines[0] ?? "{}") as { result: Record<string, unknown> };
+  const response = JSON.parse(lines[0] ?? "{}") as {
+    result: { protocolVersion?: string; serverInfo?: { name?: string } };
+  };
   assert.equal(response.result.protocolVersion, "2024-11-05");
   assert.equal(response.result.serverInfo?.name, "kyfab-mcp-bridge");
 });
