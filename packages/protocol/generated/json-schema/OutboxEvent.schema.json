@@ -16,6 +16,32 @@
         "payload",
         "occurred_at"
       ],
+      "oneOf": [
+        {
+          "properties": {
+            "actor_type": {
+              "type": "null"
+            },
+            "actor_id": {
+              "type": "null"
+            }
+          }
+        },
+        {
+          "required": [
+            "actor_type",
+            "actor_id"
+          ],
+          "properties": {
+            "actor_type": {
+              "type": "string"
+            },
+            "actor_id": {
+              "type": "string"
+            }
+          }
+        }
+      ],
       "properties": {
         "id": {
           "type": "string",
@@ -37,6 +63,26 @@
         "version": {
           "type": "integer",
           "minimum": 1
+        },
+        "actor_type": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "user",
+            "agent",
+            "system",
+            null
+          ]
+        },
+        "actor_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 200
         },
         "payload": {
           "type": "object",

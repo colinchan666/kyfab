@@ -5,6 +5,7 @@ from typing import Any
 
 from sqlalchemy import (
     JSON,
+    CheckConstraint,
     DateTime,
     ForeignKey,
     Index,
@@ -69,6 +70,12 @@ class OutboxEvent(Base):
     __tablename__ = "outbox_events"
     __table_args__ = (
         Index("ix_platform_outbox_events_pending", "published_at", "occurred_at", "id"),
+        CheckConstraint(
+            "(actor_type IS NULL AND actor_id IS NULL) OR ("
+            "actor_type IS NOT NULL AND actor_id IS NOT NULL "
+            "AND actor_id <> '' AND actor_type IN ('user', 'agent', 'system'))",
+            name="ck_platform_outbox_events_actor_pair",
+        ),
         {"schema": "platform"},
     )
 
@@ -82,6 +89,8 @@ class OutboxEvent(Base):
     aggregate_id: Mapped[str] = mapped_column(String(200), nullable=False)
     type: Mapped[str] = mapped_column(String(100), nullable=False)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    actor_type: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    actor_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
     payload: Mapped[dict[str, Any]] = mapped_column(
         JSON().with_variant(JSONB, "postgresql"),
         nullable=False,

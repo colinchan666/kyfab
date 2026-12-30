@@ -5,6 +5,8 @@
   "aggregate_id": "0193f60f-0600-7000-8000-000000000011",
   "type": "task.execution_authorized",
   "version": 1,
+  "actor_type": "user",
+  "actor_id": "0193f60f-0600-782e-a20d-ac88d8caede3",
   "payload": {
     "task_id": "0193f60f-0600-7000-8000-000000000011",
     "authorization_id": "0193f60f-0600-7000-8000-000000000014"

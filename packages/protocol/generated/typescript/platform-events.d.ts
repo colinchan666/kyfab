@@ -34,13 +34,15 @@ export interface EventSubject {
   id: string;
 }
 
-export interface OutboxEvent {
+export type OutboxEvent = {
   id: string;
   enterprise_id: string;
   aggregate_type: string;
   aggregate_id: string;
   type: string;
   version: number;
+  actor_type?: "user" | "agent" | "system" | null;
+  actor_id?: string | null;
   payload: {
     [k: string]: unknown;
   };
@@ -48,7 +50,18 @@ export interface OutboxEvent {
   published_at?: string | null;
   attempts?: number;
   last_error?: string | null;
-}
+} & (
+  | {
+      actor_type?: null;
+      actor_id?: null;
+      [k: string]: unknown;
+    }
+  | {
+      actor_type: string;
+      actor_id: string;
+      [k: string]: unknown;
+    }
+);
 
 /**
  * Task lifecycle state per docs/architecture/state-machines.md.

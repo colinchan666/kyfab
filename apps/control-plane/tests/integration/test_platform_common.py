@@ -5,11 +5,13 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import delete, func, select
+from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from kyfab.core.config import Settings
 from kyfab.core.database import create_database
 from kyfab.core.ids import new_id
 from kyfab.modules.iam.models import Enterprise
+from kyfab.modules.platform.envelope import build_domain_envelope
 from kyfab.modules.platform.idempotency import (
     claim_idempotency,
     purge_expired_idempotency_keys,
@@ -74,13 +76,27 @@ def test_outbox_is_transactional_and_retention_helpers_work() -> None:
                         aggregate_id="task-1",
                         event_type="task.created",
                         payload={"task_id": "task-1"},
+                        actor_type="user",
+                        actor_id="user-1",
                     )
+                    with pytest.raises(ValueError, match="must be flushed"):
+                        build_domain_envelope(event)
+                    await session.flush()
+                    envelope = build_domain_envelope(event)
+                    assert envelope["event_id"] == event.id
+                    assert envelope["actor"] == {"type": "user", "id": "user-1"}
                     await session.commit()
                     event_id = event.id
+                    async with database.session_factory() as read_session:
+                        stored = await read_session.get(OutboxEvent, event_id)
+                        assert stored is not None
+                        assert stored is not event
+                        assert stored.type == "task.created"
+                        assert stored.actor_type == "user"
+                        assert stored.actor_id == "user-1"
+                        assert stored.published_at is None
                     stored = await session.get(OutboxEvent, event_id)
                     assert stored is not None
-                    assert stored.type == "task.created"
-                    assert stored.published_at is None
 
                     pending = await claim_pending_outbox_events(session, limit=100)
                     assert any(item.id == event_id for item in pending)
@@ -121,6 +137,94 @@ def test_outbox_is_transactional_and_retention_helpers_work() -> None:
                     await session.commit()
                     assert expired >= 1
                     assert await session.get(IdempotencyKey, claim.record.id) is None
+                finally:
+                    await session.rollback()
+                    await session.execute(delete(Enterprise).where(Enterprise.id == enterprise_id))
+                    await session.commit()
+        finally:
+            await database.dispose()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("actor_type", "actor_id", "valid"),
+    [
+        (None, None, True),
+        ("user", "user-1", True),
+        ("agent", "agent-1", True),
+        ("system", "control-plane", True),
+        ("user", "a" * 200, True),
+        ("user", None, False),
+        (None, "user-1", False),
+        ("bot", "bot-1", False),
+        ("user", "", False),
+        ("user", "a" * 201, False),
+    ],
+)
+def test_outbox_actor_database_constraints(
+    actor_type: str | None, actor_id: str | None, valid: bool
+) -> None:
+    settings = Settings(environment="test", _env_file=None)
+
+    async def run() -> None:
+        database = create_database(settings)
+        enterprise_id = new_id()
+        suffix = uuid.uuid4().hex[:10]
+        try:
+            async with database.session_factory() as session:
+                session.add(
+                    Enterprise(
+                        id=enterprise_id,
+                        name=f"Outbox actor {suffix}",
+                        slug=f"outbox-actor-{suffix}",
+                        status="active",
+                        settings={},
+                    )
+                )
+                await session.commit()
+                try:
+                    event = OutboxEvent(
+                        enterprise_id=enterprise_id,
+                        aggregate_type="task",
+                        aggregate_id="task-1",
+                        type="task.created",
+                        payload={},
+                        actor_type=actor_type,
+                        actor_id=actor_id,
+                    )
+                    session.add(event)
+                    if valid:
+                        await session.commit()
+                        async with database.session_factory() as read_session:
+                            stored = await read_session.get(OutboxEvent, event.id)
+                            assert stored is not None
+                            assert stored is not event
+                            assert stored.actor_type == actor_type
+                            assert stored.actor_id == actor_id
+                            envelope = build_domain_envelope(stored)
+                            assert envelope["actor"] == (
+                                {"type": actor_type, "id": actor_id}
+                                if actor_type is not None
+                                else {"type": "system", "id": "legacy"}
+                            )
+                    else:
+                        too_long = actor_id is not None and len(actor_id) > 200
+                        expected_error = DBAPIError if too_long else IntegrityError
+                        message = (
+                            "value too long for type character varying"
+                            if too_long
+                            else "ck_platform_outbox_events_actor_pair"
+                        )
+                        with pytest.raises(expected_error, match=message):
+                            await session.flush()
+                        await session.rollback()
+                        count = await session.scalar(
+                            select(func.count())
+                            .select_from(OutboxEvent)
+                            .where(OutboxEvent.enterprise_id == enterprise_id)
+                        )
+                        assert count == 0
                 finally:
                     await session.rollback()
                     await session.execute(delete(Enterprise).where(Enterprise.id == enterprise_id))
