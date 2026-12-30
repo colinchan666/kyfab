@@ -1,10 +1,10 @@
 /**
  * B-05 local Agent Node bridge public surface.
  *
- * Exports the DSH process driver, the contract event mapping, and the
- * bridge session. Networking (the authenticated outbound WebSocket to
- * the control-plane gateway) is intentionally not part of this module;
- * it lands with B-04/B-06 integration per the X-02 vertical slice.
+ * Exports the DSH process driver, the contract event mapping, the
+ * bridge session, the B-04 gateway transport (authenticated outbound
+ * WebSocket with heartbeat/reconnect), and the D-13 bridge process
+ * protocol (stdio JSON-RPC lifecycle surface).
  */
 
 export { DshProcessDriver, DSH_SIGINT_EXIT_CODE } from "./dsh-driver.ts";
@@ -29,4 +29,18 @@ export type {
   RunFailedPayload,
   RunCancelledPayload,
   RunDriver,
+  A2AMessage,
+  MessageDeliverPayload,
 } from "./bridge-session.ts";
+export { GatewayTransport } from "./gateway-transport.ts";
+export type {
+  GatewayTransportOptions,
+  GatewayTransportStatus,
+} from "./gateway-transport.ts";
+export {
+  BridgeProcess,
+  ProcessProtocolError,
+  main as runBridgeProcessMain,
+  runBridgeProcessLoop,
+} from "./bridge-process.ts";
+export type { Emitter } from "./bridge-process.ts";

@@ -595,7 +595,7 @@
         "max_concurrent_runs",
         "active_run_ids"
       ],
-      "description": "node.hello payload; registers or reconnects a runtime with a one-time registration token or node credential.",
+      "description": "node.hello payload; registers or reconnects a runtime. First registration carries the one-time registration_token; reconnects carry the node_credential plus the runtime_id it was issued for. Exactly one of the two credential fields must be present.",
       "properties": {
         "node_name": {
           "type": "string",
@@ -637,6 +637,19 @@
             "type": "string",
             "format": "uuid"
           }
+        },
+        "registration_token": {
+          "type": "string",
+          "description": "One-time runtime registration token (first registration only); never logged, never stored in the clear."
+        },
+        "node_credential": {
+          "type": "string",
+          "description": "Node credential for reconnects (mutually exclusive with registration_token)."
+        },
+        "runtime_id": {
+          "type": "string",
+          "format": "uuid",
+          "description": "The runtime the node_credential was issued for; required on reconnect."
         }
       }
     },
@@ -648,7 +661,7 @@
         "heartbeat_interval_seconds",
         "lease_ttl_seconds"
       ],
-      "description": "node.welcome payload; the control plane resumes or creates the runtime and returns pacing.",
+      "description": "node.welcome payload; the control plane resumes or creates the runtime and returns pacing. On first registration the welcome also carries the issued node credential (shown once, never logged).",
       "properties": {
         "runtime_id": {
           "type": "string",
@@ -663,6 +676,10 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 86400
+        },
+        "node_credential": {
+          "type": "string",
+          "description": "Issued on first registration only; the node persists it and uses it for reconnects."
         }
       }
     },

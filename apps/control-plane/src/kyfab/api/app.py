@@ -7,6 +7,7 @@ from fastapi import FastAPI
 
 from kyfab.api.errors import register_exception_handlers
 from kyfab.api.middleware import request_id_middleware
+from kyfab.api.routes.agent_gateway import router as agent_gateway_router
 from kyfab.api.routes.auth import router as auth_router
 from kyfab.api.routes.authorization import router as authorization_router
 from kyfab.api.routes.credentials import router as credentials_router
@@ -66,5 +67,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(notifications_router, prefix=prefix)
     application.include_router(credentials_router, prefix=prefix)
     application.include_router(projects_router, prefix=prefix)
+    # The Agent Gateway is a WebSocket route: prefix applies to the
+    # path (/api/v1/agent-gateway) per the B-19 contract.
+    application.include_router(agent_gateway_router, prefix=prefix)
     application.state.oidc_client = OIDCClient(resolved_settings)
     return application

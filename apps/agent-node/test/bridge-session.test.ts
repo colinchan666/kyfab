@@ -258,7 +258,7 @@ test("handleCommand dispatches lease and cancel and rejects unknown types (B05-0
   const unknown: GatewayFrame = {
     protocol_version: 1,
     message_id: "m-x",
-    type: "message.deliver",
+    type: "definitely.not.a.command",
     command_id: "cmd-x",
     correlation_id: null,
     payload: {},
@@ -268,6 +268,59 @@ test("handleCommand dispatches lease and cancel and rejects unknown types (B05-0
     .filter((f) => f.type === "command.ack")
     .map((f) => (f.payload as Record<string, unknown>).error_code);
   assert.ok(rejected.includes("unsupported_command"));
+});
+
+test("message.deliver records the message and acks ok (B-13 minimal)", async () => {
+  const driver = new FakeDriver();
+  const { session, frames } = sessionWith(driver);
+  const messageId = "11111111-1111-4111-8111-111111111111";
+  const frame: GatewayFrame = {
+    protocol_version: 1,
+    message_id: "m-d1",
+    type: "message.deliver",
+    command_id: "cmd-deliver-1",
+    correlation_id: null,
+    payload: {
+      message: {
+        message_id: messageId,
+        project_id: "21111111-1111-4111-8111-111111111111",
+        from: { type: "agent", id: "a1" },
+        to: { type: "agent", id: "a2" },
+        type: "task.progress",
+        idempotency_key: "idem-1",
+        payload: { text: "half done" },
+      },
+    },
+  };
+  await session.handleCommand(frame);
+  const ack = frames.find(
+    (f) => f.type === "command.ack" && (f.payload as Record<string, unknown>).command_id === "cmd-deliver-1",
+  );
+  assert.ok(ack, "deliver must be acked");
+  assert.equal((ack?.payload as Record<string, unknown>).status, "ok");
+  assert.deepEqual(session.deliveredMessageIds, [messageId]);
+
+  // Duplicate command id replays the ack without a second record.
+  frames.length = 0;
+  await session.handleCommand(frame);
+  assert.deepEqual(session.deliveredMessageIds, [messageId]);
+  const replay = frames.find((f) => f.type === "command.ack");
+  assert.equal((replay?.payload as Record<string, unknown>).status, "ok");
+
+  // Malformed payload is rejected with invalid_payload.
+  frames.length = 0;
+  await session.handleCommand({
+    protocol_version: 1,
+    message_id: "m-d2",
+    type: "message.deliver",
+    command_id: "cmd-deliver-2",
+    correlation_id: null,
+    payload: {},
+  });
+  const bad = frames.find(
+    (f) => f.type === "command.ack" && (f.payload as Record<string, unknown>).command_id === "cmd-deliver-2",
+  );
+  assert.equal((bad?.payload as Record<string, unknown>).error_code, "invalid_payload");
 });
 
 test("a driver exception sends a run.failed terminal frame and clears the active run (B05-07)", async () => {
