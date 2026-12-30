@@ -2,6 +2,7 @@ packages:
   - apps/workbench-bundle
   - apps/agent-node
   - apps/desktop-fork
+  - apps/mcp-server
   - packages/*
 
 # @scarf/scarf is an install-time telemetry helper from the AsyncAPI toolchain.

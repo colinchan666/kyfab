@@ -303,6 +303,38 @@ class ServiceCredentialService:
         await self._require_not_revoked(session, claims.jti)
         return claims
 
+    async def verify_run_token_scoped(
+        self,
+        session: AsyncSession,
+        token: str,
+        *,
+        now: datetime | None = None,
+    ) -> RunTokenClaims:
+        """Verify a run token against its own claims (scope-entry form).
+
+        Used by scope-respecting entry points (B-07 MCP tools) that
+        have no caller-supplied enterprise/project to compare against:
+        the token itself defines the boundary and every subsequent
+        operation is checked against its claims.
+        """
+
+        return await self._verify_scope_entry(session, token, now)
+
+    async def _verify_scope_entry(
+        self,
+        session: AsyncSession,
+        token: str,
+        now: datetime | None,
+    ) -> RunTokenClaims:
+        """Internal: verify a run token without expectations."""
+
+        claims = cast(
+            RunTokenClaims,
+            self._verify(token, RunTokenClaims, "run", now),
+        )
+        await self._require_not_revoked(session, claims.jti)
+        return claims
+
     async def _require_not_revoked(self, session: AsyncSession, jti: UUID) -> None:
         revoked = await session.get(ServiceTokenRevocation, str(jti))
         if revoked is not None:
