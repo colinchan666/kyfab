@@ -2,9 +2,11 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import Mock
 
+import pytest
 import yaml
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator, FormatChecker
 
 PROTOCOL_ROOT = Path(__file__).resolve().parents[1]
 
@@ -64,6 +66,61 @@ def test_domain_event_envelope_is_a_versioned_json_schema() -> None:
     assert schema["$ref"] == "#/$defs/DomainEventEnvelope"
     assert "event_id" in schema["$defs"]["DomainEventEnvelope"]["required"]
     assert "actor" in schema["$defs"]["DomainEventEnvelope"]["required"]
+
+
+@pytest.mark.parametrize(
+    ("actor_fields", "valid"),
+    [
+        ({}, True),
+        ({"actor_type": None}, True),
+        ({"actor_id": None}, True),
+        ({"actor_type": None, "actor_id": None}, True),
+        ({"actor_type": "user", "actor_id": "user-1"}, True),
+        ({"actor_type": "agent", "actor_id": "agent-1"}, True),
+        ({"actor_type": "system", "actor_id": "control-plane"}, True),
+        ({"actor_type": "user", "actor_id": "a" * 200}, True),
+        ({"actor_type": "user"}, False),
+        ({"actor_id": "user-1"}, False),
+        ({"actor_type": "user", "actor_id": None}, False),
+        ({"actor_type": None, "actor_id": "user-1"}, False),
+        ({"actor_type": "bot", "actor_id": "bot-1"}, False),
+        ({"actor_type": "user", "actor_id": ""}, False),
+        ({"actor_type": "user", "actor_id": "a" * 201}, False),
+    ],
+)
+def test_outbox_actor_contract_matches_writer(
+    actor_fields: dict[str, str | None], valid: bool
+) -> None:
+    from kyfab.modules.platform.outbox import append_outbox_event
+
+    schema = json.loads(
+        (PROTOCOL_ROOT / "generated" / "json-schema" / "OutboxEvent.schema.json").read_text()
+    )
+    fixture = json.loads(
+        (PROTOCOL_ROOT / "contracts" / "fixtures" / "events" / "outbox-event.json").read_text()
+    )
+    value = {key: item for key, item in fixture.items() if key not in {"actor_type", "actor_id"}}
+    value.update(actor_fields)
+    assert Draft202012Validator(schema, format_checker=FormatChecker()).is_valid(value) is valid
+
+    session = Mock()
+    fields = {
+        "enterprise_id": fixture["enterprise_id"],
+        "aggregate_type": fixture["aggregate_type"],
+        "aggregate_id": fixture["aggregate_id"],
+        "event_type": fixture["type"],
+        "payload": fixture["payload"],
+        **actor_fields,
+    }
+    if valid:
+        event = append_outbox_event(session, **fields)
+        assert event.actor_type == actor_fields.get("actor_type")
+        assert event.actor_id == actor_fields.get("actor_id")
+        session.add.assert_called_once_with(event)
+    else:
+        with pytest.raises(ValueError):
+            append_outbox_event(session, **fields)
+        session.add.assert_not_called()
 
 
 def test_implemented_a03_routes_are_published_in_the_a_contract() -> None:

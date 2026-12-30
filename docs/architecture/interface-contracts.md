@@ -426,11 +426,13 @@ POST /api/v1/projects/{project_id}/execution-authorizations/{authorization_id}/d
 | `task.review_approved` | 人工验收通过 | `task_id`、`reviewed_by` |
 | `task.review_returned` | 人工验收退回 | `task_id`、`reviewed_by`、`reason` |
 | `task.execution_failed` | worker Run 失败/失联 | `task_id`、`run_id`、`failure_code` |
-| `task.cancelled` | 人工取消 | `task_id`、`cancelled_by` |
+| `task.cancelled` | 人工取消或项目归档取消非终态任务 | `task_id`、`reason`（项目归档取消时为 `"project archived"`）、`acceptance_id` / `authorization_id`（如有） |
 | `run.created` / `run.started` | Run 生命周期 | `run_id`、`kind`、`task_id`/`authorization_id`、`runtime_id` |
 | `run.completed` / `run.failed` / `run.lost` | Run 终态 | `run_id`、`failure_code`、`ended_at` |
 | `message.delivered` / `message.failed` | 消息投递 | `message_id`、`recipient_agent_id`、`status` |
 | `knowledge.mounted` / `knowledge.revoked` | 项目知识挂载 | `project_id`、`mount_id`、`collection_id` |
+
+注：上表只列关键提示字段；Task 事件的正式 `data` 字段集以 `packages/protocol/contracts/openapi/openapi.yaml` 的 `TaskEventData`（`additionalProperties: false`）为准。操作者身份统一由公共 envelope 的 `actor`（`type` + `id`）承载，不在单个事件的 `data` 里另设 `cancelled_by` 之类的专用字段。
 
 事件消费者必须以 `event_id` 去重，以 `subject` 重新读取当前资源；不能只靠事件里的快照做授权决策。领域事件不包含模型提示全文、Git 凭据或未脱敏的日志。
 

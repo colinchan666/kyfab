@@ -2029,7 +2029,7 @@
         ],
         "operationId": "createProject",
         "summary": "Create a project and bind its manager Agent",
-        "description": "Creates the project, the creator's project membership (owner), and\nthe manager Agent binding in one transaction. The caller must own\nthe referenced manager Agent; the binding details are owned by the\nB slice. There is no API to create a project without a manager\nbinding.\n",
+        "description": "Creates the project and the creator's project membership (role=owner)\nin one transaction. Target contract (once C-03 lands with B-02/B-03):\nthe manager Agent binding row is also created in the same transaction\nand the caller's ownership of manager_agent_id is verified; the binding\ndetails are owned by the B slice and there is no API to create a project\nwithout a manager binding. In the C-02 baseline, manager reference\ncolumns and a reserved manager_binding_id are persisted instead (no\nbinding row exists yet); C-03 creates the real binding adopting that ID\nfor post-C-03 projects and backfills pre-existing ones. See\ndocs/architecture/state-machines.md section 9.6 (OI-1).\n",
         "parameters": [
           {
             "$ref": "#/components/parameters/TeamId"
@@ -2050,7 +2050,7 @@
         },
         "responses": {
           "201": {
-            "description": "Project created with manager binding and creator membership",
+            "description": "ProjectCreateResponse (project, manager_binding_id, membership with role=owner); manager_binding_id is a real binding ID from C-03 onward and a reserved placeholder ID in the C-02 baseline",
             "content": {
               "application/json": {
                 "schema": {

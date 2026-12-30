@@ -7,7 +7,7 @@
       "version": "0.1.0-w2-draft",
       "status": "w2-draft",
       "source": "contracts/openapi/openapi.yaml",
-      "source_sha256": "9c1203acecc005c0f88b793ebac23d886f491b68b196284425bee2126f09dd2e",
+      "source_sha256": "814d9ff95f0c552bc009a48afc35231923c593b910efebb4c3ad8a75b288f2c5",
       "bundle": "generated/openapi/openapi.json"
     }
   ],
@@ -19,7 +19,7 @@
     "fixtures": "contracts/fixtures/index.json"
   },
   "source_sha256": {
-    "contracts/asyncapi/platform-events.yaml": "384b63ad6ace1effe640a3db77141fd1a6cd83da747662bd3b6f870c5a25064d"
+    "contracts/asyncapi/platform-events.yaml": "040530aff167119777f2b0aaa2649c55ab2fdafa5c627ab981c108479e3ac9ac"
   },
   "artifacts": [
     "generated/asyncapi/platform-events.asyncapi.json",
