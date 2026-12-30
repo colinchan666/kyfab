@@ -9,9 +9,23 @@
 `platform.outbox_events` 保存与业务状态写入同一事务的领域事件：
 
 - 字段：`id`、`enterprise_id`、`aggregate_type`、`aggregate_id`、`type`、`version`、
-  `payload`、`occurred_at`、`published_at`、`attempts`、`last_error`。
+  `actor_type`、`actor_id`、`payload`、`occurred_at`、`published_at`、`attempts`、`last_error`。
+  `actor_type`/`actor_id` 可空以兼容迁移前的旧行（及尚未传入 actor 的调用方）；数据库 check
+  约束要求二者同时为空，或同时非空且 `actor_type ∈ {user, agent, system}`、`actor_id` 非空。
+  `OutboxEvent` 契约采用相同约束；旧调用方可省略 actor 字段或传 null，完整 actor 的 id 长度为
+  1–200 字符。
 - 调用 `append_outbox_event()` 只把事件加入调用者当前的 `AsyncSession`，不会自行提交。业务变更、
-  审计和 outbox 必须一起 commit/rollback；业务回滚时 outbox 也不能留下。
+  审计和 outbox 必须一起 commit/rollback；业务回滚时 outbox 也不能留下。新领域调用方必须同时传入
+  `actor_type` 与 `actor_id`（只传其一会抛 `ValueError`，`actor_id` 最长 200 字符）；不传则两列
+  写为 NULL，投递时按 legacy system actor 处理。
+- `build_domain_envelope(event)`（`kyfab.modules.platform.envelope`）把一行 outbox 映射为共享
+  `DomainEventEnvelope`；事件必须先由调用方 flush 生成 id，未生成 id 时抛 `ValueError`。组装函数
+  不 flush、不提交事务，也不生成替代 id。`event_id` 取 outbox id，`subject` 取 `aggregate_type`/`aggregate_id`，
+  `occurred_at` 规范为 UTC RFC 3339，`project_id` 仅在 payload 中为合法 UUID 时提取否则为 null，
+  `actor` 取 actor 两列；旧行或未带 actor 的行显式归为 `{"type": "system", "id": "legacy"}`，
+  以便仍通过信封契约。`data` 是 payload 原样拷贝，actor 绝不写进 `data`（`TaskEventData` 等
+  领域 payload 契约仍保持 `additionalProperties: false`）。`correlation_id`/`causation_id` 由
+  调用方按需传入、可为 null，目前不落 outbox 列。
 - 消费者用 `claim_pending_outbox_events()` 以 `FOR UPDATE SKIP LOCKED` 读取未发布批次，处理后
   `mark_outbox_published()` 再提交；失败用 `mark_outbox_failed()` 记录 `attempts` 和
   `last_error`，供后续重试。

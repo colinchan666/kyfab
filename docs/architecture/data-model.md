@@ -143,7 +143,7 @@ User ── Agent (owner_user_id)
 | 实体 | 关键字段 | 约束/说明 |
 |---|---|---|
 | `platform.audit_events` | `id`、`enterprise_id`、`team_id`、`project_id`、`actor_type`、`actor_id`、`action`、`resource_type`、`resource_id`、`result`、`metadata`、`occurred_at` | 只追加；不能通过业务 API 修改/删除 |
-| `platform.outbox_events` | `id`、`enterprise_id`、`aggregate_type`、`aggregate_id`、`type`、`version`、`payload`、`occurred_at`、`published_at`、`attempts`、`last_error` | 与业务写入同事务；Worker 消费并幂等发布 |
+| `platform.outbox_events` | `id`、`enterprise_id`、`aggregate_type`、`aggregate_id`、`type`、`version`、`actor_type`、`actor_id`、`payload`、`occurred_at`、`published_at`、`attempts`、`last_error` | 与业务写入同事务；Worker 消费并幂等发布 |
 | `platform.outbox_checkpoints` | `name`、`last_event_id`、`updated_at` | 每个消费者的具名 outbox cursor；与通知投影同事务推进 |
 | `platform.idempotency_keys` | `id`、`enterprise_id`、`actor_type`、`actor_id`、`scope`、`key`、`request_hash`、`response_status`、`response_body`、`created_at`、`expires_at` | 唯一 `(enterprise_id, actor_type, actor_id, scope, key)` |
 | `platform.notifications` | `id`、`enterprise_id`、`user_id`、`type`、`payload`、`dedupe_key`、`source_event_id`、`created_at`、`read_at` | 收件箱投影；唯一 `(enterprise_id, user_id, dedupe_key)`；不替代任务/审批记录 |

@@ -9,9 +9,27 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from kyfab.core.config import get_settings
 from kyfab.modules.platform.models import OutboxEvent
 
+ACTOR_TYPES: frozenset[str] = frozenset({"user", "agent", "system"})
+MAX_ACTOR_ID_LENGTH = 200
+
 
 def _utcnow() -> datetime:
     return datetime.now(UTC)
+
+
+def _validate_actor(
+    actor_type: str | None,
+    actor_id: str | None,
+) -> tuple[str | None, str | None]:
+    if actor_type is None and actor_id is None:
+        return None, None
+    if actor_type is None or actor_id is None:
+        raise ValueError("actor_type and actor_id must be provided together")
+    if actor_type not in ACTOR_TYPES:
+        raise ValueError(f"actor_type must be one of {sorted(ACTOR_TYPES)}")
+    if not actor_id or len(actor_id) > MAX_ACTOR_ID_LENGTH:
+        raise ValueError(f"actor_id must contain 1-{MAX_ACTOR_ID_LENGTH} characters")
+    return actor_type, actor_id
 
 
 def append_outbox_event(
@@ -24,15 +42,20 @@ def append_outbox_event(
     payload: dict[str, Any],
     version: int = 1,
     occurred_at: datetime | None = None,
+    actor_type: str | None = None,
+    actor_id: str | None = None,
 ) -> OutboxEvent:
     """Add an event to the caller's business transaction (the caller commits)."""
 
+    actor_type, actor_id = _validate_actor(actor_type, actor_id)
     event = OutboxEvent(
         enterprise_id=enterprise_id,
         aggregate_type=aggregate_type,
         aggregate_id=aggregate_id,
         type=event_type,
         version=version,
+        actor_type=actor_type,
+        actor_id=actor_id,
         payload=payload,
         occurred_at=occurred_at or _utcnow(),
         attempts=0,
