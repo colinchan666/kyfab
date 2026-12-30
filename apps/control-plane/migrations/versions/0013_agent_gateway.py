@@ -1,7 +1,7 @@
 """Create the B-owned gateway tables: runtimes, runs, run events, commands.
 
 Revision ID: 0013_agent_gateway
-Revises: 0011_work_tasks_state
+Revises: 0014_merge_actor_and_c02
 Create Date: 2026-12-28
 
 agent_gateway_commands logs every server-originated gateway command
@@ -20,7 +20,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "0013_agent_gateway"
-down_revision: str | Sequence[str] | None = "0011_work_tasks_state"
+down_revision: str | Sequence[str] | None = "0014_merge_actor_and_c02"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
