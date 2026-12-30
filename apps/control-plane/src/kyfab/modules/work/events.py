@@ -4,8 +4,8 @@ All task events emitted by C (``TaskStateMachineService`` and the archive /
 member-removal cascades in ``ProjectService``) funnel through
 ``append_task_outbox_event``. This keeps envelope actor attribution separate
 from ``payload`` (``TaskEventData`` sets ``additionalProperties: false``) and
-gives C a single point to pass ``actor_type`` / ``actor_id`` to
-``append_outbox_event`` once A-08 adds those optional parameters.
+passes ``actor_type`` / ``actor_id`` to A-08's ``append_outbox_event`` so the
+public outbox persists them and maps them onto envelope ``actor``.
 """
 
 from typing import Any, Literal
@@ -33,9 +33,9 @@ def append_task_outbox_event(
     """Append a task event inside the caller's transaction with its actor.
 
     ``actor_type`` and ``actor_id`` describe who initiated the command and are
-    never merged into ``payload``. Persistence of the actor onto
-    ``platform.outbox_events`` and into the top-level envelope ``actor`` is
-    owned by A-08 (handoff A1/A2/A3); C must not work around it via payload.
+    never merged into ``payload``. They persist onto ``platform.outbox_events``
+    through A-08's ``append_outbox_event`` (which also enforces pair/type/1-200
+    constraints) and are surfaced by ``build_domain_envelope`` as ``actor``.
     """
 
     if actor_type not in _VALID_ACTOR_TYPES:
@@ -43,8 +43,6 @@ def append_task_outbox_event(
     if not actor_id or not actor_id.strip():
         raise ValueError("Event actor_id must be a non-empty string")
 
-    # TODO(A-08 handoff A2): pass actor_type=actor_type and actor_id=actor_id
-    # once append_outbox_event accepts the optional actor parameters.
     return append_outbox_event(
         session,
         enterprise_id=enterprise_id,
@@ -52,4 +50,6 @@ def append_task_outbox_event(
         aggregate_id=aggregate_id,
         event_type=event_type,
         payload=payload,
+        actor_type=actor_type,
+        actor_id=actor_id,
     )

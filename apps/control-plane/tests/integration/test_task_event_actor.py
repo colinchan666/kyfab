@@ -1,9 +1,10 @@
-"""Integration tests for C task-event actor attribution at the outbox seam.
+"""Integration tests for C task-event actor persistence and envelopes.
 
-Verifies that every C task event resolves the right envelope actor (human
-commander, worker agent, or system timer/Run driver, acting admin for project
-cascades) while persisted payloads stay strictly TaskEventData-valid. Runs
-against PostgreSQL when KYFAB_RUN_INTEGRATION=1.
+Reads OutboxEvent rows back from a fresh PostgreSQL session and verifies:
+1. persisted actor_type / actor_id columns hold the real initiator;
+2. A-08's build_domain_envelope maps them to a non-legacy envelope.actor;
+3. both DomainEventEnvelope and TaskEventData pass Draft202012 + FormatChecker;
+4. rolling back a business transaction leaves no task outbox row behind.
 """
 
 import asyncio
@@ -14,9 +15,9 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-import jsonschema
 import pytest
-from sqlalchemy import delete, select, update
+from jsonschema import Draft202012Validator, FormatChecker
+from sqlalchemy import delete, func, select, update
 from tests.integration.test_work_commands import PermissiveGuard
 
 from kyfab.core.config import Settings
@@ -24,10 +25,8 @@ from kyfab.core.database import create_database
 from kyfab.core.ids import new_id
 from kyfab.modules.iam.models import Enterprise, Team, TeamMembership, User
 from kyfab.modules.iam.service import AuthPrincipal
+from kyfab.modules.platform.envelope import build_domain_envelope
 from kyfab.modules.platform.models import AuditEvent, OutboxEvent
-from kyfab.modules.work import projects as projects_module
-from kyfab.modules.work import service as service_module
-from kyfab.modules.work.events import append_task_outbox_event
 from kyfab.modules.work.models import (
     Project,
     ProjectMember,
@@ -49,31 +48,15 @@ pytestmark = [
 SCHEMAS = (
     Path(__file__).resolve().parents[4] / "packages" / "protocol" / "generated" / "json-schema"
 )
+ENVELOPE_SCHEMA = json.loads(
+    (SCHEMAS / "DomainEventEnvelope.schema.json").read_text(encoding="utf-8")
+)
 TASK_EVENT_DATA_SCHEMA = json.loads(
     (SCHEMAS / "TaskEventData.schema.json").read_text(encoding="utf-8")
 )
 
-ActorKey = tuple[str, str, str, str]  # (aggregate_id, event_type, actor_type, actor_id)
-
-
-@pytest.fixture
-def actor_spy(monkeypatch: pytest.MonkeyPatch) -> list[ActorKey]:
-    calls: list[ActorKey] = []
-
-    def spy(*args: Any, **kwargs: Any) -> OutboxEvent:
-        calls.append(
-            (
-                kwargs["aggregate_id"],
-                kwargs["event_type"],
-                kwargs.get("actor_type", "system"),
-                kwargs.get("actor_id", "control-plane"),
-            )
-        )
-        return append_task_outbox_event(*args, **kwargs)
-
-    monkeypatch.setattr(service_module, "append_task_outbox_event", spy)
-    monkeypatch.setattr(projects_module, "append_task_outbox_event", spy)
-    return calls
+# (column_actor_type, column_actor_id, envelope_actor_dict)
+ActorObservation = tuple[str | None, str | None, dict[str, Any]]
 
 
 def _seed() -> tuple[Settings, dict[str, Any]]:
@@ -206,10 +189,9 @@ def _cleanup(settings: Settings, data: dict[str, Any]) -> None:
 
 
 def _principal(data: dict[str, Any], who: str) -> AuthPrincipal:
-    user_id = data[f"{who}_id"]
     return AuthPrincipal(
         session_id=f"test-{who}",
-        user_id=user_id,
+        user_id=data[f"{who}_id"],
         enterprise_id=data["enterprise_id"],
         enterprise_role="owner" if who == "admin" else "member",
         email=data.get(f"{who}_email", f"{who}@acme.example"),
@@ -219,11 +201,15 @@ def _principal(data: dict[str, Any], who: str) -> AuthPrincipal:
     )
 
 
-async def _load_outbox_payloads(settings: Settings, task_ids: list[str]) -> list[OutboxEvent]:
+async def _read_back_actors(
+    settings: Settings, task_ids: list[str]
+) -> tuple[int, dict[tuple[str, str], ActorObservation]]:
+    """Read rows in a fresh session (no commit, ORM attrs stay attached)."""
+
     database = create_database(settings)
     try:
         async with database.session_factory() as session:
-            return list(
+            rows = list(
                 await session.scalars(
                     select(OutboxEvent).where(
                         OutboxEvent.aggregate_type == "task",
@@ -231,20 +217,42 @@ async def _load_outbox_payloads(settings: Settings, task_ids: list[str]) -> list
                     )
                 )
             )
+            envelope_validator = Draft202012Validator(
+                ENVELOPE_SCHEMA, format_checker=FormatChecker()
+            )
+            data_validator = Draft202012Validator(
+                TASK_EVENT_DATA_SCHEMA, format_checker=FormatChecker()
+            )
+            observations: dict[tuple[str, str], ActorObservation] = {}
+            for row in rows:
+                envelope = build_domain_envelope(row)
+                envelope_validator.validate(envelope)
+                data_validator.validate(envelope["data"])
+                assert envelope["data"] == row.payload
+                for key in ("actor", "actor_type", "actor_id", "cancelled_by"):
+                    assert key not in envelope["data"]
+                key = (row.aggregate_id, row.type)
+                assert key not in observations, f"Duplicate event {key} in expectations"
+                observations[key] = (
+                    row.actor_type,
+                    row.actor_id,
+                    envelope["actor"],
+                )
+            return len(rows), observations
     finally:
         await database.dispose()
 
 
-def _assert_clean_task_payloads(events: list[OutboxEvent]) -> None:
-    for event in events:
-        jsonschema.validate(event.payload, TASK_EVENT_DATA_SCHEMA)
-        assert "actor" not in event.payload
-        assert "cancelled_by" not in event.payload
-
-
-def test_task_events_resolve_human_agent_and_system_actors(
-    actor_spy: list[ActorKey],
+def _assert_observation(
+    observation: ActorObservation | None, actor_type: str, actor_id: str
 ) -> None:
+    assert observation is not None
+    col_type, col_id, envelope_actor = observation
+    assert (col_type, col_id) == (actor_type, actor_id)
+    assert envelope_actor == {"type": actor_type, "id": actor_id}
+
+
+def test_persisted_task_events_carry_real_actor_and_valid_envelopes() -> None:
     settings, data = _seed()
     admin_actor = TaskActor(type="user", id=data["admin_id"])
     worker_actor = TaskActor(type="user", id=data["worker_id"])
@@ -252,36 +260,27 @@ def test_task_events_resolve_human_agent_and_system_actors(
     agent_id = new_id()
     agent_actor = TaskActor(type="agent", id=agent_id)
 
-    async def run() -> tuple[list[str], dict[str, list[ActorKey]]]:
+    async def run() -> list[str]:
         database = create_database(settings)
         task_ids: list[str] = []
         try:
             async with database.session_factory() as session:
                 service = TaskStateMachineService(session, PermissiveGuard())
-                t1 = await service.create_task(
-                    enterprise_id=data["enterprise_id"],
-                    project_id=data["project_a_id"],
-                    title="Human lifecycle",
-                    human_owner_id=data["admin_id"],
-                    created_by=admin_actor,
-                )
-                t2 = await service.create_task(
-                    enterprise_id=data["enterprise_id"],
-                    project_id=data["project_a_id"],
-                    title="Offer expiry",
-                    human_owner_id=data["admin_id"],
-                    created_by=admin_actor,
-                )
-                t3 = await service.create_task(
-                    enterprise_id=data["enterprise_id"],
-                    project_id=data["project_a_id"],
-                    title="Agent run",
-                    human_owner_id=data["admin_id"],
-                    created_by=admin_actor,
-                )
+                tasks = []
+                for title in ("Human lifecycle", "Offer expiry", "Agent run"):
+                    tasks.append(
+                        await service.create_task(
+                            enterprise_id=data["enterprise_id"],
+                            project_id=data["project_a_id"],
+                            title=title,
+                            human_owner_id=data["admin_id"],
+                            created_by=admin_actor,
+                        )
+                    )
                 await session.commit()
-                t1_id, t2_id, t3_id = t1.id, t2.id, t3.id
-                task_ids.extend([t1_id, t2_id, t3_id])
+                task_ids = [t.id for t in tasks]
+
+            t1_id, t2_id, t3_id = task_ids
 
             async def step(fn: Any) -> None:
                 async with database.session_factory() as session:
@@ -289,7 +288,6 @@ def test_task_events_resolve_human_agent_and_system_actors(
                     await fn(svc)
                     await session.commit()
 
-            v = {"t1": 1}
             await step(
                 lambda s: s.offer_task(
                     task_id=t1_id,
@@ -299,22 +297,21 @@ def test_task_events_resolve_human_agent_and_system_actors(
                     assignee_id=data["worker_id"],
                 )
             )
-            v["t1"] += 1
             await step(
-                lambda s: s.accept_task(task_id=t1_id, expected_version=v["t1"], actor=worker_actor)
+                lambda s: s.accept_task(task_id=t1_id, expected_version=2, actor=worker_actor)
             )
-            v["t1"] += 1
             await step(
-                lambda s: s.start_task(task_id=t1_id, expected_version=v["t1"], actor=worker_actor)
+                lambda s: s.start_task(task_id=t1_id, expected_version=3, actor=worker_actor)
             )
-            v["t1"] += 1
             await step(
-                lambda s: s.submit_task(task_id=t1_id, expected_version=v["t1"], actor=worker_actor)
+                lambda s: s.submit_task(task_id=t1_id, expected_version=4, actor=worker_actor)
             )
-            v["t1"] += 1
             await step(
                 lambda s: s.review_task(
-                    task_id=t1_id, expected_version=v["t1"], actor=reviewer_actor, decision="return"
+                    task_id=t1_id,
+                    expected_version=5,
+                    actor=reviewer_actor,
+                    decision="return",
                 )
             )
 
@@ -366,51 +363,41 @@ def test_task_events_resolve_human_agent_and_system_actors(
             )
             await step(lambda s: s.run_started(task_id=t3_id))
             await step(lambda s: s.fail_execution(task_id=t3_id))
+            return task_ids
         finally:
             await database.dispose()
 
-        grouped: dict[str, list[ActorKey]] = {tid: [] for tid in task_ids}
-        for aggregate_id, event_type, actor_type, actor_id in actor_spy:
-            grouped[aggregate_id].append((aggregate_id, event_type, actor_type, actor_id))
-        return task_ids, grouped
-
     try:
-        task_ids, grouped = asyncio.run(run())
-        t1_id, t2_id, t3_id = task_ids
-        assert [c[1:] for c in grouped[t1_id]] == [
-            ("task.offered", "user", data["admin_id"]),
-            ("task.accepted", "user", data["worker_id"]),
-            ("task.started", "user", data["worker_id"]),
-            ("task.submitted", "user", data["worker_id"]),
-            ("task.review_returned", "user", data["reviewer_id"]),
-        ]
-        assert [c[1:] for c in grouped[t2_id]] == [
-            ("task.offered", "user", data["admin_id"]),
-            ("task.offer_expired", "system", "control-plane"),
-        ]
-        assert [c[1:] for c in grouped[t3_id]] == [
-            ("task.offered", "user", data["admin_id"]),
-            ("task.accepted", "agent", agent_id),
-            ("task.authorization_requested", "agent", agent_id),
-            ("task.execution_authorized", "user", data["admin_id"]),
-            ("task.started", "system", "control-plane"),
-            ("task.execution_failed", "system", "control-plane"),
-        ]
-        persisted = asyncio.run(_load_outbox_payloads(settings, task_ids))
-        assert len(persisted) == len(actor_spy)
-        _assert_clean_task_payloads(persisted)
+        t1_id, t2_id, t3_id = asyncio.run(run())
+        total, obs = asyncio.run(_read_back_actors(settings, [t1_id, t2_id, t3_id]))
+        assert total == 13
+
+        for (tid, etype), (actor_type, actor_id) in (
+            ((t1_id, "task.offered"), ("user", data["admin_id"])),
+            ((t1_id, "task.accepted"), ("user", data["worker_id"])),
+            ((t1_id, "task.started"), ("user", data["worker_id"])),
+            ((t1_id, "task.submitted"), ("user", data["worker_id"])),
+            ((t1_id, "task.review_returned"), ("user", data["reviewer_id"])),
+            ((t2_id, "task.offered"), ("user", data["admin_id"])),
+            ((t2_id, "task.offer_expired"), ("system", "control-plane")),
+            ((t3_id, "task.offered"), ("user", data["admin_id"])),
+            ((t3_id, "task.accepted"), ("agent", agent_id)),
+            ((t3_id, "task.authorization_requested"), ("agent", agent_id)),
+            ((t3_id, "task.execution_authorized"), ("user", data["admin_id"])),
+            ((t3_id, "task.started"), ("system", "control-plane")),
+            ((t3_id, "task.execution_failed"), ("system", "control-plane")),
+        ):
+            _assert_observation(obs.get((tid, etype)), actor_type, actor_id)
     finally:
         _cleanup(settings, data)
 
 
-def test_archive_and_member_removal_attribute_acting_admin(
-    actor_spy: list[ActorKey],
-) -> None:
+def test_archive_and_member_removal_persist_acting_admin_not_subject() -> None:
     settings, data = _seed()
     admin_actor = TaskActor(type="user", id=data["admin_id"])
     admin_principal = _principal(data, "admin")
 
-    async def run() -> tuple[list[str], list[str], int]:
+    async def run() -> tuple[list[str], str]:
         database = create_database(settings)
         try:
             async with database.session_factory() as session:
@@ -452,7 +439,7 @@ def test_archive_and_member_removal_attribute_acting_admin(
                 )
                 await session.commit()
                 archive_ids = [t_open.id, t_offered.id]
-                release_ids = [t_release.id]
+                release_id = t_release.id
 
             async with database.session_factory() as session:
                 project_a = await session.get(Project, data["project_a_id"])
@@ -467,7 +454,6 @@ def test_archive_and_member_removal_attribute_acting_admin(
                 )
                 await session.commit()
 
-            actor_spy_before_release = len(actor_spy)
             async with database.session_factory() as session:
                 await ProjectService(session).remove_member(
                     principal=admin_principal,
@@ -475,29 +461,91 @@ def test_archive_and_member_removal_attribute_acting_admin(
                     user_id=data["worker_id"],
                 )
                 await session.commit()
-            return archive_ids, release_ids, actor_spy_before_release
+            return archive_ids, release_id
+        finally:
+            await database.dispose()
+
+    async def read_all(
+        ids: list[str],
+    ) -> tuple[int, dict[tuple[str, str], ActorObservation], dict[str, Any]]:
+        database = create_database(settings)
+        try:
+            async with database.session_factory() as session:
+                cancelled_payloads = list(
+                    await session.scalars(
+                        select(OutboxEvent.payload).where(
+                            OutboxEvent.aggregate_id.in_(ids),
+                            OutboxEvent.type == "task.cancelled",
+                        )
+                    )
+                )
+        finally:
+            await database.dispose()
+        total, obs = await _read_back_actors(settings, ids)
+        return total, obs, {p["task_id"]: p for p in cancelled_payloads}
+
+    try:
+        archive_ids, release_id = asyncio.run(run())
+        total, obs, payloads = asyncio.run(read_all(archive_ids + [release_id]))
+        assert total == 5  # offered-open, offered-cancelled, cancelled-open, offer+decline
+        # Two task.cancelled rows (each has its own task_id key).
+        cancelled_entries = [(k, v) for k, v in obs.items() if k[1] == "task.cancelled"]
+        assert len(cancelled_entries) == 2
+        for (aggregate_id, _), observation in cancelled_entries:
+            assert aggregate_id in archive_ids
+            _assert_observation(observation, "user", data["admin_id"])
+            assert payloads[aggregate_id]["reason"] == "project archived"
+
+        _assert_observation(
+            obs.get((release_id, "task.acceptance_declined")), "user", data["admin_id"]
+        )
+    finally:
+        _cleanup(settings, data)
+
+
+def test_rolled_back_task_command_leaves_no_outbox_row() -> None:
+    settings, data = _seed()
+    admin_actor = TaskActor(type="user", id=data["admin_id"])
+
+    async def run() -> tuple[str, int, str]:
+        database = create_database(settings)
+        try:
+            async with database.session_factory() as session:
+                task = await TaskStateMachineService(session, PermissiveGuard()).create_task(
+                    enterprise_id=data["enterprise_id"],
+                    project_id=data["project_a_id"],
+                    title="Rollback check",
+                    human_owner_id=data["admin_id"],
+                    created_by=admin_actor,
+                )
+                await session.commit()
+                task_id = task.id
+
+            async with database.session_factory() as session:
+                await TaskStateMachineService(session, PermissiveGuard()).cancel_task(
+                    task_id=task_id,
+                    expected_version=1,
+                    actor=admin_actor,
+                    reason="will roll back",
+                )
+                # Outbox row is added to the transaction but never committed.
+                await session.rollback()
+
+            async with database.session_factory() as fresh:
+                outbox_count = await fresh.scalar(
+                    select(func.count())
+                    .select_from(OutboxEvent)
+                    .where(OutboxEvent.aggregate_id == task_id)
+                )
+                stored_task = await fresh.get(Task, task_id)
+                assert stored_task is not None
+                return task_id, int(outbox_count or 0), stored_task.status
         finally:
             await database.dispose()
 
     try:
-        archive_ids, release_ids, release_start = asyncio.run(run())
-        cancelled_calls = [c for c in actor_spy if c[1] == "task.cancelled"]
-        assert len(cancelled_calls) == 2
-        for aggregate_id, _, actor_type, actor_id in cancelled_calls:
-            assert aggregate_id in archive_ids
-            assert (actor_type, actor_id) == ("user", data["admin_id"])
-
-        release_calls = [c for c in actor_spy[release_start:] if c[1] == "task.acceptance_declined"]
-        assert len(release_calls) == 1
-        assert release_calls[0][0] in release_ids
-        # Attributed to the admin performing removal, not the removed member.
-        assert release_calls[0][2:] == ("user", data["admin_id"])
-
-        persisted = asyncio.run(_load_outbox_payloads(settings, archive_ids + release_ids))
-        cancelled_rows = [e for e in persisted if e.type == "task.cancelled"]
-        assert len(cancelled_rows) == 2
-        for row in cancelled_rows:
-            assert row.payload["reason"] == "project archived"
-        _assert_clean_task_payloads(persisted)
+        task_id, outbox_count, status = asyncio.run(run())
+        assert status == "open"
+        assert outbox_count == 0
     finally:
         _cleanup(settings, data)
