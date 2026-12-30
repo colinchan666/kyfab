@@ -24,7 +24,7 @@ from kyfab.modules.iam.authorization import project_role_allows
 from kyfab.modules.iam.models import Team, TeamMembership, User
 from kyfab.modules.iam.service import AuthPrincipal
 from kyfab.modules.platform.audit import append_audit_event
-from kyfab.modules.platform.outbox import append_outbox_event
+from kyfab.modules.work.events import append_task_outbox_event
 from kyfab.modules.work.models import (
     Project,
     ProjectMember,
@@ -256,7 +256,7 @@ class ProjectService:
                 metadata={"fields": changed},
             )
         if archiving:
-            cancelled = await self._cancel_tasks_for_archive(project)
+            cancelled = await self._cancel_tasks_for_archive(project, actor_id=principal.user_id)
             project.status = "archived"
             append_audit_event(
                 self._session,
@@ -423,7 +423,7 @@ class ProjectService:
         if project.status == "archived":
             raise DomainError("state_conflict", "Project is archived")
 
-    async def _cancel_tasks_for_archive(self, project: Project) -> int:
+    async def _cancel_tasks_for_archive(self, project: Project, *, actor_id: str) -> int:
         """Cancel non-terminal tasks and revoke pending/approved authorizations.
 
         Runs inside the archive transaction (project lock already held), then
@@ -483,13 +483,14 @@ class ProjectService:
                     payload["acceptance_id"] = superseded_id
                 if revoked_id:
                     payload["authorization_id"] = revoked_id
-                append_outbox_event(
+                append_task_outbox_event(
                     self._session,
                     enterprise_id=project.enterprise_id,
-                    aggregate_type="task",
                     aggregate_id=task.id,
                     event_type=transition.event_type,
                     payload=payload,
+                    actor_type="user",
+                    actor_id=actor_id,
                 )
         # Defense in depth: no pending/approved authorization may survive on
         # an archived project even if it sat on an already-terminal task.
@@ -637,13 +638,14 @@ class ProjectService:
                 payload = dict(transition.payload())
                 payload["acceptance_id"] = acceptance.id
                 payload["reason"] = reason
-                append_outbox_event(
+                append_task_outbox_event(
                     self._session,
                     enterprise_id=project.enterprise_id,
-                    aggregate_type="task",
                     aggregate_id=task.id,
                     event_type=transition.event_type,
                     payload=payload,
+                    actor_type="user",
+                    actor_id=actor_id,
                 )
             append_audit_event(
                 self._session,
