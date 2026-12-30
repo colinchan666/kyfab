@@ -7,9 +7,10 @@ resources resolve to 404), checks project roles through the A-05
 ``project_role_allows`` primitive, and appends audit events through the
 shared platform audit/outbox helpers in the same transaction.
 
-The manager Agent binding row is owned by the B slice and has not landed
-yet: ``Project`` keeps the contract-mandated manager reference columns
-and C-03 will re-point them at ``agent.project_agent_bindings``.
+The manager Agent binding row lives in ``agent.project_agent_bindings``
+owned by B (B-03). C-03 orchestrates binding creation and atomic replacement
+in the project transaction through ``ManagerBindingPort`` so C never imports
+or migrates B's tables directly.
 """
 
 from datetime import UTC, datetime
@@ -24,6 +25,7 @@ from kyfab.modules.iam.authorization import project_role_allows
 from kyfab.modules.iam.models import Team, TeamMembership, User
 from kyfab.modules.iam.service import AuthPrincipal
 from kyfab.modules.platform.audit import append_audit_event
+from kyfab.modules.work.bindings import ManagerBindingInfo, ManagerBindingPort
 from kyfab.modules.work.events import append_task_outbox_event
 from kyfab.modules.work.models import (
     Project,
@@ -32,6 +34,7 @@ from kyfab.modules.work.models import (
     TaskAcceptance,
     TaskExecutionAuthorization,
 )
+from kyfab.modules.work.settings import validate_project_settings
 from kyfab.modules.work.state_machine import (
     ACCEPTANCE_ACCEPTED,
     ACCEPTANCE_OFFERED,
@@ -73,8 +76,14 @@ def _not_found(message: str = "Project not found") -> DomainError:
 class ProjectService:
     """Use cases for projects and their members."""
 
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(
+        self,
+        session: AsyncSession,
+        *,
+        binding_port: ManagerBindingPort | None = None,
+    ) -> None:
         self._session = session
+        self._binding_port = binding_port
 
     # --- reads -------------------------------------------------------------
 
@@ -129,15 +138,16 @@ class ProjectService:
         manager_agent_id: str,
         manager_agent_version_id: str,
     ) -> tuple[Project, ProjectMember]:
-        """Create the project and the creator's owner membership in one transaction.
+        """Create the project, owner membership, and manager binding atomically.
 
         The caller must be an active member of the team; cross-enterprise
-        teams resolve to 404. The manager binding row lands with C-03/B-03;
-        until then the project stores reserved manager reference columns
-        and returns a reserved ``manager_binding_id`` that the real binding
-        row will adopt (not a persisted binding yet).
+        teams resolve to 404. ``binding_port`` is mandatory (fail-closed):
+        without it raises ``dependency_unavailable`` (HTTP 503) rather than
+        creating a project without a real manager binding.
         """
 
+        port = self._require_binding_port()
+        clean_settings = validate_project_settings(settings)
         team = await self._session.scalar(
             select(Team)
             .where(Team.id == team_id, Team.enterprise_id == principal.enterprise_id)
@@ -159,7 +169,7 @@ class ProjectService:
             name=name,
             description=description,
             status="active",
-            settings=settings,
+            settings=clean_settings,
             created_by_user_id=principal.user_id,
             manager_agent_id=manager_agent_id,
             manager_agent_version_id=manager_agent_version_id,
@@ -175,6 +185,16 @@ class ProjectService:
         )
         self._session.add(creator_membership)
         await self._session.flush()
+        await port.create_manager_binding(
+            self._session,
+            binding_id=project.manager_binding_id,
+            enterprise_id=project.enterprise_id,
+            project_id=project.id,
+            agent_id=manager_agent_id,
+            agent_version_id=manager_agent_version_id,
+            owner_user_id=principal.user_id,
+            created_by_user_id=principal.user_id,
+        )
         append_audit_event(
             self._session,
             enterprise_id=principal.enterprise_id,
@@ -184,7 +204,7 @@ class ProjectService:
             resource_id=project.id,
             team_id=team.id,
             project_id=project.id,
-            metadata={"name": project.name},
+            metadata={"name": project.name, "manager_binding_id": project.manager_binding_id},
         )
         return project, creator_membership
 
@@ -230,9 +250,11 @@ class ProjectService:
         if (description is not None or clear_description) and description != project.description:
             project.description = description
             changed.append("description")
-        if settings is not None and settings != project.settings:
-            project.settings = settings
-            changed.append("settings")
+        if settings is not None:
+            clean_settings = validate_project_settings(settings)
+            if clean_settings != project.settings:
+                project.settings = clean_settings
+                changed.append("settings")
         archiving = status == "archived" and not archived
         if status is not None and status != project.status and not archiving:
             raise DomainError(
@@ -271,6 +293,57 @@ class ProjectService:
             )
         await self._session.flush()
         return project
+
+    async def replace_manager_agent(
+        self,
+        *,
+        principal: AuthPrincipal,
+        project_id: str,
+        agent_id: str,
+        agent_version_id: str,
+    ) -> ManagerBindingInfo:
+        """Atomically replace the active project manager binding (C-03).
+
+        Holds the project row FOR UPDATE, requires an active project and a
+        caller with ``project.manage``, and commits the old-binding removal,
+        new-binding insert, and project manager reference update in one
+        transaction. The new binding's owner is the calling admin.
+        """
+
+        project = await self._require_project(project_id, principal, for_update=True)
+        await self._require_project_action(project, principal, "project.manage")
+        self._ensure_project_active(project)
+        binding = await self._require_binding_port().replace_active_manager(
+            self._session,
+            binding_id=new_id(),
+            enterprise_id=project.enterprise_id,
+            project_id=project.id,
+            agent_id=agent_id,
+            agent_version_id=agent_version_id,
+            owner_user_id=principal.user_id,
+            created_by_user_id=principal.user_id,
+        )
+        project.manager_agent_id = agent_id
+        project.manager_agent_version_id = agent_version_id
+        project.manager_binding_id = binding.id
+        project.state_version += 1
+        project.updated_at = _utcnow()
+        append_audit_event(
+            self._session,
+            enterprise_id=project.enterprise_id,
+            actor_id=principal.user_id,
+            action="project.manager_agent_replaced",
+            resource_type="project",
+            resource_id=project.id,
+            team_id=project.team_id,
+            project_id=project.id,
+            metadata={
+                "manager_binding_id": binding.id,
+                "manager_agent_id": agent_id,
+            },
+        )
+        await self._session.flush()
+        return binding
 
     async def add_member(
         self,
@@ -337,6 +410,7 @@ class ProjectService:
         self._ensure_project_active(project)
         membership = await self._require_membership(project.id, user_id)
         if membership.role in MANAGER_ROLES and role not in MANAGER_ROLES:
+            await self._ensure_not_manager_owner(project, user_id)
             await self._ensure_manager_remains(project, excluding_user_id=user_id)
         if membership.role == role:
             return membership
@@ -384,6 +458,7 @@ class ProjectService:
         self._ensure_project_active(project)
         membership = await self._require_membership(project.id, user_id)
         if membership.role in MANAGER_ROLES:
+            await self._ensure_not_manager_owner(project, user_id)
             await self._ensure_manager_remains(project, excluding_user_id=user_id)
 
         blocked = await self._blocked_responsibility_count(project, user_id)
@@ -554,6 +629,30 @@ class ProjectService:
                 f"Project role {membership.role} cannot run {action}",
             )
         return membership
+
+    def _require_binding_port(self) -> ManagerBindingPort:
+        if self._binding_port is None:
+            raise DomainError(
+                "dependency_unavailable",
+                "Project manager binding service is not configured (B-03 adapter pending)",
+            )
+        return self._binding_port
+
+    async def _ensure_not_manager_owner(self, project: Project, user_id: str) -> None:
+        """Active manager binding owners must remain project admins (OI-2)."""
+
+        if self._binding_port is None:
+            return
+        active = await self._binding_port.get_active_manager(
+            self._session,
+            enterprise_id=project.enterprise_id,
+            project_id=project.id,
+        )
+        if active is not None and active.owner_user_id == user_id:
+            raise DomainError(
+                "state_conflict",
+                "Manager binding owner must remain a project admin; replace manager first",
+            )
 
     async def _ensure_manager_remains(self, project: Project, *, excluding_user_id: str) -> None:
         remaining = await self._session.scalar(

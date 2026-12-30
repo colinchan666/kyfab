@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from tests.integration.test_work_commands import PermissiveGuard
+from tests.manager_binding_fake import FakeManagerBindingPort
 
 from kyfab.api.app import create_app
 from kyfab.api.dependencies import get_current_principal
@@ -227,6 +228,7 @@ def _principal(data: dict[str, Any], who: str) -> AuthPrincipal:
 def test_project_lifecycle_membership_and_isolation() -> None:
     data = _seed()
     app = create_app(data["settings"])
+    app.state.manager_binding_port = FakeManagerBindingPort(allow_unregistered_agents=True)
     holder: dict[str, AuthPrincipal] = {}
     app.dependency_overrides[get_current_principal] = lambda: holder["principal"]
 
@@ -434,6 +436,27 @@ def test_project_lifecycle_membership_and_isolation() -> None:
             assert promoted.status_code == 200, promoted.text
             assert promoted.json()["role"] == "admin"
 
+            # C-03 manager-owner guard: active manager owner cannot be demoted until replaced.
+            blocked_manager_owner = client.patch(
+                f"/api/v1/projects/{project_id}/members/{data['owner_id']}",
+                headers={"Idempotency-Key": f"member-demote-owner-blocked-{suffix}"},
+                json={"role": "member"},
+            )
+            assert blocked_manager_owner.status_code == 409
+            assert blocked_manager_owner.json()["error"]["code"] == "state_conflict"
+
+            # cross_team is an admin; replace manager to cross_team so owner can be demoted.
+            act("cross_team")
+            replaced_manager = client.put(
+                f"/api/v1/projects/{project_id}/manager-agent",
+                headers={"Idempotency-Key": f"manager-replace-{suffix}"},
+                json={
+                    "agent_id": str(new_id()),
+                    "agent_version_id": str(new_id()),
+                },
+            )
+            assert replaced_manager.status_code == 200, replaced_manager.text
+
             demoted = client.patch(
                 f"/api/v1/projects/{project_id}/members/{data['owner_id']}",
                 headers={"Idempotency-Key": f"member-demote-{suffix}"},
@@ -441,7 +464,6 @@ def test_project_lifecycle_membership_and_isolation() -> None:
             )
             assert demoted.status_code == 200  # cross_team admin remains
 
-            act("cross_team")
             demote_all = client.patch(
                 f"/api/v1/projects/{project_id}/members/{data['owner_id']}",
                 headers={"Idempotency-Key": f"member-demote-2-{suffix}"},
@@ -460,17 +482,17 @@ def test_project_lifecycle_membership_and_isolation() -> None:
             archived = client.patch(
                 f"/api/v1/projects/{project_id}",
                 headers={"Idempotency-Key": f"project-archive-{suffix}"},
-                json={"status": "archived", "expected_version": 4},
+                json={"status": "archived", "expected_version": 5},
             )
             assert archived.status_code == 200, archived.text
             assert archived.json()["status"] == "archived"
-            assert archived.json()["state_version"] == 5
+            assert archived.json()["state_version"] == 6
 
             # Archiving is one-way (M-5): archived -> active is rejected.
             reactivate = client.patch(
                 f"/api/v1/projects/{project_id}",
                 headers={"Idempotency-Key": f"project-reactivate-{suffix}"},
-                json={"status": "active", "expected_version": 5},
+                json={"status": "active", "expected_version": 6},
             )
             assert reactivate.status_code == 409
             assert reactivate.json()["error"]["code"] == "state_conflict"
@@ -479,16 +501,16 @@ def test_project_lifecycle_membership_and_isolation() -> None:
             still_archived = client.patch(
                 f"/api/v1/projects/{project_id}",
                 headers={"Idempotency-Key": f"project-rearchive-{suffix}"},
-                json={"status": "archived", "expected_version": 5},
+                json={"status": "archived", "expected_version": 6},
             )
             assert still_archived.status_code == 200
             assert still_archived.json()["status"] == "archived"
-            assert still_archived.json()["state_version"] == 5
+            assert still_archived.json()["state_version"] == 6
 
             stale_archive = client.patch(
                 f"/api/v1/projects/{project_id}",
                 headers={"Idempotency-Key": f"project-stale-archive-{suffix}"},
-                json={"status": "archived", "expected_version": 4},
+                json={"status": "archived", "expected_version": 5},
             )
             assert stale_archive.status_code == 409
 
@@ -496,7 +518,7 @@ def test_project_lifecycle_membership_and_isolation() -> None:
             settings_locked = client.patch(
                 f"/api/v1/projects/{project_id}",
                 headers={"Idempotency-Key": f"archived-settings-{suffix}"},
-                json={"settings": {"offer_ttl_seconds": 60}, "expected_version": 5},
+                json={"settings": {"offer_ttl_seconds": 60}, "expected_version": 6},
             )
             assert settings_locked.status_code == 409
 
@@ -521,11 +543,11 @@ def test_project_lifecycle_membership_and_isolation() -> None:
             rename_archived = client.patch(
                 f"/api/v1/projects/{project_id}",
                 headers={"Idempotency-Key": f"archived-rename-{suffix}"},
-                json={"name": "Payments (archived)", "expected_version": 5},
+                json={"name": "Payments (archived)", "expected_version": 6},
             )
             assert rename_archived.status_code == 200
             assert rename_archived.json()["name"] == "Payments (archived)"
-            assert rename_archived.json()["state_version"] == 6
+            assert rename_archived.json()["state_version"] == 7
 
             audit = client.get(f"/api/v1/projects/{project_id}/audit-events")
             assert audit.status_code == 200, audit.text
@@ -543,6 +565,7 @@ def test_member_removal_releases_offers_and_blocks_responsibility() -> None:
     data = _seed()
     settings = data["settings"]
     app = create_app(settings)
+    app.state.manager_binding_port = FakeManagerBindingPort(allow_unregistered_agents=True)
     holder: dict[str, AuthPrincipal] = {}
     app.dependency_overrides[get_current_principal] = lambda: holder["principal"]
 
@@ -881,6 +904,7 @@ def test_archive_cancels_tasks_and_revokes_authorizations() -> None:
     data = _seed()
     settings = data["settings"]
     app = create_app(settings)
+    app.state.manager_binding_port = FakeManagerBindingPort(allow_unregistered_agents=True)
     holder: dict[str, AuthPrincipal] = {}
     app.dependency_overrides[get_current_principal] = lambda: holder["principal"]
     suffix = data["suffix"]
@@ -1257,6 +1281,7 @@ def test_project_writes_commit_once_with_idempotency_result(monkeypatch: Any) ->
     data = _seed()
     settings = data["settings"]
     app = create_app(settings)
+    app.state.manager_binding_port = FakeManagerBindingPort(allow_unregistered_agents=True)
     holder: dict[str, AuthPrincipal] = {"principal": _principal(data, "owner")}
     app.dependency_overrides[get_current_principal] = lambda: holder["principal"]
 

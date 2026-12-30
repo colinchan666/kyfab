@@ -9,7 +9,11 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from kyfab.api.dependencies import get_current_principal, get_db_session
+from kyfab.api.dependencies import (
+    get_current_principal,
+    get_db_session,
+    get_manager_binding_port,
+)
 from kyfab.api.idempotency import begin_idempotent_write, complete_idempotent_write
 from kyfab.api.pagination import cursor_offset
 from kyfab.api.routes.iam import _audit_event_response
@@ -18,6 +22,7 @@ from kyfab.modules.iam.models import User
 from kyfab.modules.iam.service import AuthPrincipal
 from kyfab.modules.platform.idempotency import request_fingerprint
 from kyfab.modules.platform.models import AuditEvent
+from kyfab.modules.work.bindings import ManagerBindingInfo, ManagerBindingPort
 from kyfab.modules.work.models import Project, ProjectMember
 from kyfab.modules.work.projects import ProjectService
 
@@ -80,6 +85,53 @@ class ProjectCreateResponse(BaseModel):
     project: ProjectResponse
     manager_binding_id: str
     membership: ProjectMemberResponse
+
+
+class ManagerAgentReplaceRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    agent_id: UUID
+    agent_version_id: UUID
+
+
+class ProjectManagerBindingResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    enterprise_id: str
+    project_id: str
+    agent_id: str
+    agent_version_id: str
+    owner_user_id: str
+    role: str
+    status: str
+    state_version: int
+    auto_accept: bool
+    max_concurrent_runs: int
+    subscriptions: list[str]
+    removed_at: datetime | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+def _binding_response(binding: ManagerBindingInfo) -> ProjectManagerBindingResponse:
+    return ProjectManagerBindingResponse(
+        id=binding.id,
+        enterprise_id=binding.enterprise_id,
+        project_id=binding.project_id,
+        agent_id=binding.agent_id,
+        agent_version_id=binding.agent_version_id,
+        owner_user_id=binding.owner_user_id,
+        role=binding.role,
+        status=binding.status,
+        state_version=binding.state_version,
+        auto_accept=binding.auto_accept,
+        max_concurrent_runs=binding.max_concurrent_runs,
+        subscriptions=list(binding.subscriptions),
+        removed_at=binding.removed_at,
+        created_at=binding.created_at,
+        updated_at=binding.updated_at,
+    )
 
 
 class ProjectUpdateRequest(BaseModel):
@@ -178,12 +230,14 @@ async def create_project(
     idempotency_key: IdempotencyHeader,
     principal: Annotated[AuthPrincipal, Depends(get_current_principal)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
+    binding_port: Annotated[ManagerBindingPort | None, Depends(get_manager_binding_port)],
 ) -> Response:
-    """Create a project; the creator becomes the project owner.
+    """Create a project and its manager binding in one transaction.
 
-    The manager Agent binding row is not persisted yet (C-03/B-03): the
-    project row stores reserved manager reference columns and returns a
-    reserved ``manager_binding_id`` that the future binding row will adopt.
+    Fail-closed until B-03's ``binding_port`` is mounted on
+    ``app.state.manager_binding_port``: without it returns 503
+    ``dependency_unavailable`` instead of creating a project without a
+    real manager binding.
     """
 
     claim = await begin_idempotent_write(
@@ -196,7 +250,7 @@ async def create_project(
     )
     if isinstance(claim, Response):
         return claim
-    service = ProjectService(session)
+    service = ProjectService(session, binding_port=binding_port)
     project, membership = await service.create_project(
         principal=principal,
         team_id=str(team_id),
@@ -226,6 +280,37 @@ async def get_project(
 
     project = await ProjectService(session).get_project(str(project_id), principal)
     return _project_response(project)
+
+
+@router.put("/projects/{project_id}/manager-agent")
+async def replace_manager_agent(
+    project_id: UUID,
+    payload: ManagerAgentReplaceRequest,
+    idempotency_key: IdempotencyHeader,
+    principal: Annotated[AuthPrincipal, Depends(get_current_principal)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    binding_port: Annotated[ManagerBindingPort | None, Depends(get_manager_binding_port)],
+) -> Response:
+    """Replace the project manager Agent atomically (project admin only)."""
+
+    claim = await begin_idempotent_write(
+        session,
+        enterprise_id=principal.enterprise_id,
+        actor_id=principal.user_id,
+        scope=f"projects.manager-agent.put:{project_id}",
+        key=idempotency_key,
+        request_hash=request_fingerprint(payload),
+    )
+    if isinstance(claim, Response):
+        return claim
+    binding = await ProjectService(session, binding_port=binding_port).replace_manager_agent(
+        principal=principal,
+        project_id=str(project_id),
+        agent_id=str(payload.agent_id),
+        agent_version_id=str(payload.agent_version_id),
+    )
+    body = _binding_response(binding).model_dump(mode="json")
+    return await complete_idempotent_write(claim, status_code=200, body=body)
 
 
 @router.patch("/projects/{project_id}")
@@ -337,6 +422,7 @@ async def update_project_member(
     idempotency_key: IdempotencyHeader,
     principal: Annotated[AuthPrincipal, Depends(get_current_principal)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
+    binding_port: Annotated[ManagerBindingPort | None, Depends(get_manager_binding_port)],
 ) -> Response:
     """Change a member's project role (admin only)."""
 
@@ -350,7 +436,7 @@ async def update_project_member(
     )
     if isinstance(claim, Response):
         return claim
-    member = await ProjectService(session).update_member_role(
+    member = await ProjectService(session, binding_port=binding_port).update_member_role(
         principal=principal,
         project_id=str(project_id),
         user_id=str(user_id),
@@ -369,6 +455,7 @@ async def remove_project_member(
     idempotency_key: IdempotencyHeader,
     principal: Annotated[AuthPrincipal, Depends(get_current_principal)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
+    binding_port: Annotated[ManagerBindingPort | None, Depends(get_manager_binding_port)],
 ) -> Response:
     """Remove a project member (admin only).
 
@@ -386,7 +473,7 @@ async def remove_project_member(
     )
     if isinstance(claim, Response):
         return claim
-    await ProjectService(session).remove_member(
+    await ProjectService(session, binding_port=binding_port).remove_member(
         principal=principal,
         project_id=str(project_id),
         user_id=str(user_id),

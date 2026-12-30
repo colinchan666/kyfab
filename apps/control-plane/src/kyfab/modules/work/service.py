@@ -25,6 +25,10 @@ from kyfab.modules.work.models import (
     TaskAcceptance,
     TaskExecutionAuthorization,
 )
+from kyfab.modules.work.settings import (
+    resolve_execution_authorization_ttl,
+    resolve_offer_ttl,
+)
 from kyfab.modules.work.state_machine import (
     ACCEPTANCE_ACCEPTED,
     ACCEPTANCE_EXPIRED,
@@ -179,9 +183,9 @@ class TaskStateMachineService:
         actor: TaskActor,
         assignee_type: Literal["user", "agent"],
         assignee_id: str,
-        offer_ttl_seconds: int = 3600,
+        offer_ttl_seconds: int | None = None,
     ) -> Task:
-        task = await self._require_task_locked_with_project(task_id)
+        task, project = await self._require_task_locked_with_project(task_id)
         assert_expected_version(task, expected_version)
         assert_command_allowed(task, "offer")
         if not await self._guard.may_offer(task=task, actor=actor):
@@ -199,6 +203,7 @@ class TaskStateMachineService:
                 "Assignee must be an active project member or worker Agent binding",
             )
         now = _utcnow()
+        ttl = resolve_offer_ttl(project.settings, offer_ttl_seconds)
         acceptance = TaskAcceptance(
             enterprise_id=task.enterprise_id,
             project_id=task.project_id,
@@ -208,7 +213,7 @@ class TaskStateMachineService:
             mode="manual",
             status=ACCEPTANCE_OFFERED,
             offered_at=now,
-            expires_at=now + timedelta(seconds=offer_ttl_seconds),
+            expires_at=now + timedelta(seconds=ttl),
         )
         self._session.add(acceptance)
         task.assignee_type = assignee_type
@@ -241,11 +246,16 @@ class TaskStateMachineService:
             raise DomainError("state_conflict", "No current offer to accept")
         if not await self._guard.may_accept(task=task, actor=actor):
             raise DomainError("forbidden", "Only the current assignee may accept")
+        now = _utcnow()
         acceptance.status = ACCEPTANCE_ACCEPTED
-        acceptance.accepted_at = _utcnow()
+        acceptance.accepted_at = now
         acceptance.mode = "auto" if auto_accept else "manual"
         data: dict[str, Any] = {"acceptance_id": acceptance.id}
         if acceptance.actor_type == "agent":
+            project_settings = await self._session.scalar(
+                select(Project.settings).where(Project.id == task.project_id)
+            )
+            auth_ttl = resolve_execution_authorization_ttl(project_settings)
             authorization = TaskExecutionAuthorization(
                 enterprise_id=task.enterprise_id,
                 project_id=task.project_id,
@@ -256,6 +266,7 @@ class TaskStateMachineService:
                 state_version=1,
                 scope={},
                 budget={},
+                expires_at=now + timedelta(seconds=auth_ttl),
             )
             self._session.add(authorization)
             await self._session.flush()
@@ -438,9 +449,15 @@ class TaskStateMachineService:
                 "state_conflict",
                 f"The authorization is already {authorization.status}",
             )
+        now = _utcnow()
+        if authorization.expires_at is not None and authorization.expires_at <= now:
+            raise DomainError(
+                "state_conflict",
+                "Authorization request has expired",
+            )
         authorization.state_version += 1
         authorization.decided_by_user_id = actor.id
-        authorization.decided_at = _utcnow()
+        authorization.decided_at = now
         data: dict[str, Any] = {
             "authorization_id": authorization.id,
             "acceptance_id": authorization.acceptance_id,
@@ -599,7 +616,7 @@ class TaskStateMachineService:
         if status == "archived":
             raise DomainError("state_conflict", "Project is archived")
 
-    async def _require_task_locked_with_project(self, task_id: str) -> Task:
+    async def _require_task_locked_with_project(self, task_id: str) -> tuple[Task, Project]:
         """Lock the project row first, then the task row (project -> task order).
 
         offer_task uses this order so it serializes with
@@ -618,7 +635,8 @@ class TaskStateMachineService:
             raise DomainError("not_found", "Project not found")
         if project.status == "archived":
             raise DomainError("state_conflict", "Project is archived")
-        return await self._require_task(task_id)
+        task = await self._require_task(task_id)
+        return task, project
 
     async def _load_current_acceptance(self, task: Task) -> TaskAcceptance | None:
         return await self._session.scalar(
