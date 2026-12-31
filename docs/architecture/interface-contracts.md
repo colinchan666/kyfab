@@ -14,6 +14,7 @@
 - 资源路径必须带项目/团队/企业作用域；请求身份从 Bearer token 解析，不能通过 body/query 伪造租户或成员身份。
 - 读接口不授予写权限；每个写接口必须在服务端重新做资源级授权。
 - 写接口（POST/PATCH/DELETE）要求 `Idempotency-Key`。带版本/状态机的资源在创建和状态迁移类请求中还要带 `expected_version`；未定义 version 字段的 A-04 对象（企业/团队/成员）不要求该字段。成功后在服务端保存幂等结果。OIDC/会话流程（`/api/v1/auth/oidc/start`、`/api/v1/auth/session/exchange`、`/api/v1/auth/session/refresh`、`/api/v1/auth/logout`）使用 state/ticket 的一次性语义，不要求 `Idempotency-Key`；callback 是 GET。
+- 幂等请求指纹基于请求中实际提交的字段：省略字段与显式 `null` 产生不同指纹（同 key 复用会返回 `409 idempotency_conflict`），相同字段集合和值产生相同指纹；实现见 `request_fingerprint()`。
 - 分页列表：`GET ...?limit=50&cursor=...`，响应 `{ "items": [...], "next_cursor": "..." | null }`。
 - 跨企业/跨项目资源访问按 `404 not_found` 处理，避免泄漏资源存在性；调用者有资源存在性但缺少角色时返回 `403 forbidden`。
 - Schema 组合（`allOf`/`oneOf`/`anyOf`）规则：JSON Schema 的 `allOf` 各分支**独立校验**、互不知晓字段集。因此：**a)** `allOf` 不得用于字段继承（父分支与「未知字段默认拒绝」冲突，两个分支会互相拒绝对方字段）；Detail/摘要型超集用扁平展开 + 契约测试锁字段同步（见 `AgentDetail` 模式）；**b)** `allOf` 用于交叉约束（同一对象上叠加多视角约束，如 `RunEvent` 的 type↔data 绑定）时，每个分支只允许声明并约束自己负责的字段、**不得携带 `additionalProperties: false`**——分支一旦关闭对象就会把该分支未声明的信封字段全部拒绝；对象关闭只能由持有完整字段清单的主 schema 声明。
@@ -82,7 +83,7 @@
 | `DELETE` | `/teams/{team_id}/members/{user_id}` | 移除团队成员 | 团队 owner/admin |
 | `PATCH` | `/teams/{team_id}` | 修改团队名称/状态 | 团队 owner/admin |
 | `GET` | `/enterprises/{enterprise_id}/users` | 企业用户目录 | 企业成员 |
-| `PATCH` | `/enterprises/{enterprise_id}/users/{user_id}` | 修改企业用户角色/启用状态 | enterprise owner/admin；不得移除最后一个 active owner |
+| `PATCH` | `/enterprises/{enterprise_id}/users/{user_id}` | 修改企业用户角色/启用状态 | enterprise owner/admin；不得移除最后一个 active owner；禁用 active 用户前必须通过项目域停用守卫（最后一名有效项目管理员或未换绑 Manager Owner 返回 409） |
 | `GET` | `/enterprises/{enterprise_id}/runtimes` | 可见 Runtime 和执行节点 | 企业成员（按所有权/团队授权过滤） |
 | `POST` | `/enterprises/{enterprise_id}/runtime-registration-tokens` | 生成一次性节点注册令牌 | 用户（本地节点）或团队/企业管理员（受管节点） |
 | `GET` | `/enterprises/{enterprise_id}/quota-policies` | 列出企业/团队/用户级配额策略覆盖 | enterprise owner/admin |
@@ -243,6 +244,10 @@ POST /api/v1/teams/{team_id}/projects
 Idempotency-Key: 8c3f...
 ```
 
+- 项目设置 `settings` 为严格对象：PATCH 省略的属性保持不变，显式 `null` 被校验拒绝；TTL 字段
+  （`offer_ttl_seconds`、`execution_authorization_ttl_seconds`、`tool_approval_ttl_seconds`）
+  的范围为 1 秒至 30 天（`maximum: 2592000`）。
+
 ```json
 {
   "name": "Payment Platform",
@@ -343,18 +348,19 @@ POST /api/v1/projects/{project_id}/execution-authorizations/{authorization_id}/d
   "expected_version": 1,
   "decision": "approve",
   "scope": {
-    "repository_ids": ["019..."],
-    "branch_prefix": "agent/",
-    "knowledge_collection_ids": ["019..."],
-    "allowed_tools": ["shell", "git", "file"],
-    "max_wall_time_seconds": 3600,
-    "max_cost": {"currency": "USD", "amount": "5.00"}
+    "repositories": ["acme/payment-facade"],
+    "allowed_tool_categories": ["read", "edit"],
+    "max_wall_time_seconds": 3600
   },
-  "expires_at": "2026-12-19T08:00:00Z"
+  "budget": {"max_cost_units": 500}
 }
 ```
 
 `decision` 为 `approve` 或 `reject`。批准时服务端保存不可变 scope/budget 快照、审批人和时间，创建 worker Run；拒绝时任务回 `open`。调度 Agent 不能调用该接口；Agent owner 只有同时是任务人工责任人/项目管理员时才具备权限。
+
+执行授权的 `expires_at` 必填、非空，创建时按项目 `execution_authorization_ttl_seconds`（默认 86400 秒）固定，不能由审批请求指定。`pending` 必须在 `expires_at` 前完成决策，`approved` 必须在 `expires_at` 前由 worker Run 启动消费；批准不延长或重算截止时间。到期的 `pending`/`approved` 授权由系统置为 `expired`、任务回 `open` 并 supersede 当前 acceptance，同时取消对应未启动的 `queued`/`leased` Run。完整状态规则见[状态机](state-machines.md) §3。
+
+`TaskEventData.reason` 仅用于拒绝/取消/退回等原因，上限 500 字符；`TaskSubmitCommand.summary`（上限 1000）在 `task.submitted` 事件中写入独立的 `TaskEventData.summary` 字段，不截断、不复用 `reason`。
 
 ### 4.6 Run 和 RunEvent
 
@@ -420,7 +426,7 @@ POST /api/v1/projects/{project_id}/execution-authorizations/{authorization_id}/d
 | `task.execution_rejected` | 人工拒绝 | `task_id`、`authorization_id`、`rejected_by` |
 | `task.execution_authorization_expired` | 授权过期 | `task_id`、`authorization_id` |
 | `task.started` | 人工开始或 worker Run 启动 | `task_id`、`run_id`（可选） |
-| `task.submitted` | 人工提交/worker Run 完成 | `task_id`、`run_id`（可选） |
+| `task.submitted` | 人工提交/worker Run 完成 | `task_id`、`run_id`（可选）、`summary`（可选，提交摘要） |
 | `task.review_approved` | 人工验收通过 | `task_id`、`reviewed_by` |
 | `task.review_returned` | 人工验收退回 | `task_id`、`reviewed_by`、`reason` |
 | `task.execution_failed` | worker Run 失败/失联 | `task_id`、`run_id`、`failure_code` |

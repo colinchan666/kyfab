@@ -16,7 +16,8 @@
         },
         "summary": {
           "type": "string",
-          "maxLength": 1000
+          "maxLength": 1000,
+          "description": "Submission summary; carried as TaskEventData.summary on task.submitted events."
         }
       }
     }

@@ -82,7 +82,16 @@
             "string",
             "null"
           ],
-          "maxLength": 500
+          "maxLength": 500,
+          "description": "Reason for decline, cancel, or return events (never used for submission summaries)."
+        },
+        "summary": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 1000,
+          "description": "Submission summary copied from TaskSubmitCommand.summary on task.submitted; null or omitted on other events."
         }
       }
     },

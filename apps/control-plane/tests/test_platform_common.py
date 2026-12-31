@@ -1,13 +1,61 @@
+import hashlib
 from datetime import UTC, datetime
 from unittest.mock import Mock
 
+from pydantic import BaseModel
+
 from kyfab.modules.platform.audit import append_audit_event
+from kyfab.modules.platform.idempotency import request_fingerprint
 from kyfab.modules.platform.models import OutboxEvent
 from kyfab.modules.platform.outbox import (
     append_outbox_event,
     mark_outbox_failed,
     mark_outbox_published,
 )
+
+
+class _FingerprintPayload(BaseModel):
+    name: str
+    description: str | None = None
+    settings: dict[str, int] | None = None
+
+
+def test_request_fingerprint_distinguishes_omitted_from_explicit_null() -> None:
+    omitted = _FingerprintPayload.model_validate({"name": "X"})
+    explicit_null = _FingerprintPayload.model_validate({"name": "X", "description": None})
+
+    assert request_fingerprint(omitted) != request_fingerprint(explicit_null)
+
+
+def test_request_fingerprint_matches_equivalent_payloads() -> None:
+    first = _FingerprintPayload.model_validate(
+        {"name": "X", "description": None, "settings": {"a": 1}}
+    )
+    second = _FingerprintPayload.model_validate(
+        {"settings": {"a": 1}, "description": None, "name": "X"}
+    )
+
+    assert request_fingerprint(first) == request_fingerprint(second)
+
+
+def test_request_fingerprint_never_replays_legacy_defaults() -> None:
+    legacy = hashlib.sha256(b'{"description":null,"name":"X","settings":null}').hexdigest()
+    for payload in (
+        _FingerprintPayload(name="X"),
+        _FingerprintPayload(name="X", description=None, settings=None),
+    ):
+        assert request_fingerprint(payload) != legacy
+    assert (
+        request_fingerprint(_FingerprintPayload(name="X"))
+        == hashlib.sha256(b'v2:{"name":"X"}').hexdigest()
+    )
+
+
+def test_request_fingerprint_none_is_stable() -> None:
+    assert request_fingerprint(None) == hashlib.sha256(b"null").hexdigest()
+    assert request_fingerprint(None) != request_fingerprint(
+        _FingerprintPayload.model_validate({"name": "X"})
+    )
 
 
 def test_outbox_event_is_added_to_the_callers_session() -> None:

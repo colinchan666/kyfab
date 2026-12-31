@@ -8,15 +8,36 @@ from typing import Any
 import jsonschema
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import delete
+from sqlalchemy import delete, text
+from sqlalchemy.exc import DBAPIError
 
 from kyfab.api.app import create_app
 from kyfab.api.dependencies import get_current_principal
+from kyfab.api.routes.iam import EnterpriseUserUpdateRequest, _lock_user_and_check_owners
 from kyfab.core.config import Settings
 from kyfab.core.database import create_database
+from kyfab.core.errors import DomainError
 from kyfab.core.ids import new_id
 from kyfab.modules.iam.models import Enterprise, User
+from kyfab.modules.iam.offboarding import OffboardingBlocker, lock_active_project_users
 from kyfab.modules.iam.service import AuthPrincipal
+
+
+class _FakeOffboardingGuard:
+    def __init__(self) -> None:
+        self.blockers: list[OffboardingBlocker] = []
+        self.calls: list[tuple[str, str]] = []
+
+    async def find_disable_blockers(
+        self,
+        session: Any,
+        *,
+        enterprise_id: str,
+        user_id: str,
+    ) -> tuple[OffboardingBlocker, ...]:
+        self.calls.append((enterprise_id, user_id))
+        return tuple(self.blockers)
+
 
 pytestmark = [
     pytest.mark.integration,
@@ -413,10 +434,93 @@ def test_iam_enterprise_team_membership_and_audit() -> None:
         _cleanup(settings, data)
 
 
-def test_iam_enterprise_users_and_team_update() -> None:
+def test_assuming_project_duties_and_disabling_serialize() -> None:
+    settings = Settings(environment="test", _env_file=None)
+    data = _seed(settings)
+    enterprise_id, member_id = data["enterprise_id"], data["member_id"]
+
+    async def run() -> None:
+        database = create_database(settings)
+        try:
+            async with database.session_factory() as project, database.session_factory() as iam:
+
+                async def assign() -> None:
+                    await lock_active_project_users(
+                        project, enterprise_id=enterprise_id, user_ids=[member_id]
+                    )
+
+                async def disable() -> User:
+                    return await _lock_user_and_check_owners(
+                        iam,
+                        enterprise_id=enterprise_id,
+                        user_id=member_id,
+                        payload=EnterpriseUserUpdateRequest(status="disabled"),
+                    )
+
+                await assign()
+                await iam.execute(text("SET LOCAL lock_timeout = '200ms'"))
+                with pytest.raises(DBAPIError) as blocked:
+                    await disable()
+                assert blocked.value.orig.sqlstate == "55P03"
+                await iam.rollback()
+                await project.commit()
+
+                member = await disable()
+                await project.execute(text("SET LOCAL lock_timeout = '200ms'"))
+                with pytest.raises(DBAPIError) as blocked:
+                    await assign()
+                assert blocked.value.orig.sqlstate == "55P03"
+                await project.rollback()
+                member.status = "disabled"
+                await iam.commit()
+                with pytest.raises(DomainError) as inactive:
+                    await assign()
+                assert inactive.value.code == "not_found"
+                with pytest.raises(DomainError) as outsider:
+                    await lock_active_project_users(
+                        project, enterprise_id=enterprise_id, user_ids=[data["outsider_id"]]
+                    )
+                assert outsider.value.code == "not_found"
+        finally:
+            await database.dispose()
+
+    try:
+        asyncio.run(run())
+    finally:
+        _cleanup(settings, data)
+
+
+def test_unwired_offboarding_rejects_disable_but_preserves_owner_check() -> None:
     settings = Settings(environment="test", _env_file=None)
     data = _seed(settings)
     app = create_app(settings)
+    app.dependency_overrides[get_current_principal] = lambda: _principal(
+        data, user_id=data["owner_id"], email=data["owner_email"], role="owner"
+    )
+    url = f"/api/v1/enterprises/{data['enterprise_id']}/users"
+    try:
+        with TestClient(app) as client:
+            for role, status, code in (
+                ("owner", 409, "state_conflict"),
+                ("member", 503, "dependency_unavailable"),
+            ):
+                response = client.patch(
+                    f"{url}/{data[role + '_id']}",
+                    headers={"Idempotency-Key": f"disable-{role}-{data['suffix']}"},
+                    json={"status": "disabled"},
+                )
+                assert response.status_code == status, response.text
+                assert response.json()["error"]["code"] == code
+            assert {u["status"] for u in client.get(url).json()["items"]} == {"active"}
+    finally:
+        _cleanup(settings, data)
+
+
+def test_iam_enterprise_users_and_team_update() -> None:
+    settings = Settings(environment="test", _env_file=None)
+    data = _seed(settings)
+    offboarding_guard = _FakeOffboardingGuard()
+    app = create_app(settings, user_offboarding_guard=offboarding_guard)
     holder: dict[str, AuthPrincipal] = {}
     principals = {
         "owner": _principal(
@@ -533,6 +637,62 @@ def test_iam_enterprise_users_and_team_update() -> None:
             assert reactivated.status_code == 200
             assert reactivated.json()["status"] == "active"
             assert reactivated.json()["enterprise_role"] == "admin"
+
+            offboarding_guard.blockers = [
+                OffboardingBlocker(
+                    project_id="0193f60f-0600-7100-8000-000000000001",
+                    reason="last_active_project_admin",
+                )
+            ]
+            blocked_headers = {"Idempotency-Key": f"enterprise-user-blocked-{suffix}"}
+            blocked = client.patch(
+                f"/api/v1/enterprises/{enterprise_id}/users/{data['member_id']}",
+                headers=blocked_headers,
+                json={"status": "disabled"},
+            )
+            assert blocked.status_code == 409, blocked.text
+            assert blocked.json()["error"]["code"] == "state_conflict"
+            assert blocked.json()["error"]["details"]["blockers"] == [
+                {
+                    "project_id": "0193f60f-0600-7100-8000-000000000001",
+                    "reason": "last_active_project_admin",
+                }
+            ]
+            still_active = client.get(f"/api/v1/enterprises/{enterprise_id}/users")
+            assert still_active.status_code == 200
+            assert {item["id"]: item["status"] for item in still_active.json()["items"]}[
+                data["member_id"]
+            ] == "active"
+
+            offboarding_guard.blockers = [
+                OffboardingBlocker(
+                    project_id="0193f60f-0600-7100-8000-000000000001",
+                    reason="active_manager_owner",
+                )
+            ]
+            manager = client.patch(
+                f"/api/v1/enterprises/{enterprise_id}/users/{data['member_id']}",
+                headers=blocked_headers,
+                json={"status": "disabled"},
+            )
+            assert manager.status_code == 409, manager.text
+            blocker = manager.json()["error"]["details"]["blockers"][0]
+            assert blocker["reason"] == "active_manager_owner"
+            offboarding_guard.blockers = []
+            retried_disable = client.patch(
+                f"/api/v1/enterprises/{enterprise_id}/users/{data['member_id']}",
+                headers=blocked_headers,
+                json={"status": "disabled"},
+            )
+            assert retried_disable.status_code == 200, retried_disable.text
+            assert retried_disable.json()["status"] == "disabled"
+            reactivated = client.patch(
+                f"/api/v1/enterprises/{enterprise_id}/users/{data['member_id']}",
+                headers={"Idempotency-Key": f"enterprise-user-reactivate-2-{suffix}"},
+                json={"status": "active"},
+            )
+            assert reactivated.status_code == 200
+            assert reactivated.json()["status"] == "active"
 
             created = client.post(
                 f"/api/v1/enterprises/{enterprise_id}/teams",

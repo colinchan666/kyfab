@@ -44,6 +44,12 @@
 
 - `claim_idempotency()` 在业务事务中先占用或读取记录；同 key 同请求返回首次成功结果，请求体
   不同返回 `409 idempotency_conflict`；不完整/进行中的记录不重放。
+- 请求指纹由 `request_fingerprint(payload)` 计算：`payload.model_dump(mode="json",
+  exclude_unset=True)` 后按 canonical JSON（排序键、紧凑分隔符、UTF-8）编码，前置 `v2:` 再做
+  SHA-256。省略字段不进入指纹，显式 `null` 保留；无载荷仍用原 `SHA-256("null")`。
+- 旧版有载荷指纹无法证明原请求是否省略字段，禁止双读回退。切换前停止旧写实例，盘点存量键；
+  在过期记录被维护任务清除前，旧键与新版有载荷请求一律返回 `409 idempotency_conflict`，包括
+  相同请求的重试。先核对原操作结果，不能自动换键重复写入，也不能提前删除有效记录。
 - scope 由 `(方法与资源路径)` 决定；同一 `Idempotency-Key` 在另一个 scope 下独立。
 - 默认 TTL 来自 `KYFAB_IDEMPOTENCY_TTL_SECONDS`（默认 24 小时）；`purge_expired_idempotency_keys()`
   删除过期记录，之后同 key 可作为新的请求。清理必须由维护任务或 Worker 在独立事务中执行。

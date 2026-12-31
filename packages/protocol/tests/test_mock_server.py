@@ -516,6 +516,53 @@ def _create_task(client: TestClient, headers: dict[str, str], title: str) -> str
     return created.json()["id"]
 
 
+def test_mock_project_settings_validate_create_and_merge_patch() -> None:
+    with TestClient(create_mock_app()) as client:
+        tokens = _login(client)
+        url = f"/api/v1/projects/{PROJECT_ID}"
+        headers = _auth(tokens, "settings-key")
+        before = client.get(url, headers=headers).json()
+        for bad in (
+            None,
+            {"offer_ttl_seconds": True},
+            {"offer_ttl_seconds": 0},
+            {"execution_authorization_ttl_seconds": "1"},
+            {"tool_approval_ttl_seconds": 2_592_001},
+            {"execution_authorization_ttl_seconds": None},
+            {"max_active_worker_runs": False},
+            {"auto_accept_allowed": 1},
+            {"unexpected": 1},
+        ):
+            created = client.post(
+                f"/api/v1/teams/{TEAM_ID}/projects",
+                headers=headers,
+                json={
+                    "name": "Bad",
+                    "manager_agent_id": WORKER_AGENT_ID,
+                    "manager_agent_version_id": WORKER_AGENT_ID,
+                    "settings": bad,
+                },
+            )
+            updated = client.patch(url, headers=headers, json={"settings": bad})
+            for response in (created, updated):
+                assert response.status_code == 400, response.text
+                assert response.json()["error"]["code"] == "validation_failed"
+        for patch in ({}, {"name": None}, {"status": None}):
+            assert client.patch(url, headers=headers, json=patch).status_code == 400
+        assert client.get(url, headers=headers).json() == before
+        body = {"settings": {"offer_ttl_seconds": 1, "tool_approval_ttl_seconds": 2_592_000}}
+        result = client.patch(url, headers=headers, json=body)
+        assert result.status_code == 200
+        assert result.json()["settings"] == {**before["settings"], **body["settings"]}
+        assert client.patch(url, headers=headers, json=body).json() == result.json()
+        conflict = client.patch(url, headers=headers, json={**body, "description": None})
+        assert conflict.status_code == 409
+        assert conflict.json()["error"]["code"] == "idempotency_conflict"
+        cleared = client.patch(url, headers=_auth(tokens, "clear"), json={"description": None})
+        assert cleared.json()["description"] is None
+        assert cleared.json()["settings"] == result.json()["settings"]
+
+
 def test_mock_c_project_and_membership_are_stateful() -> None:
     with TestClient(create_mock_app()) as client:
         tokens = _login(client)
@@ -641,6 +688,52 @@ def test_mock_c_task_human_lifecycle_reaches_done() -> None:
         for event in task_events:
             _assert_matches("DomainEventEnvelope", event)
             _assert_matches("TaskEventData", event["data"])
+        submitted_event = next(event for event in task_events if event["type"] == "task.submitted")
+        assert submitted_event["data"]["summary"] == "Guide drafted"
+        assert "reason" not in submitted_event["data"]
+
+
+@pytest.mark.parametrize("decision", ["approve", "reject"])
+def test_authorization_deadline_is_fixed_and_exclusive(monkeypatch, decision: str) -> None:
+    with TestClient(create_mock_app()) as client:
+        tokens = _login(client)
+        now = datetime.now(UTC)
+        monkeypatch.setattr(mock_server, "_utcnow", lambda: now)
+        project = f"/api/v1/projects/{PROJECT_ID}"
+        task = f"{project}/tasks/{OPEN_TASK_ID}"
+        ttl = {"execution_authorization_ttl_seconds": 2}
+        assert (
+            client.patch(project, headers=_auth(tokens, "ttl"), json={"settings": ttl}).status_code
+            == 200
+        )
+        offer = client.post(
+            f"{task}/offers",
+            headers=_auth(tokens, "offer"),
+            json={"expected_version": 1, "assignee_type": "agent", "assignee_id": WORKER_AGENT_ID},
+        )
+        assert offer.status_code == 200
+        accepted = client.post(
+            f"{task}/accept", headers=_auth(tokens, "accept"), json={"expected_version": 2}
+        )
+        assert accepted.status_code == 200
+        pending = client.get(task, headers=_auth(tokens, "detail")).json()
+        auth = pending["current_authorization"]
+        assert datetime.fromisoformat(auth["expires_at"]) == now + timedelta(seconds=2)
+        changed = client.patch(
+            project,
+            headers=_auth(tokens, "longer"),
+            json={"settings": {"execution_authorization_ttl_seconds": 86400}},
+        )
+        assert changed.status_code == 200
+        now += timedelta(seconds=2)
+        response = client.post(
+            f"{project}/execution-authorizations/{auth['id']}/decision",
+            headers=_auth(tokens, "decide"),
+            json={"expected_version": pending["state_version"], "decision": decision},
+        )
+        assert response.status_code == 409, response.text
+        assert response.json()["error"]["code"] == "state_conflict"
+        assert client.get(task, headers=_auth(tokens, "detail")).json() == pending
 
 
 def test_mock_c_task_agent_authorization_lifecycle() -> None:
@@ -697,6 +790,10 @@ def test_mock_c_task_agent_authorization_lifecycle() -> None:
         )
         _assert_matches("TaskDetail", detail.json())
         assert detail.json()["current_authorization"]["status"] == "approved"
+        assert detail.json()["current_authorization"]["expires_at"] == pending["expires_at"]
+        assert datetime.fromisoformat(pending["expires_at"]) - datetime.fromisoformat(
+            pending["created_at"]
+        ) == timedelta(days=1)
         assert detail.json()["current_authorization"]["scope"] == {
             "repositories": ["acme/payment-facade"]
         }

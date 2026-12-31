@@ -91,7 +91,14 @@ export interface TaskEventData {
   assignee_type?: "user" | "agent" | null;
   assignee_id?: string | null;
   decision?: "approve" | "reject" | "return" | null;
+  /**
+   * Reason for decline, cancel, or return events (never used for submission summaries).
+   */
   reason?: string | null;
+  /**
+   * Submission summary copied from TaskSubmitCommand.summary on task.submitted; null or omitted on other events.
+   */
+  summary?: string | null;
 }
 
 /**

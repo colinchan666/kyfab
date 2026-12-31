@@ -384,7 +384,11 @@ paths:
       description: |-
         Requires enterprise owner/admin. An enterprise must retain at least
         one active owner; a change that would remove the last active owner is
-        rejected with conflict. Idempotency-Key is required.
+        rejected with conflict. Disabling the last active project owner/admin
+        or an active manager binding owner returns 409 state_conflict with
+        details.blockers (project_id and reason). If the project guard cannot
+        verify the transition, return 503 dependency_unavailable without
+        changing the user. Idempotency-Key is required.
       parameters:
       - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -410,6 +414,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /api/v1/enterprises/{enterprise_id}/teams:
     parameters:
     - $ref: '#/components/parameters/EnterpriseId'
@@ -5515,15 +5521,28 @@ components:
     ProjectSettings:
       type: object
       additionalProperties: false
+      description: |
+        Project settings object. Omitted properties remain unchanged on PATCH;
+        explicit null property values are rejected by strict schema validation.
+        TTL settings are bounded to 1 second through 30 days (2592000 seconds).
       properties:
         offer_ttl_seconds:
           type: integer
           minimum: 1
-          description: Offer expiry for newly created offers.
+          maximum: 2592000
+          description: Offer expiry for newly created offers (1 second to 30 days).
         execution_authorization_ttl_seconds:
           type: integer
           minimum: 1
-          description: Decision window for pending execution authorizations.
+          maximum: 2592000
+          description: |
+            End-to-end validity window for an execution authorization (1 second
+            to 30 days). `expires_at` is fixed when the authorization request is
+            created: a pending authorization must be decided, and an approved
+            authorization must be consumed by worker Run start, before
+            `expires_at`. Approval does not extend or recompute `expires_at`;
+            pending or approved authorizations past `expires_at` expire and the
+            task returns to open.
         max_active_worker_runs:
           type: integer
           minimum: 1
@@ -5534,7 +5553,8 @@ components:
         tool_approval_ttl_seconds:
           type: integer
           minimum: 1
-          description: Decision window for high-risk tool approvals.
+          maximum: 2592000
+          description: Decision window for high-risk tool approvals (1 second to 30 days).
     Project:
       type: object
       additionalProperties: false
@@ -6004,6 +6024,8 @@ components:
         summary:
           type: string
           maxLength: 1000
+          description: Submission summary; carried as TaskEventData.summary on
+            task.submitted events.
     TaskReviewDecision:
       type: string
       enum:
@@ -6182,6 +6204,7 @@ components:
       - state_version
       - scope
       - budget
+      - expires_at
       - created_at
       properties:
         id:
@@ -6218,10 +6241,14 @@ components:
           type: object
           additionalProperties: true
         expires_at:
-          type:
-          - string
-          - 'null'
+          type: string
           format: date-time
+          description: |
+            Fixed end-to-end deadline for this authorization, set when the
+            request is created from execution_authorization_ttl_seconds (default 86400).
+            Pending must be decided and approved must be consumed by worker Run
+            start before this instant; approval never extends it. Expiry cancels
+            any matching queued or leased worker Run that has not started.
         decided_by_user_id:
           type:
           - string
@@ -6513,6 +6540,15 @@ components:
           - string
           - 'null'
           maxLength: 500
+          description: Reason for decline, cancel, or return events (never used
+            for submission summaries).
+        summary:
+          type:
+          - string
+          - 'null'
+          maxLength: 1000
+          description: Submission summary copied from TaskSubmitCommand.summary
+            on task.submitted; null or omitted on other events.
     KnowledgeSpaceOwnerType:
       type: string
       enum:
