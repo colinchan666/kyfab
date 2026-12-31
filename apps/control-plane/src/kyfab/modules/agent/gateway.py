@@ -47,12 +47,12 @@ from kyfab.modules.agent.models import (
     RunStartPermit,
     Runtime,
 )
-from kyfab.modules.agent.ports import AuthorizationSnapshot, WorkerAuthorizationPort
 from kyfab.modules.iam.service_credentials import (
     RuntimeOwnerType,
     ServiceCredentialService,
     consume_runtime_registration_token,
 )
+from kyfab.modules.work.worker_ports import AuthorizationSnapshot, WorkerAuthorizationPort
 
 PROTOCOL_VERSION = 1
 DEFAULT_HEARTBEAT_SECONDS = 30

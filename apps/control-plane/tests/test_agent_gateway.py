@@ -45,7 +45,6 @@ from kyfab.modules.agent.models import (
     RunStartPermit,
     Runtime,
 )
-from kyfab.modules.agent.ports import AuthorizationSnapshot, WorkerAuthorizationPort
 from kyfab.modules.agent.worker_start import (
     DENY_AUTHORIZATION_INVALID,
     DENY_DEPENDENCY_UNAVAILABLE,
@@ -53,6 +52,7 @@ from kyfab.modules.agent.worker_start import (
     DENY_REQUEST_CONFLICT,
     WorkerStartCoordinator,
 )
+from kyfab.modules.work.worker_ports import AuthorizationSnapshot, WorkerAuthorizationPort
 
 ENTERPRISE_ID = str(uuid4())
 PROJECT_ID = str(uuid4())

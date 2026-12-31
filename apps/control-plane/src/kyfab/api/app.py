@@ -26,7 +26,6 @@ from kyfab.core.config import Settings, get_settings
 from kyfab.core.health import build_health_service
 from kyfab.core.infrastructure import create_infrastructure
 from kyfab.core.logging import configure_logging
-from kyfab.modules.agent.ports import WorkerAuthorizationPort
 from kyfab.modules.agent.registry import build_registry_notifier
 from kyfab.modules.agent.run_port import UnstartedRunAdapter
 from kyfab.modules.agent.worker_start import (
@@ -37,6 +36,7 @@ from kyfab.modules.agent.worker_start import (
 from kyfab.modules.iam.offboarding import UserOffboardingGuard
 from kyfab.modules.iam.oidc import OIDCClient
 from kyfab.modules.work.offboarding import ProjectUserOffboardingGuard
+from kyfab.modules.work.worker_ports import WorkerAuthorizationPort
 
 logger = logging.getLogger(__name__)
 

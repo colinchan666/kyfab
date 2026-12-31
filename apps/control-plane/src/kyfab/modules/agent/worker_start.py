@@ -54,7 +54,7 @@ from kyfab.modules.agent.models import (
     Run,
     RunStartPermit,
 )
-from kyfab.modules.agent.ports import AuthorizationSnapshot, WorkerAuthorizationPort
+from kyfab.modules.work.worker_ports import AuthorizationSnapshot, WorkerAuthorizationPort
 
 logger = logging.getLogger(__name__)
 
@@ -806,8 +806,6 @@ class WorkerStartReconciler:
                     project_id=str(run.project_id),
                     task_id=str(run.task_id),
                     authorization_id=str(run.authorization_id),
-                    agent_id=str(run.agent_id),
-                    agent_version_id=str(run.agent_version_id),
                     run_id=str(run.id),
                 )
             except (AppError, DomainError):

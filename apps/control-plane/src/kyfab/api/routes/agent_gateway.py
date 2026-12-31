@@ -34,7 +34,6 @@ from kyfab.modules.agent.gateway import (
     parse_frame,
 )
 from kyfab.modules.agent.models import Run, Runtime
-from kyfab.modules.agent.ports import WorkerAuthorizationPort
 from kyfab.modules.agent.registry import build_registry_notifier, get_registry
 from kyfab.modules.agent.worker_start import (
     WorkerStartCoordinator,
@@ -44,6 +43,7 @@ from kyfab.modules.agent.worker_start import (
 from kyfab.modules.iam.service import AuthPrincipal
 from kyfab.modules.iam.service_credentials import ServiceCredentialService
 from kyfab.modules.messaging.service import dispatch_message_deliver, handle_message_send
+from kyfab.modules.work.worker_ports import WorkerAuthorizationPort
 
 logger = logging.getLogger(__name__)
 

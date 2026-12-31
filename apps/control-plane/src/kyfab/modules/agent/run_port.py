@@ -44,7 +44,7 @@ from kyfab.modules.agent.models import (
     GatewayCommand,
     Run,
 )
-from kyfab.modules.agent.ports import UnstartedRunPort  # noqa: F401 — protocol conformance
+from kyfab.modules.work.worker_ports import UnstartedRunPort  # noqa: F401 — protocol conformance
 
 logger = logging.getLogger(__name__)
 

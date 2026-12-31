@@ -1,14 +1,12 @@
 """H-01 integration tests for B: worker start transaction and run cancellation.
 
-Runs against local PostgreSQL when KYFAB_RUN_INTEGRATION=1. C's production
-``WorkerAuthorizationPort`` has not landed on this branch yet, so these tests
-use a **test-local DB-backed reference adapter** implementing the shared port
-semantics against the real ``work`` tables and C's state-machine service. It
-exercises real row locks, transactions and rollbacks; it is not a substitute
-for C's adapter and must be replaced when C lands the real one.
+Runs against local PostgreSQL when KYFAB_RUN_INTEGRATION=1 and uses C's real
+``TaskWorkerAuthorizationPort`` (``kyfab.modules.work.worker_ports``) plus B's
+real ``UnstartedRunAdapter`` on the same AsyncSession, with real row locks,
+transactions and rollbacks.
 
-B owns here: BC-1 start-wins, BC-3 start rollback, and the B3
-UnstartedRunPort adapter behaviour.
+B owns here: BC-1 start-wins, BC-3 start rollback, BC-4 failure convergence,
+and the B3 UnstartedRunPort adapter behaviour.
 """
 
 from __future__ import annotations
@@ -23,14 +21,15 @@ from typing import Any, cast
 import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from tests.integration.test_work_commands import PermissiveGuard
 
+from kyfab.api.errors import AppError
 from kyfab.core.config import Settings
 from kyfab.core.database import create_database
 from kyfab.core.errors import DomainError
 from kyfab.core.ids import new_id
 from kyfab.modules.agent.gateway import GatewayService, NodeConnection
 from kyfab.modules.agent.models import GatewayCommand, Run, RunStartPermit, Runtime
-from kyfab.modules.agent.ports import AuthorizationSnapshot
 from kyfab.modules.agent.run_port import AUTHORIZATION_WITHDRAWN_REASON, UnstartedRunAdapter
 from kyfab.modules.agent.worker_start import (
     FAIL_GRANT_UNDELIVERED,
@@ -41,7 +40,8 @@ from kyfab.modules.agent.worker_start import (
 from kyfab.modules.iam.models import Enterprise, Team, User
 from kyfab.modules.platform.models import OutboxEvent
 from kyfab.modules.work.models import Project, Task, TaskAcceptance, TaskExecutionAuthorization
-from kyfab.modules.work.service import TaskStateMachineService
+from kyfab.modules.work.service import TaskActor, TaskStateMachineService
+from kyfab.modules.work.worker_ports import TaskWorkerAuthorizationPort
 
 pytestmark = [
     pytest.mark.integration,
@@ -52,40 +52,12 @@ pytestmark = [
 ]
 
 
-class _Guard:
-    """Permissive guard: run_started never consults the task guard."""
+class HookedTaskWorkerPort(TaskWorkerAuthorizationPort):
+    """C's real ``TaskWorkerAuthorizationPort`` plus optional barrier hooks.
 
-    async def may_offer(self, **kwargs: Any) -> bool:
-        return True
-
-    async def assignee_is_eligible(self, **kwargs: Any) -> bool:
-        return True
-
-    async def may_accept(self, **kwargs: Any) -> bool:
-        return True
-
-    async def may_start(self, **kwargs: Any) -> bool:
-        return True
-
-    async def may_submit(self, **kwargs: Any) -> bool:
-        return True
-
-    async def may_review(self, **kwargs: Any) -> bool:
-        return True
-
-    async def may_cancel(self, **kwargs: Any) -> bool:
-        return True
-
-    async def may_decide(self, **kwargs: Any) -> bool:
-        return True
-
-
-class ReferenceWorkAuthorizationPort:
-    """Test-local DB-backed reference implementation of C's port contract.
-
-    Lock order: Task FOR UPDATE, then Authorization FOR UPDATE. Never
-    consumes in assert; consumes in run_started via C's real service so the
-    task transition and task outbox event are the production C code path.
+    Everything is the production C adapter against the real ``work`` tables;
+    the hooks are awaited inside the caller's transaction while its locks are
+    still held (used only to control concurrency in BC tests).
     """
 
     def __init__(
@@ -94,211 +66,24 @@ class ReferenceWorkAuthorizationPort:
         on_start_locked: Any = None,
         on_after_failure_staged: Any = None,
     ) -> None:
-        self._guard = _Guard()
-        # Test hooks for barrier-controlled races (awaited inside the
-        # caller's transaction, while its locks are still held).
+        super().__init__(PermissiveGuard())
         self.on_start_locked = on_start_locked
         self.on_after_failure_staged = on_after_failure_staged
 
-    async def _lock_task_and_authorization(
-        self,
-        session: AsyncSession,
-        *,
-        enterprise_id: str,
-        project_id: str,
-        task_id: str,
-        authorization_id: str,
-    ) -> tuple[Task, TaskExecutionAuthorization]:
-        task = await session.scalar(
-            select(Task)
-            .where(Task.id == task_id)
-            .with_for_update()
-            .execution_options(populate_existing=True)
-        )
-        if (
-            task is None
-            or str(task.enterprise_id) != str(enterprise_id)
-            or str(task.project_id) != str(project_id)
-        ):
-            raise DomainError("state_conflict", "task does not match")
-        authorization = await session.scalar(
-            select(TaskExecutionAuthorization)
-            .where(TaskExecutionAuthorization.id == authorization_id)
-            .with_for_update()
-            .execution_options(populate_existing=True)
-        )
-        if (
-            authorization is None
-            or str(authorization.enterprise_id) != str(enterprise_id)
-            or str(authorization.project_id) != str(project_id)
-            or str(authorization.task_id) != str(task_id)
-        ):
-            raise DomainError("state_conflict", "authorization does not match")
-        return task, authorization
-
-    async def _verify(
-        self,
-        session: AsyncSession,
-        *,
-        task: Task,
-        authorization: TaskExecutionAuthorization,
-        agent_id: str,
-        agent_version_id: str,
-    ) -> None:
-        if str(authorization.worker_agent_id) != str(agent_id) or str(
-            authorization.agent_version_id
-        ) != str(agent_version_id):
-            raise DomainError("state_conflict", "authorization belongs to another agent")
-        if authorization.status != "approved" or authorization.consumed_at is not None:
-            raise DomainError("state_conflict", "authorization is not approved/unconsumed")
-        if authorization.revoked_at is not None:
-            raise DomainError("state_conflict", "authorization is revoked")
-        now = datetime.now(UTC)
-        if authorization.expires_at is None or authorization.expires_at <= now:
-            raise DomainError("state_conflict", "authorization has expired")
-        if task.status != "authorized":
-            raise DomainError("state_conflict", "task is not awaiting a run start")
-        acceptance = await session.get(
-            TaskAcceptance, authorization.acceptance_id, populate_existing=True
-        )
-        if (
-            acceptance is None
-            or acceptance.status != "accepted"
-            or str(acceptance.task_id) != str(task.id)
-            or str(acceptance.actor_id) != str(agent_id)
-        ):
-            raise DomainError("state_conflict", "acceptance is not the current accepted one")
-
-    async def assert_authorization_startable(
-        self,
-        session: AsyncSession,
-        *,
-        enterprise_id: str,
-        project_id: str,
-        task_id: str,
-        authorization_id: str,
-        agent_id: str,
-        agent_version_id: str,
-    ) -> AuthorizationSnapshot:
-        task, authorization = await self._lock_task_and_authorization(
-            session,
-            enterprise_id=enterprise_id,
-            project_id=project_id,
-            task_id=task_id,
-            authorization_id=authorization_id,
-        )
-        await self._verify(
-            session,
-            task=task,
-            authorization=authorization,
-            agent_id=agent_id,
-            agent_version_id=agent_version_id,
-        )
-        assert authorization.expires_at is not None
-        return AuthorizationSnapshot(
-            authorization_id=str(authorization.id),
-            acceptance_id=str(authorization.acceptance_id),
-            expires_at=authorization.expires_at,
-        )
-
-    async def run_started(
-        self,
-        session: AsyncSession,
-        *,
-        enterprise_id: str,
-        project_id: str,
-        task_id: str,
-        authorization_id: str,
-        agent_id: str,
-        agent_version_id: str,
-        run_id: str,
-        lease_expires_at: datetime,
-    ) -> datetime:
-        task, authorization = await self._lock_task_and_authorization(
-            session,
-            enterprise_id=enterprise_id,
-            project_id=project_id,
-            task_id=task_id,
-            authorization_id=authorization_id,
-        )
-        await self._verify(
-            session,
-            task=task,
-            authorization=authorization,
-            agent_id=agent_id,
-            agent_version_id=agent_version_id,
-        )
-        # Both deadlines are checked against one control-plane UTC instant.
-        now = datetime.now(UTC)
-        lease_deadline = (
-            lease_expires_at
-            if lease_expires_at.tzinfo is not None
-            else lease_expires_at.replace(tzinfo=UTC)
-        )
-        if lease_deadline <= now:
-            raise DomainError("state_conflict", "lease has expired")
-        if authorization.expires_at is None or authorization.expires_at <= now:
-            raise DomainError("state_conflict", "authorization has expired")
-        # C's production start transition (task -> in_progress, authorization
-        # -> consumed, Task Outbox event) inside this same transaction.
-        await TaskStateMachineService(session, self._guard).run_started(task_id=str(task.id))
-        await session.flush()
-        consumed = await session.scalar(
-            select(TaskExecutionAuthorization)
-            .where(TaskExecutionAuthorization.id == authorization_id)
-            .execution_options(populate_existing=True)
-        )
-        assert consumed is not None and consumed.consumed_at is not None
+    async def run_started(self, session: AsyncSession, **kwargs: Any) -> datetime:
+        consumed_at = await super().run_started(session, **kwargs)
         if self.on_start_locked is not None:
             await self.on_start_locked()
-        return consumed.consumed_at
+        return consumed_at
 
-    async def fail_started_run(
-        self,
-        session: AsyncSession,
-        *,
-        enterprise_id: str,
-        project_id: str,
-        task_id: str,
-        authorization_id: str,
-        agent_id: str,
-        agent_version_id: str,
-        run_id: str,
-    ) -> None:
-        """Test-local reference for C's fail_started_run (consumed cycle only)."""
-
-        task, authorization = await self._lock_task_and_authorization(
-            session,
-            enterprise_id=enterprise_id,
-            project_id=project_id,
-            task_id=task_id,
-            authorization_id=authorization_id,
-        )
-        if task.status != "in_progress":
-            raise DomainError("state_conflict", "task is not in_progress")
-        if (
-            authorization.status != "consumed"
-            or authorization.consumed_at is None
-            or str(authorization.worker_agent_id) != str(agent_id)
-            or str(authorization.agent_version_id) != str(agent_version_id)
-        ):
-            raise DomainError("state_conflict", "authorization is not this consumed cycle")
-        accepted = await session.get(
-            TaskAcceptance, authorization.acceptance_id, populate_existing=True
-        )
-        if accepted is None or accepted.status != "accepted":
-            raise DomainError("state_conflict", "current acceptance is not accepted")
-        # C's real failure transition: authorization stays consumed with
-        # unchanged version/consumed_at; task -> open; acceptance superseded;
-        # assignee cleared; one task.execution_failed outbox event.
-        await TaskStateMachineService(session, self._guard).fail_execution(task_id=str(task.id))
-        await session.flush()
+    async def fail_started_run(self, session: AsyncSession, **kwargs: Any) -> None:
+        await super().fail_started_run(session, **kwargs)
         if self.on_after_failure_staged is not None:
             await self.on_after_failure_staged()
 
 
-class FailAfterConsumePort(ReferenceWorkAuthorizationPort):
-    """BC-3: C consumes, then B's write of Run.started_at fails."""
+class FailAfterConsumePort(HookedTaskWorkerPort):
+    """BC-3: C consumes through the real port, then B's write fails."""
 
     async def run_started(self, session: AsyncSession, **kwargs: Any) -> datetime:
         await super().run_started(session, **kwargs)
@@ -687,7 +472,7 @@ async def test_bc1_worker_start_wins_over_expiry_and_leaves_expiry_nothing() -> 
         start_holds_locks.set()
         await release_start.wait()
 
-    port = ReferenceWorkAuthorizationPort(on_start_locked=on_start_locked)
+    port = HookedTaskWorkerPort(on_start_locked=on_start_locked)
     sent: list[tuple[str, dict[str, Any]]] = []
     visible_at_send: dict[str, Any] = {}
 
@@ -828,7 +613,7 @@ async def test_bc3_confirmation_is_recorded_once_without_overwriting_started_at(
     sent: list[tuple[str, dict[str, Any]]] = []
     coordinator = WorkerStartCoordinator(
         database.session_factory,
-        ReferenceWorkAuthorizationPort(),
+        HookedTaskWorkerPort(),
         _recording_sender(sent),
     )
     await coordinator.handle_request(
@@ -876,7 +661,7 @@ async def test_bc4_grant_never_attempted_converges_to_failed() -> None:
     sent: list[tuple[str, dict[str, Any]]] = []
     coordinator = WorkerStartCoordinator(
         database.session_factory,
-        ReferenceWorkAuthorizationPort(),
+        HookedTaskWorkerPort(),
         _recording_sender(sent),
     )
     await coordinator.handle_request(
@@ -897,14 +682,14 @@ async def test_bc4_grant_never_attempted_converges_to_failed() -> None:
         permit.grant_expires_at = past
         await session.commit()
 
-    reconciler = WorkerStartReconciler(database.session_factory, ReferenceWorkAuthorizationPort())
+    reconciler = WorkerStartReconciler(database.session_factory, HookedTaskWorkerPort())
     report = await reconciler.reconcile_once(run_ids=[ids["run_id"]])
     assert report.scanned == 1
     assert report.failed == 1
     assert report.lost == 0
     # A fresh reconciler instance (restart) finds nothing more to do.
     again = await WorkerStartReconciler(
-        database.session_factory, ReferenceWorkAuthorizationPort()
+        database.session_factory, HookedTaskWorkerPort()
     ).reconcile_once(run_ids=[ids["run_id"]])
     assert (again.scanned, again.failed, again.lost) == (0, 0, 0)
     await database.dispose()
@@ -934,7 +719,7 @@ async def test_bc4_attempted_unconfirmed_waits_for_grace_then_converges_lost() -
     sent: list[tuple[str, dict[str, Any]]] = []
     coordinator = WorkerStartCoordinator(
         database.session_factory,
-        ReferenceWorkAuthorizationPort(),
+        HookedTaskWorkerPort(),
         _recording_sender(sent),
     )
     await coordinator.handle_request(
@@ -951,7 +736,7 @@ async def test_bc4_attempted_unconfirmed_waits_for_grace_then_converges_lost() -
 
     # Still inside grant_expires_at + 2 * heartbeat (60s): nothing happens.
     inside = await WorkerStartReconciler(
-        database.session_factory, ReferenceWorkAuthorizationPort()
+        database.session_factory, HookedTaskWorkerPort()
     ).reconcile_once(run_ids=[ids["run_id"]])
     assert (inside.scanned, inside.failed, inside.lost, inside.skipped) == (
         1,
@@ -967,7 +752,7 @@ async def test_bc4_attempted_unconfirmed_waits_for_grace_then_converges_lost() -
     # Past the grace window: the side-effect state is unknown -> lost.
     beyond = await WorkerStartReconciler(
         database.session_factory,
-        ReferenceWorkAuthorizationPort(),
+        HookedTaskWorkerPort(),
         now=lambda: now + timedelta(seconds=61),
     ).reconcile_once(run_ids=[ids["run_id"]])
     assert (beyond.scanned, beyond.failed, beyond.lost) == (1, 0, 1)
@@ -996,7 +781,7 @@ async def test_bc4_confirmation_winning_rolls_back_staged_c_failure() -> None:
     sent: list[tuple[str, dict[str, Any]]] = []
     coordinator = WorkerStartCoordinator(
         database.session_factory,
-        ReferenceWorkAuthorizationPort(),
+        HookedTaskWorkerPort(),
         _recording_sender(sent),
     )
     await coordinator.handle_request(
@@ -1018,7 +803,7 @@ async def test_bc4_confirmation_winning_rolls_back_staged_c_failure() -> None:
         staged.set()
         await release.wait()
 
-    port = ReferenceWorkAuthorizationPort(on_after_failure_staged=after_failure_staged)
+    port = HookedTaskWorkerPort(on_after_failure_staged=after_failure_staged)
     reconciler = WorkerStartReconciler(database.session_factory, port)
     report_holder: dict[str, Any] = {}
 
@@ -1062,7 +847,7 @@ async def test_bc4_confirmation_winning_rolls_back_staged_c_failure() -> None:
     assert snap["permits"][0]["confirmed_at"] is not None
 
 
-class FailDuringFailurePort(ReferenceWorkAuthorizationPort):
+class FailDuringFailurePort(HookedTaskWorkerPort):
     """C write failure during failure convergence: everything rolls back."""
 
     async def fail_started_run(self, session: AsyncSession, **kwargs: Any) -> None:
@@ -1076,7 +861,7 @@ async def test_bc4_failure_convergence_rolls_back_when_either_side_write_fails()
     sent: list[tuple[str, dict[str, Any]]] = []
     coordinator = WorkerStartCoordinator(
         database.session_factory,
-        ReferenceWorkAuthorizationPort(),
+        HookedTaskWorkerPort(),
         _recording_sender(sent),
     )
     await coordinator.handle_request(
@@ -1310,7 +1095,7 @@ async def test_b_t2_grant_ack_is_recorded_on_the_permit_for_current_runtime_only
     sent: list[tuple[str, dict[str, Any]]] = []
     coordinator = WorkerStartCoordinator(
         database.session_factory,
-        ReferenceWorkAuthorizationPort(),
+        HookedTaskWorkerPort(),
         _recording_sender(sent),
     )
     await coordinator.handle_request(
@@ -1346,3 +1131,362 @@ async def test_b_t2_grant_ack_is_recorded_on_the_permit_for_current_runtime_only
     assert after["permits"][0]["confirmed_at"] is None
     assert after["run_status"] == "running"
     assert after["outbox_types"].count("task.started") == 1
+
+
+# ----------------------------------------------------------------------
+# Joint BC tests: real C TaskWorkerAuthorizationPort + real B coordinator /
+# UnstartedRunAdapter / GatewayService / reconciler on real PostgreSQL.
+# ----------------------------------------------------------------------
+
+
+class BlockingUnstartedRunAdapter(UnstartedRunAdapter):
+    """B's real adapter with a barrier hook inside the expiry transaction."""
+
+    def __init__(self, entered: asyncio.Event, release: asyncio.Event) -> None:
+        super().__init__()
+        self._entered = entered
+        self._release = release
+
+    async def cancel_unstarted_runs(self, session: AsyncSession, **kwargs: Any) -> int:
+        self._entered.set()
+        await self._release.wait()
+        return await super().cancel_unstarted_runs(session, **kwargs)
+
+
+async def test_bc1_joint_expiry_wins_over_concurrent_b_start_request() -> None:
+    """BC-1 expiry wins: C expiry (with B's real adapter) cancels leased Run;
+    concurrent B run.start_requested is denied and leaves nothing started."""
+
+    settings, ids = await _seed_flow(auth_expires_in=timedelta(seconds=-1))
+    database = create_database(settings)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    adapter = BlockingUnstartedRunAdapter(entered, release)
+    sent: list[tuple[str, dict[str, Any]]] = []
+    coordinator = WorkerStartCoordinator(
+        database.session_factory,
+        HookedTaskWorkerPort(),
+        _recording_sender(sent),
+    )
+    outcome: dict[str, Any] = {}
+
+    async def expire_flow() -> None:
+        async with database.session_factory() as session:
+            service = TaskStateMachineService(
+                session, PermissiveGuard(), unstarted_run_port=adapter
+            )
+            try:
+                await service.expire_authorization(authorization_id=ids["auth_id"])
+                await session.commit()
+                outcome["expiry"] = "expired"
+            except DomainError as exc:
+                await session.rollback()
+                outcome["expiry_error"] = exc.code
+
+    async def start_flow() -> None:
+        try:
+            await coordinator.handle_request(
+                ids["runtime_id"],
+                worker_start_v1=True,
+                frame=_request_frame(ids),
+            )
+            outcome["start"] = "handled"
+        except Exception as exc:  # pragma: no cover - diagnostic surface
+            outcome["start_error"] = repr(exc)
+
+    expire_task = asyncio.create_task(expire_flow())
+    await asyncio.wait_for(entered.wait(), timeout=10)
+    # C's expiry transaction holds Task -> Authorization and is inside B's
+    # real cancel_unstarted_runs; the concurrent B start request blocks.
+    start_task = asyncio.create_task(start_flow())
+    await asyncio.sleep(0.2)
+    assert not start_task.done(), "B start request must wait for C's expiry locks"
+    release.set()
+    await asyncio.wait_for(asyncio.gather(expire_task, start_task), timeout=15)
+    await database.dispose()
+
+    assert outcome == {"expiry": "expired", "start": "handled"}, outcome
+    # B answered with an explicit denial; never a grant.
+    assert [f["type"] for _, f in sent] == ["run.start_denied"]
+    assert sent[0][1]["payload"]["reason_code"] == "authorization_invalid"
+    assert sent[0][1]["correlation_id"] == "req-1"
+
+    snap = await _snapshot(settings, ids)
+    assert snap["auth_status"] == "expired"
+    assert snap["task_status"] == "open"
+    assert snap["task_assignee_id"] is None
+    assert snap["acceptance_status"] == "superseded"
+    assert snap["run_status"] == "cancelled"
+    assert snap["run_cancel_reason"] == AUTHORIZATION_WITHDRAWN_REASON
+    assert snap["run_terminal_at"] is not None
+    assert snap["outbox_types"].count("task.started") == 0
+    assert snap["outbox_types"].count("task.execution_authorization_expired") == 1
+    assert snap["command_types"] == ["run.cancel"]
+    assert [(p["status"], p["deny_reason"]) for p in snap["permits"]] == [
+        ("denied", "authorization_invalid")
+    ]
+
+
+async def test_bc2_joint_old_round_cannot_touch_new_round_authorization_or_run() -> None:
+    """BC-2: after round 1 expires, round-2 authorization/run are unaffected by
+    old lease requests, old expiry and old failure attempts."""
+
+    settings, ids = await _seed_flow(run_status="leased", auth_expires_in=timedelta(seconds=-1))
+    database = create_database(settings)
+    adapter = UnstartedRunAdapter()
+    # Round 1 expires via C's real service + B's real adapter.
+    async with database.session_factory() as session:
+        service = TaskStateMachineService(session, PermissiveGuard(), unstarted_run_port=adapter)
+        await service.expire_authorization(authorization_id=ids["auth_id"])
+        await session.commit()
+
+    # Round 2 on the same task + same agent: offer -> accept -> approve.
+    now = datetime.now(UTC)
+    new_auth_id = new_id()
+    new_acceptance_id = new_id()
+    new_run_id = new_id()
+    new_lease_id = f"lease-{new_id()}"
+    new_lease_command_id = f"cmd-lease-{new_id()}"
+    async with database.session_factory() as session:
+        svc = TaskStateMachineService(session, PermissiveGuard(), unstarted_run_port=adapter)
+        task = await session.get(Task, ids["task_id"])
+        assert task is not None
+        owner_actor = TaskActor("user", ids["user_id"])
+        task = await svc.offer_task(
+            task_id=ids["task_id"],
+            expected_version=task.state_version,
+            actor=owner_actor,
+            assignee_type="agent",
+            assignee_id=ids["agent_id"],
+        )
+        task = await svc.accept_task(
+            task_id=ids["task_id"],
+            expected_version=task.state_version,
+            actor=TaskActor("agent", ids["agent_id"]),
+        )
+        pending = await session.scalar(
+            select(TaskExecutionAuthorization).where(
+                TaskExecutionAuthorization.task_id == ids["task_id"],
+                TaskExecutionAuthorization.status == "pending",
+            )
+        )
+        assert pending is not None
+        task = await svc.decide_authorization(
+            authorization_id=pending.id,
+            expected_version=task.state_version,
+            actor=owner_actor,
+            decision="approve",
+        )
+        assert task.status == "authorized"
+        # Round-2 rows are created inside the same transaction for the B side.
+        session.add(
+            Run(
+                id=new_run_id,
+                enterprise_id=ids["enterprise_id"],
+                project_id=ids["project_id"],
+                task_id=ids["task_id"],
+                agent_id=ids["agent_id"],
+                agent_version_id=ids["agent_version_id"],
+                project_agent_binding_id=ids["binding_id"],
+                runtime_id=ids["runtime_id"],
+                kind="worker",
+                status="leased",
+                authorization_id=pending.id,
+                lease_id=new_lease_id,
+                lease_command_id=new_lease_command_id,
+                lease_expires_at=now + timedelta(minutes=5),
+            )
+        )
+        await session.commit()
+        new_auth_id = pending.id
+        new_acceptance_id = pending.acceptance_id
+    assert new_auth_id != ids["auth_id"]
+
+    # Old round attacks through B:
+    # 1) old queued-run lease request is denied, no new decision touches round 2
+    sent: list[tuple[str, dict[str, Any]]] = []
+    coordinator = WorkerStartCoordinator(
+        database.session_factory, HookedTaskWorkerPort(), _recording_sender(sent)
+    )
+    # Round-1 run was cancelled by expiry; its request frame still targets the
+    # old lease and must be refused (protocol error: no longer the current lease
+    # is irrelevant here — the lease fields still match the stored old Run).
+    old_frame = _request_frame(ids)
+    await coordinator.handle_request(ids["runtime_id"], worker_start_v1=True, frame=old_frame)
+    assert [f["type"] for _, f in sent] == ["run.start_denied"]
+    assert sent[0][1]["payload"]["reason_code"] == "authorization_invalid"
+
+    # 2) old expiry sweep cannot cancel round-2 run or clear round-2 assignee
+    async with database.session_factory() as session:
+        with pytest.raises(DomainError) as err:
+            await TaskStateMachineService(
+                session, PermissiveGuard(), unstarted_run_port=adapter
+            ).expire_authorization(authorization_id=ids["auth_id"])
+        assert err.value.code == "state_conflict"
+        await session.rollback()
+
+    # 3) old failure convergence cannot touch round 2 (old auth is expired)
+    async with database.session_factory() as session:
+        with pytest.raises(DomainError) as err:
+            await HookedTaskWorkerPort().fail_started_run(
+                session,
+                enterprise_id=ids["enterprise_id"],
+                project_id=ids["project_id"],
+                task_id=ids["task_id"],
+                authorization_id=ids["auth_id"],
+                run_id=ids["run_id"],
+            )
+        assert err.value.code == "state_conflict"
+        await session.rollback()
+
+    async with database.session_factory() as session:
+        task = await session.get(Task, ids["task_id"])
+        auth = await session.get(TaskExecutionAuthorization, new_auth_id)
+        acceptance = await session.get(TaskAcceptance, new_acceptance_id)
+        run = await session.get(Run, new_run_id)
+        old_run = await session.get(Run, ids["run_id"])
+        assert task is not None and task.status == "authorized"
+        assert task.assignee_id == ids["agent_id"]
+        assert auth is not None and auth.status == "approved"
+        assert acceptance is not None and acceptance.status == "accepted"
+        assert run is not None and run.status == "leased"
+        assert old_run is not None and old_run.status == "cancelled"
+    snap_new = await _snapshot(
+        settings,
+        {
+            "run_id": new_run_id,
+            "task_id": ids["task_id"],
+            "auth_id": new_auth_id,
+            "acceptance_id": new_acceptance_id,
+        },
+    )
+    assert snap_new["outbox_types"].count("task.started") == 0
+    assert snap_new["run_cancel_reason"] is None
+
+    # Round 2 still starts normally exactly once (real C port + B coordinator).
+    sent2: list[tuple[str, dict[str, Any]]] = []
+    coordinator2 = WorkerStartCoordinator(
+        database.session_factory, HookedTaskWorkerPort(), _recording_sender(sent2)
+    )
+    new_frame = {
+        "protocol_version": 1,
+        "message_id": "req-round2",
+        "type": "run.start_requested",
+        "command_id": None,
+        "correlation_id": new_lease_command_id,
+        "payload": {"run_id": new_run_id, "lease_id": new_lease_id},
+    }
+    await coordinator2.handle_request(ids["runtime_id"], worker_start_v1=True, frame=new_frame)
+    await database.dispose()
+    assert [f["type"] for _, f in sent2] == ["run.start_granted"]
+    snap2 = await _snapshot(
+        settings,
+        {
+            "run_id": new_run_id,
+            "task_id": ids["task_id"],
+            "auth_id": new_auth_id,
+            "acceptance_id": new_acceptance_id,
+        },
+    )
+    assert snap2["run_status"] == "running"
+    assert snap2["auth_status"] == "consumed"
+    assert snap2["task_status"] == "in_progress"
+    assert snap2["outbox_types"].count("task.started") == 1
+
+
+async def test_bc5_joint_lost_first_blocks_late_confirmation_and_started_not_expired() -> None:
+    """BC-5: lost-first cannot be revived by B's late confirmation frame; an
+    already-started run is not expired when its authorization deadline passes."""
+
+    settings, ids = await _seed_flow()
+    database = create_database(settings)
+    sent: list[tuple[str, dict[str, Any]]] = []
+    coordinator = WorkerStartCoordinator(
+        database.session_factory, HookedTaskWorkerPort(), _recording_sender(sent)
+    )
+    await coordinator.handle_request(
+        ids["runtime_id"], worker_start_v1=True, frame=_request_frame(ids)
+    )
+    grant = sent[0][1]
+    assert grant["type"] == "run.start_granted"
+    grant_command_id = grant["command_id"]
+    started = await _snapshot(settings, ids)
+
+    # Lost wins: attempted grant past the confirmation grace.
+    now = datetime.now(UTC)
+    async with database.session_factory() as session:
+        permit = await session.get(RunStartPermit, (ids["run_id"], ids["lease_id"]))
+        assert permit is not None
+        permit.grant_attempts = 1
+        permit.grant_expires_at = now - timedelta(seconds=61)
+        await session.commit()
+    report = await WorkerStartReconciler(
+        database.session_factory, HookedTaskWorkerPort()
+    ).reconcile_once(run_ids=[ids["run_id"]])
+    assert (report.scanned, report.lost, report.failed) == (1, 1, 0)
+    lost = await _snapshot(settings, ids)
+    assert lost["run_status"] == "lost"
+    assert lost["task_status"] == "open"
+    assert lost["outbox_types"].count("task.started") == 1
+    assert lost["outbox_types"].count("task.execution_failed") == 1
+
+    # B's late run.started confirmation (real GatewayService handler) cannot revive.
+    connection = _connection(ids["runtime_id"], [])
+    async with database.session_factory() as session:
+        service = GatewayService(session, cast(Any, None), authorizations=None)
+        with pytest.raises(AppError) as err:
+            await service.handle_run_frame(connection, _confirm_frame(ids, grant_command_id))
+        assert err.value.status_code == 409
+        await session.rollback()
+    after = await _snapshot(settings, ids)
+    assert after["run_status"] == "lost"
+    assert after["task_status"] == "open"
+    assert after["acceptance_status"] == "superseded"
+    assert after["task_assignee_id"] is None
+    assert after["outbox_types"].count("task.started") == 1
+    assert after["outbox_types"].count("task.execution_failed") == 1
+    assert after["auth_status"] == "consumed"
+    assert after["auth_consumed_at"] == started["auth_consumed_at"]
+    assert after["auth_state_version"] == started["auth_state_version"]
+    assert after["permits"][0]["status"] == "lost"
+    assert after["permits"][0]["confirmed_at"] is None
+
+    # A second, still-running flow: once actually started (consumed), a later
+    # authorization deadline must not expire it and B's adapter is not called.
+    settings2, ids2 = await _seed_flow()
+    database2 = create_database(settings2)
+    sent2: list[tuple[str, dict[str, Any]]] = []
+    await WorkerStartCoordinator(
+        database2.session_factory, HookedTaskWorkerPort(), _recording_sender(sent2)
+    ).handle_request(ids2["runtime_id"], worker_start_v1=True, frame=_request_frame(ids2))
+    assert sent2[0][1]["type"] == "run.start_granted"
+    before2 = await _snapshot(settings2, ids2)
+    assert before2["run_status"] == "running"
+    async with database2.session_factory() as session:
+        auth = await session.get(TaskExecutionAuthorization, ids2["auth_id"])
+        assert auth is not None
+        auth.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+        await session.commit()
+
+    adapter = UnstartedRunAdapter()
+    async with database2.session_factory() as session:
+        with pytest.raises(DomainError) as err:
+            await TaskStateMachineService(
+                session, PermissiveGuard(), unstarted_run_port=adapter
+            ).expire_authorization(authorization_id=ids2["auth_id"])
+        assert err.value.code == "state_conflict"
+        await session.rollback()
+    await database.dispose()
+    await database2.dispose()
+
+    snap2 = await _snapshot(settings2, ids2)
+    assert snap2["run_status"] == "running"
+    assert snap2["task_status"] == "in_progress"
+    assert snap2["acceptance_status"] == "accepted"
+    assert snap2["task_assignee_id"] == ids2["agent_id"]
+    assert snap2["auth_status"] == "consumed"
+    assert snap2["auth_consumed_at"] == before2["auth_consumed_at"]
+    assert snap2["auth_state_version"] == before2["auth_state_version"]
+    assert snap2["outbox_types"].count("task.started") == 1
+    assert snap2["outbox_types"].count("task.execution_authorization_expired") == 0
+    assert snap2["command_types"] == ["run.start_granted"]
