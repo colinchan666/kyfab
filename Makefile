@@ -33,6 +33,7 @@ control-sync:
 	cd apps/control-plane && uv sync --extra dev
 
 control-migrate:
+	cd apps/control-plane && uv run python ../../deploy/migrations/preflight_work_projects.py
 	cd apps/control-plane && uv run alembic upgrade head
 
 control-check:

@@ -508,7 +508,7 @@
         ],
         "operationId": "updateEnterpriseUser",
         "summary": "Update an enterprise user's role or status",
-        "description": "Requires enterprise owner/admin. An enterprise must retain at least\none active owner; a change that would remove the last active owner is\nrejected with conflict. Idempotency-Key is required.",
+        "description": "Requires enterprise owner/admin. An enterprise must retain at least\none active owner; a change that would remove the last active owner is\nrejected with conflict. Disabling the last active project owner/admin\nor an active manager binding owner returns 409 state_conflict with\ndetails.blockers (project_id and reason). If the project guard cannot\nverify the transition, return 503 dependency_unavailable without\nchanging the user. Idempotency-Key is required.",
         "parameters": [
           {
             "$ref": "#/components/parameters/IdempotencyKey"
@@ -549,6 +549,9 @@
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
           }
         }
       }
@@ -7805,16 +7808,19 @@
       "ProjectSettings": {
         "type": "object",
         "additionalProperties": false,
+        "description": "Project settings object. Omitted properties remain unchanged on PATCH;\nexplicit null property values are rejected by strict schema validation.\nTTL settings are bounded to 1 second through 30 days (2592000 seconds).\n",
         "properties": {
           "offer_ttl_seconds": {
             "type": "integer",
             "minimum": 1,
-            "description": "Offer expiry for newly created offers."
+            "maximum": 2592000,
+            "description": "Offer expiry for newly created offers (1 second to 30 days)."
           },
           "execution_authorization_ttl_seconds": {
             "type": "integer",
             "minimum": 1,
-            "description": "Decision window for pending execution authorizations."
+            "maximum": 2592000,
+            "description": "End-to-end validity window for an execution authorization (1 second\nto 30 days). `expires_at` is fixed when the authorization request is\ncreated: a pending authorization must be decided, and an approved\nauthorization must be consumed by worker Run start, before\n`expires_at`. Approval does not extend or recompute `expires_at`;\npending or approved authorizations past `expires_at` expire and the\ntask returns to open.\n"
           },
           "max_active_worker_runs": {
             "type": "integer",
@@ -7828,7 +7834,8 @@
           "tool_approval_ttl_seconds": {
             "type": "integer",
             "minimum": 1,
-            "description": "Decision window for high-risk tool approvals."
+            "maximum": 2592000,
+            "description": "Decision window for high-risk tool approvals (1 second to 30 days)."
           }
         }
       },
@@ -8471,7 +8478,8 @@
           },
           "summary": {
             "type": "string",
-            "maxLength": 1000
+            "maxLength": 1000,
+            "description": "Submission summary; carried as TaskEventData.summary on task.submitted events."
           }
         }
       },
@@ -8710,6 +8718,7 @@
           "state_version",
           "scope",
           "budget",
+          "expires_at",
           "created_at"
         ],
         "properties": {
@@ -8759,11 +8768,9 @@
             "additionalProperties": true
           },
           "expires_at": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "date-time"
+            "type": "string",
+            "format": "date-time",
+            "description": "Fixed end-to-end deadline for this authorization, set when the\nrequest is created from execution_authorization_ttl_seconds (default 86400).\nPending must be decided and approved must be consumed by worker Run\nstart before this instant; approval never extends it. Expiry cancels\nany matching queued or leased worker Run that has not started.\n"
           },
           "decided_by_user_id": {
             "type": [
@@ -9145,7 +9152,16 @@
               "string",
               "null"
             ],
-            "maxLength": 500
+            "maxLength": 500,
+            "description": "Reason for decline, cancel, or return events (never used for submission summaries)."
+          },
+          "summary": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 1000,
+            "description": "Submission summary copied from TaskSubmitCommand.summary on task.submitted; null or omitted on other events."
           }
         }
       },

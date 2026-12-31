@@ -29,10 +29,12 @@ This directory contains the Phase 1 product, architecture, and engineering basel
 - [ADR 0002: VMware local development](adr/0002-vmware-local-development.md)
 - [ADR 0003: OIDC backend session flow](adr/0003-oidc-backend-session-flow.md)
 - [ADR 0004: Protocol pipeline](adr/0004-protocol-pipeline.md)
+- [ADR 0006: C-02/C-03 review A follow-ups](adr/0006-c02-c03-review-a-followups.md)
 
 ## Engineering
 
 - [Development standards](engineering/development-standards.md)
+- [Control-plane migration runbook](../deploy/migrations/README.md)
 - [Control-plane platform bootstrap](../apps/control-plane/README.md)
 - [VMware development VM](../deploy/vm/README.md)
 - [Keycloak M1 OIDC provider](../deploy/vm/keycloak/README.md)

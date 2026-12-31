@@ -7,7 +7,7 @@
       "version": "0.1.0-w2-draft",
       "status": "w2-draft",
       "source": "contracts/openapi/openapi.yaml",
-      "source_sha256": "cee610d4fd30866c252465e287f58649fce1c3726c4ee96eaa79cfeaa30f3beb",
+      "source_sha256": "ab381da19622ab90528433822afa39dccac3d93964838c701437c2846742c29a",
       "bundle": "generated/openapi/openapi.json"
     }
   ],
@@ -663,6 +663,11 @@
       "name": "task-event-data",
       "schema": "TaskEventData",
       "file": "events/task-event-data.json"
+    },
+    {
+      "name": "task-submitted-event-data",
+      "schema": "TaskEventData",
+      "file": "events/task-submitted-event-data.json"
     },
     {
       "name": "agent",

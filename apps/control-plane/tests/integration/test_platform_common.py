@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import os
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -7,14 +8,18 @@ import pytest
 from sqlalchemy import delete, func, select
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
+from kyfab.api.routes.iam import EnterpriseUpdateRequest
 from kyfab.core.config import Settings
 from kyfab.core.database import create_database
+from kyfab.core.errors import DomainError
 from kyfab.core.ids import new_id
 from kyfab.modules.iam.models import Enterprise
 from kyfab.modules.platform.envelope import build_domain_envelope
 from kyfab.modules.platform.idempotency import (
     claim_idempotency,
     purge_expired_idempotency_keys,
+    request_fingerprint,
+    store_idempotency_result,
 )
 from kyfab.modules.platform.models import IdempotencyKey, OutboxEvent
 from kyfab.modules.platform.outbox import (
@@ -31,6 +36,31 @@ pytestmark = [
         reason="requires the local development services",
     ),
 ]
+
+
+async def test_legacy_success_cannot_replay_with_a_v2_request() -> None:
+    database = create_database(Settings(environment="test", _env_file=None))
+    enterprise_id = new_id()
+    key = dict(enterprise_id=enterprise_id, actor_id=new_id(), scope="legacy.patch", key=new_id())
+    try:
+        async with database.session_factory() as session:
+            session.add(Enterprise(id=enterprise_id, name="Legacy", slug=f"legacy-{enterprise_id}"))
+            await session.flush()
+            legacy_hash = hashlib.sha256(b'{"name":"X","settings":null}').hexdigest()
+            claim = await claim_idempotency(session, **key, request_hash=legacy_hash)
+            await store_idempotency_result(session, claim, status_code=200, body={"name": "X"})
+            assert not (await claim_idempotency(session, **key, request_hash=legacy_hash)).is_new
+            for payload in (
+                EnterpriseUpdateRequest(name="X"),
+                EnterpriseUpdateRequest(name="X", settings=None),
+            ):
+                with pytest.raises(DomainError) as conflict:
+                    await claim_idempotency(
+                        session, **key, request_hash=request_fingerprint(payload)
+                    )
+                assert conflict.value.code == "idempotency_conflict"
+    finally:
+        await database.dispose()
 
 
 def test_outbox_is_transactional_and_retention_helpers_work() -> None:

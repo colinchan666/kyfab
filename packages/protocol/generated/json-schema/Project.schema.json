@@ -71,16 +71,19 @@
     "ProjectSettings": {
       "type": "object",
       "additionalProperties": false,
+      "description": "Project settings object. Omitted properties remain unchanged on PATCH;\nexplicit null property values are rejected by strict schema validation.\nTTL settings are bounded to 1 second through 30 days (2592000 seconds).\n",
       "properties": {
         "offer_ttl_seconds": {
           "type": "integer",
           "minimum": 1,
-          "description": "Offer expiry for newly created offers."
+          "maximum": 2592000,
+          "description": "Offer expiry for newly created offers (1 second to 30 days)."
         },
         "execution_authorization_ttl_seconds": {
           "type": "integer",
           "minimum": 1,
-          "description": "Decision window for pending execution authorizations."
+          "maximum": 2592000,
+          "description": "End-to-end validity window for an execution authorization (1 second\nto 30 days). `expires_at` is fixed when the authorization request is\ncreated: a pending authorization must be decided, and an approved\nauthorization must be consumed by worker Run start, before\n`expires_at`. Approval does not extend or recompute `expires_at`;\npending or approved authorizations past `expires_at` expire and the\ntask returns to open.\n"
         },
         "max_active_worker_runs": {
           "type": "integer",
@@ -94,7 +97,8 @@
         "tool_approval_ttl_seconds": {
           "type": "integer",
           "minimum": 1,
-          "description": "Decision window for high-risk tool approvals."
+          "maximum": 2592000,
+          "description": "Decision window for high-risk tool approvals (1 second to 30 days)."
         }
       }
     },

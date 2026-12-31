@@ -199,6 +199,25 @@ class QuotaPolicyUpsert(BaseModel):
     value: int = Field(ge=0)
 
 
+ProjectTTL = Annotated[int, Field(strict=True, ge=1, le=2_592_000)]
+
+
+class ProjectSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    offer_ttl_seconds: ProjectTTL = 3600
+    execution_authorization_ttl_seconds: ProjectTTL = 86400
+    tool_approval_ttl_seconds: ProjectTTL | None = None
+    max_active_worker_runs: int | None = Field(default=None, ge=1)
+    auto_accept_allowed: bool | None = None
+
+    @model_validator(mode="after")
+    def reject_nulls(self) -> ProjectSettings:
+        if any(getattr(self, key) is None for key in self.model_fields_set):
+            raise ValueError("Project settings cannot be null")
+        return self
+
+
 class ProjectCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -206,7 +225,7 @@ class ProjectCreate(BaseModel):
     description: str | None = Field(default=None, max_length=2000)
     manager_agent_id: str
     manager_agent_version_id: str
-    settings: dict | None = None
+    settings: ProjectSettings = Field(default_factory=ProjectSettings)
 
 
 class ProjectUpdate(BaseModel):
@@ -216,7 +235,7 @@ class ProjectUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=200)
     description: str | None = Field(default=None, max_length=2000)
     status: Literal["active", "archived"] | None = None
-    settings: dict | None = None
+    settings: ProjectSettings = Field(default_factory=ProjectSettings)
 
     def require_change(self) -> ProjectUpdate:
         present = self.model_fields_set & {"name", "description", "status", "settings"}
@@ -762,7 +781,8 @@ def create_mock_app() -> FastAPI:
     def _fingerprint(payload: BaseModel | None) -> str:
         if payload is None:
             return "null"
-        return json.dumps(payload.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+        value = payload.model_dump(mode="json", exclude_unset=True)
+        return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
     def _idempotency_replay(
         session: MockSession,
@@ -1617,7 +1637,7 @@ def create_mock_app() -> FastAPI:
             "description": payload.description,
             "status": "active",
             "state_version": 1,
-            "settings": payload.settings or {},
+            "settings": payload.settings.model_dump(exclude_unset=True),
             "created_by_user_id": session.user_id,
             "created_at": now,
             "updated_at": now,
@@ -1673,7 +1693,7 @@ def create_mock_app() -> FastAPI:
                 409, "state_conflict", "expected_version does not match current state_version"
             )
         archived = project["status"] == "archived"
-        if archived and payload.settings is not None:
+        if archived and "settings" in payload.model_fields_set:
             raise MockError(
                 409, "state_conflict", "An archived project only allows name/description"
             )
@@ -1692,9 +1712,14 @@ def create_mock_app() -> FastAPI:
         if payload.status is not None and payload.status != project["status"]:
             project["status"] = payload.status
             changed = True
-        if payload.settings is not None and payload.settings != project["settings"]:
-            project["settings"] = payload.settings
-            changed = True
+        if "settings" in payload.model_fields_set:
+            merged_settings = {
+                **project["settings"],
+                **payload.settings.model_dump(exclude_unset=True),
+            }
+            if merged_settings != project["settings"]:
+                project["settings"] = merged_settings
+                changed = True
         if changed:
             project["state_version"] += 1
             project["updated_at"] = _iso(_utcnow())
@@ -2041,6 +2066,9 @@ def create_mock_app() -> FastAPI:
         data: dict = {"acceptance_id": acceptance["id"]}
         authorization = None
         if acceptance["actor_type"] == "agent":
+            settings = ProjectSettings.model_validate(_require_project(project_id)["settings"])
+            created_at = _utcnow()
+            expires_at = created_at + timedelta(seconds=settings.execution_authorization_ttl_seconds)
             authorization = {
                 "id": new_id(),
                 "enterprise_id": task["enterprise_id"],
@@ -2053,12 +2081,12 @@ def create_mock_app() -> FastAPI:
                 "state_version": 1,
                 "scope": {},
                 "budget": {},
-                "expires_at": None,
+                "expires_at": _iso(expires_at),
                 "decided_by_user_id": None,
                 "decided_at": None,
                 "consumed_at": None,
                 "revoked_at": None,
-                "created_at": _iso(_utcnow()),
+                "created_at": _iso(created_at),
             }
             mock_state.task_authorizations.append(authorization)
             data["authorization_id"] = authorization["id"]
@@ -2137,7 +2165,8 @@ def create_mock_app() -> FastAPI:
         replay = _idempotency_replay(session, scope, idempotency_key, fingerprint)
         if replay is not None:
             return _idempotent_result(replay)
-        body = _apply_task_policy("submit", task, session)
+        event_data = {"summary": payload.summary} if payload.summary is not None else {}
+        body = _apply_task_policy("submit", task, session, data=event_data)
         return _task_command_response(session, scope, idempotency_key, fingerprint, body)
 
     @app.post("/api/v1/projects/{project_id}/tasks/{task_id}/review")
@@ -2264,23 +2293,27 @@ def create_mock_app() -> FastAPI:
         if authorization is None:
             raise MockError(404, "not_found", "Authorization not found")
         task = _require_task(project_id, authorization["task_id"])
-        _check_expected_version(task, payload.expected_version)
+        if task["human_owner_id"] != session.user_id:
+            _require_project_admin(project_id, session)
         fingerprint = _fingerprint(payload)
         scope = f"authorizations.decision:{project_id}:{authorization_id}"
         replay = _idempotency_replay(session, scope, idempotency_key, fingerprint)
         if replay is not None:
             return _idempotent_result(replay)
-        if task["human_owner_id"] != session.user_id:
-            _require_project_admin(project_id, session)
+        _check_expected_version(task, payload.expected_version)
         if authorization["status"] != "pending":
             raise MockError(
                 409,
                 "state_conflict",
                 f"Authorization is already {authorization['status']}",
             )
+        decided_at = _utcnow()
+        deadline = authorization.get("expires_at")
+        if not deadline or decided_at >= datetime.fromisoformat(deadline):
+            raise MockError(409, "state_conflict", "Execution authorization has expired")
         authorization["state_version"] += 1
         authorization["decided_by_user_id"] = session.user_id
-        authorization["decided_at"] = _iso(_utcnow())
+        authorization["decided_at"] = _iso(decided_at)
         if payload.decision == "approve":
             authorization["status"] = "approved"
             if payload.scope is not None:

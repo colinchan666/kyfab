@@ -6,11 +6,15 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from kyfab.api.dependencies import get_current_principal, get_db_session
+from kyfab.api.dependencies import (
+    get_current_principal,
+    get_db_session,
+    get_user_offboarding_guard,
+)
 from kyfab.api.errors import AppError
 from kyfab.api.idempotency import begin_idempotent_write, complete_idempotent_write
 from kyfab.api.pagination import cursor_offset, next_cursor
@@ -18,6 +22,7 @@ from kyfab.api.routes.me import UserProfile
 from kyfab.core.ids import new_id
 from kyfab.modules.iam.authorization import AuthorizationService
 from kyfab.modules.iam.models import Enterprise, Team, TeamMembership, User
+from kyfab.modules.iam.offboarding import UserOffboardingGuard, ensure_user_can_be_disabled
 from kyfab.modules.iam.service import AuthPrincipal
 from kyfab.modules.platform.audit import append_audit_event
 from kyfab.modules.platform.idempotency import request_fingerprint
@@ -236,35 +241,40 @@ def _enterprise_user_response(user: User) -> EnterpriseUserResponse:
     )
 
 
-async def _ensure_active_owner_remains(
-    session: AsyncSession,
-    *,
-    enterprise_id: str,
-    user: User,
-    new_role: str,
-    new_status: str,
-) -> None:
-    if user.enterprise_role != "owner" or user.status != "active":
-        return
-    if new_role == "owner" and new_status == "active":
-        return
-    active_owners = list(
+async def _lock_user_and_check_owners(
+    session: AsyncSession, *, enterprise_id: str, user_id: str, payload: EnterpriseUserUpdateRequest
+) -> User:
+    # Lock the union in one order so two owners cannot lock each other in reverse.
+    users = list(
         await session.scalars(
             select(User)
             .where(
                 User.enterprise_id == enterprise_id,
-                User.enterprise_role == "owner",
-                User.status == "active",
+                or_(
+                    User.id == user_id,
+                    and_(User.enterprise_role == "owner", User.status == "active"),
+                ),
             )
-            .with_for_update()
+            .order_by(User.id)
+            .with_for_update(key_share=True)
+            .execution_options(populate_existing=True)
         )
     )
-    if len(active_owners) <= 1:
+    user = next((item for item in users if item.id == user_id), None)
+    if user is None:
+        raise _not_found()
+    if (
+        len(users) == 1
+        and user.enterprise_role == "owner"
+        and user.status == "active"
+        and (payload.status == "disabled" or payload.enterprise_role not in (None, "owner"))
+    ):
         raise AppError(
             "state_conflict",
             "An enterprise must retain at least one active owner",
             status_code=409,
         )
+    return user
 
 
 def _team_member_response(
@@ -400,8 +410,12 @@ async def update_enterprise_user(
     idempotency_key: IdempotencyHeader,
     principal: Annotated[AuthPrincipal, Depends(get_current_principal)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
+    offboarding_guard: Annotated[UserOffboardingGuard | None, Depends(get_user_offboarding_guard)],
 ) -> Response:
-    """Update an enterprise user's role or status (enterprise owner/admin only)."""
+    """Update an enterprise user's role or status (enterprise owner/admin only).
+
+    Lock users in ID order before the guard locks any project rows.
+    """
 
     enterprise = await _get_enterprise(session, principal, enterprise_id)
     AuthorizationService(session).require_enterprise(
@@ -418,21 +432,16 @@ async def update_enterprise_user(
     if isinstance(claim, Response):
         return claim
 
-    user = await session.scalar(
-        select(User).where(User.id == str(user_id), User.enterprise_id == enterprise.id)
-    )
-    if user is None:
-        raise _not_found()
-
-    new_role = (
-        payload.enterprise_role if payload.enterprise_role is not None else user.enterprise_role
+    user = await _lock_user_and_check_owners(
+        session, enterprise_id=enterprise.id, user_id=str(user_id), payload=payload
     )
     new_status = payload.status if payload.status is not None else user.status
-    await _ensure_active_owner_remains(
-        session,
+    await ensure_user_can_be_disabled(
+        session=session,
+        guard=offboarding_guard,
         enterprise_id=enterprise.id,
-        user=user,
-        new_role=new_role,
+        user_id=user.id,
+        current_status=user.status,
         new_status=new_status,
     )
 
