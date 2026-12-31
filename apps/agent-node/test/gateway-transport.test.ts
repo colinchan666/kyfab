@@ -135,6 +135,12 @@ test("hello with a registration token receives welcome, credential handoff, and 
     const hello = JSON.parse(harness.received[0] ?? "{}") as GatewayFrame;
     assert.equal(hello.type, "node.hello");
     assert.equal((hello.payload as Record<string, unknown>).registration_token, "reg-token-abc");
+    assert.ok(
+      ((hello.payload as Record<string, unknown>).capabilities as string[]).includes(
+        "worker_start_v1",
+      ),
+      "H-01 rev 2: node declares worker_start_v1 in capabilities",
+    );
     // The lease command was dispatched to the session.
     await waitForCondition(() => fake.commands.length >= 1);
     assert.equal(fake.commands[0]?.type, "run.lease");
@@ -314,3 +320,50 @@ function waitForReceived(harness: ServerHarness, count: number): Promise<void> {
 function waitForConnection(harness: ServerHarness): Promise<void> {
   return waitForReceived(harness, 1);
 }
+
+test("H-01 welcome negotiation configures the session and replays pending confirmations", async () => {
+  const harness = await startServer();
+  try {
+    const configured: Array<{ runtimeId: string; workerStartV1: boolean }> = [];
+    let replays = 0;
+    const session = {
+      commands: [] as GatewayFrame[],
+      activeRunIds: [] as string[],
+      handleCommand: async (frame: GatewayFrame) => {
+        session.commands.push(frame);
+      },
+      configureConnection: (info: { runtimeId: string; workerStartV1: boolean }) => {
+        configured.push(info);
+      },
+      replayPendingConfirmations: () => {
+        replays += 1;
+      },
+    };
+    const transport = new GatewayTransport({
+      url: `ws://127.0.0.1:${harness.port}`,
+      registrationToken: "reg-token-neg",
+      session,
+    });
+    const negotiatedWelcome = JSON.stringify({
+      protocol_version: 1,
+      message_id: "w-neg",
+      type: "node.welcome",
+      command_id: null,
+      correlation_id: null,
+      payload: {
+        runtime_id: "runtime-neg",
+        heartbeat_interval_seconds: 300,
+        lease_ttl_seconds: 600,
+        worker_start_v1: true,
+      },
+    });
+    harness.sendQueue.push(negotiatedWelcome);
+    await transport.start();
+    await waitForCondition(() => configured.length >= 1);
+    assert.deepEqual(configured[0], { runtimeId: "runtime-neg", workerStartV1: true });
+    assert.equal(replays, 1);
+    transport.dispose();
+  } finally {
+    await harness.close();
+  }
+});

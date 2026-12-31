@@ -4,11 +4,13 @@ import { test } from "node:test";
 import { BridgeSession, type GatewayFrame } from "../src/bridge-session.ts";
 import type { DshRunSpec, DshRunResult, DriverCallbacks } from "../src/dsh-driver.ts";
 import type { RunDriver } from "../src/bridge-session.ts";
+import { MemoryExecutionJournal, type ExecutionJournal } from "../src/execution-journal.ts";
 
 /** Recording stand-in for the real DSH process driver. */
 class FakeDriver implements RunDriver {
   spec: DshRunSpec | null = null;
   events: Array<(cb: DriverCallbacks) => void> = [];
+  reportStarted = true;
   runResult: DshRunResult = {
     outcome: { kind: "completed", text: "POCOK" },
     sessionId: "s1",
@@ -20,17 +22,23 @@ class FakeDriver implements RunDriver {
   }
   async run(spec: DshRunSpec, callbacks: DriverCallbacks, _timeoutMs: number): Promise<DshRunResult> {
     this.spec = spec;
+    if (this.reportStarted) callbacks.onStarted?.();
     for (const emit of this.events) emit(callbacks);
     return this.runResult;
   }
   async cancel(): Promise<void> {}
 }
 
+/** lease_id -> lease_expires_at for the auto-granting test gateway. */
+const leaseExpiries = new Map<string, string>();
+
 function leaseFrame(
   authorizationId: string | null,
   task = "Do the work.",
   overrides: Record<string, unknown> = {},
 ): GatewayFrame {
+  const leaseExpiresAt = new Date(Date.now() + 60_000).toISOString();
+  leaseExpiries.set("lease-1", leaseExpiresAt);
   return {
     protocol_version: 1,
     message_id: "m-1",
@@ -41,6 +49,8 @@ function leaseFrame(
       run_id: "run-1",
       kind: "worker",
       lease_id: "lease-1",
+      lease_expires_at: leaseExpiresAt,
+      task_id: "task-1",
       authorization_id: authorizationId,
       dsh_session_spec: {
         task,
@@ -54,9 +64,54 @@ function leaseFrame(
   };
 }
 
-function sessionWith(driver: RunDriver) {
+/**
+ * Test gateway for the legacy-shaped tests: negotiates worker_start_v1,
+ * injects a memory journal and answers each run.start_requested with a
+ * run.start_granted bound to that request (the server side of the
+ * two-phase start). New protocol tests construct BridgeSession directly.
+ */
+function sessionWith(
+  driver: RunDriver,
+  options: {
+    autoGrant?: boolean;
+    journal?: ExecutionJournal | null;
+    negotiated?: boolean;
+    runtimeId?: string;
+  } = {},
+) {
   const frames: GatewayFrame[] = [];
-  const session = new BridgeSession(driver, { sendFrame: (f) => frames.push(f) });
+  const autoGrant = options.autoGrant ?? true;
+  const runtimeId = options.runtimeId ?? "runtime-test";
+  const journal = options.journal === undefined ? new MemoryExecutionJournal() : options.journal;
+  let session!: BridgeSession;
+  const sendFrame = (f: GatewayFrame): void => {
+    frames.push(f);
+    if (autoGrant && f.type === "run.start_requested") {
+      const payload = f.payload as { run_id: string; lease_id: string };
+      const expires =
+        leaseExpiries.get(payload.lease_id) ?? [...leaseExpiries.values()].at(-1) ?? "";
+      queueMicrotask(() => {
+        void session.handleCommand({
+          protocol_version: 1,
+          message_id: `grant-${f.message_id}`,
+          type: "run.start_granted",
+          command_id: `permit-${payload.run_id}-${payload.lease_id}`,
+          correlation_id: f.message_id,
+          payload: {
+            run_id: payload.run_id,
+            lease_id: payload.lease_id,
+            runtime_id: runtimeId,
+            grant_expires_at: expires,
+          },
+        });
+      });
+    }
+  };
+  session = new BridgeSession(driver, { sendFrame }, 240_000, undefined, {
+    journal,
+    runtimeId,
+    workerStartNegotiated: options.negotiated ?? autoGrant,
+  });
   return { session, frames };
 }
 
@@ -185,7 +240,9 @@ test("a duplicate run.lease with the same payload replays the ack and never rest
   assert.equal(driver.spec !== null, true);
   const startedAfter = frames.filter((f) => f.type === "run.started").length;
   assert.equal(startedAfter, startedBefore, "duplicate lease must not start a second run");
-  const acks = frames.filter((f) => f.type === "command.ack");
+  const acks = frames.filter(
+    (f) => f.type === "command.ack" && f.command_id === "cmd-1",
+  );
   assert.equal(acks.length, 2, "duplicate lease replays its ack");
   assert.equal((acks[1]?.payload as Record<string, unknown>).status, "ok");
 });
@@ -393,14 +450,19 @@ test("a lease for a different run while one is executing is rejected before ack 
   const rejected = ack.find((a) => a.command_id === "cmd-2");
   assert.equal(rejected?.status, "rejected");
   assert.equal(rejected?.error_code, "run_already_active");
-  // no run.started for the rejected second lease
+  // no run.started for the rejected second lease (run-1 starts only after
+  // the driver reports its actual start once the gate releases).
+  const startedRunsBefore = frames
+    .filter((f) => f.type === "run.started")
+    .map((f) => (f.payload as Record<string, unknown>).run_id);
+  assert.equal(startedRunsBefore.includes("run-2"), false);
+
+  release();
+  await first;
   const startedRuns = frames
     .filter((f) => f.type === "run.started")
     .map((f) => (f.payload as Record<string, unknown>).run_id);
   assert.deepEqual(startedRuns, ["run-1"]);
-
-  release();
-  await first;
 });
 
 test("a same-run lease with a different command id is also rejected while executing (B05-09)", async () => {
@@ -432,15 +494,15 @@ test("a same-run lease with a different command id is also rejected while execut
   assert.equal(rejected?.error_code, "run_already_active");
   // exactly one run.started for run-1, and the original run stays
   // tracked as active (no activeRuns corruption).
-  const startedRuns = frames
-    .filter((f) => f.type === "run.started")
-    .map((f) => (f.payload as Record<string, unknown>).run_id);
-  assert.deepEqual(startedRuns, ["run-1"]);
   assert.deepEqual(session.activeRunIds, ["run-1"]);
   assert.equal(frames.filter((f) => f.type === "run.failed").length, 0);
 
   release();
   await first;
+  const startedRuns = frames
+    .filter((f) => f.type === "run.started")
+    .map((f) => (f.payload as Record<string, unknown>).run_id);
+  assert.deepEqual(startedRuns, ["run-1"]);
   assert.deepEqual(session.activeRunIds, []);
 });
 
@@ -716,4 +778,432 @@ test("the dedup capacity bound is contract-declared and only reached past 4096 c
     session.ackCommand("cmd-bulk-0", "ok"),
   );
   assert.equal(frames.length, 0, "acks are cached, not sent by ackCommand");
+});
+
+// ---------------------------------------------------------------------
+// H-01 rev 2: worker two-phase start (Prepare -> Request -> Grant -> Start)
+// ---------------------------------------------------------------------
+
+interface RawSessionOptions {
+  journal?: ExecutionJournal | null;
+  negotiated?: boolean;
+  runtimeId?: string;
+  retryIntervalMs?: number;
+  maxRetries?: number;
+  now?: () => number;
+}
+
+function rawSession(driver: RunDriver, options: RawSessionOptions = {}) {
+  const frames: GatewayFrame[] = [];
+  const session = new BridgeSession(
+    driver,
+    { sendFrame: (f) => frames.push(f) },
+    240_000,
+    undefined,
+    {
+      journal: options.journal === undefined ? new MemoryExecutionJournal() : options.journal,
+      workerStartNegotiated: options.negotiated ?? true,
+      runtimeId: options.runtimeId ?? "runtime-test",
+      startRequestRetryIntervalMs: options.retryIntervalMs ?? 1_000,
+      maxStartRequestRetries: options.maxRetries ?? 3,
+      ...(options.now !== undefined ? { now: options.now } : {}),
+    },
+  );
+  return { session, frames };
+}
+
+function requestFrames(frames: GatewayFrame[]): GatewayFrame[] {
+  return frames.filter((f) => f.type === "run.start_requested");
+}
+
+function grantFrameFor(
+  request: GatewayFrame,
+  overrides: Record<string, unknown> = {},
+): GatewayFrame {
+  const req = request.payload as { run_id: string; lease_id: string };
+  return {
+    protocol_version: 1,
+    message_id: `grant-${request.message_id}`,
+    type: "run.start_granted",
+    command_id: `permit-${req.lease_id}`,
+    correlation_id: request.message_id,
+    payload: {
+      run_id: req.run_id,
+      lease_id: req.lease_id,
+      runtime_id: "runtime-test",
+      grant_expires_at: leaseExpiries.get(req.lease_id) ?? new Date(Date.now() + 60_000).toISOString(),
+      ...overrides,
+    },
+  };
+}
+
+function denyFrameFor(
+  request: GatewayFrame,
+  reason = "authorization_invalid",
+): GatewayFrame {
+  const req = request.payload as { run_id: string; lease_id: string };
+  return {
+    protocol_version: 1,
+    message_id: `deny-${request.message_id}`,
+    type: "run.start_denied",
+    command_id: null,
+    correlation_id: request.message_id,
+    payload: { run_id: req.run_id, lease_id: req.lease_id, reason_code: reason },
+  };
+}
+
+function ackFrames(frames: GatewayFrame[], commandId?: string): GatewayFrame[] {
+  return frames.filter(
+    (f) =>
+      f.type === "command.ack" &&
+      (commandId === undefined || f.command_id === commandId),
+  );
+}
+
+function ackCode(frame: GatewayFrame): unknown {
+  return (frame.payload as Record<string, unknown>).error_code;
+}
+
+function ackStatus(frame: GatewayFrame): unknown {
+  return (frame.payload as Record<string, unknown>).status;
+}
+
+test("H-01 worker lease is refused when worker_start_v1 was not negotiated", async () => {
+  const driver = new FakeDriver();
+  const { session, frames } = sessionWith(driver, { autoGrant: false, negotiated: false });
+  await session.handleLease(leaseFrame("auth-1"));
+  assert.equal(driver.spec, null);
+  assert.ok(ackFrames(frames).some((f) => ackCode(f) === "worker_start_unsupported"));
+  assert.equal(frames.filter((f) => f.type === "run.start_requested").length, 0);
+});
+
+test("H-01 worker lease only prepares: ack ok, sends run.start_requested, no driver", async () => {
+  const driver = new FakeDriver();
+  const { session, frames } = rawSession(driver, { retryIntervalMs: 50 });
+  const lease = leaseFrame("auth-1");
+  const inFlight = session.handleLease(lease);
+  await new Promise((r) => setTimeout(r, 10));
+  // Prepared, request sent, driver NOT invoked yet.
+  assert.equal(driver.spec, null);
+  assert.equal(frames.filter((f) => f.type === "run.started").length, 0);
+  const leaseAck = ackFrames(frames, "cmd-1")[0];
+  assert.equal(ackStatus(leaseAck as GatewayFrame), "ok");
+  const requests = requestFrames(frames);
+  assert.equal(requests.length, 1);
+  const request = requests[0] as GatewayFrame;
+  assert.equal(request.command_id, null);
+  assert.equal(request.correlation_id, "cmd-1");
+  assert.deepEqual(request.payload, { run_id: "run-1", lease_id: "lease-1" });
+  assert.ok(typeof request.message_id === "string" && request.message_id.length > 0);
+  assert.deepEqual(session.activeRunIds, ["run-1"]);
+
+  // Deny settles the preparation without any execution or ack for the denial.
+  const beforeAcks = ackFrames(frames).length;
+  await session.handleCommand(denyFrameFor(request));
+  await inFlight;
+  assert.equal(driver.spec, null);
+  assert.equal(frames.filter((f) => f.type === "run.started").length, 0);
+  assert.equal(ackFrames(frames).length, beforeAcks, "run.start_denied is never acked");
+  assert.deepEqual(session.activeRunIds, []);
+});
+
+test("H-01 grant accepted: ack ok, driver starts once, run.started carries permit id", async () => {
+  const driver = new FakeDriver();
+  const journal = new MemoryExecutionJournal();
+  const { session, frames } = rawSession(driver, { journal });
+  const inFlight = session.handleLease(leaseFrame("auth-1"));
+  await new Promise((r) => setTimeout(r, 5));
+  const request = requestFrames(frames)[0] as GatewayFrame;
+  const grant = grantFrameFor(request);
+  await session.handleCommand(grant);
+  await inFlight;
+
+  assert.equal(driver.spec !== null, true);
+  const grantAck = ackFrames(frames, "permit-lease-1")[0];
+  assert.equal(ackStatus(grantAck as GatewayFrame), "ok");
+  const started = frames.filter((f) => f.type === "run.started");
+  assert.equal(started.length, 1);
+  assert.equal(started[0]?.correlation_id, "permit-lease-1");
+  assert.deepEqual(started[0]?.payload, { run_id: "run-1", lease_id: "lease-1" });
+  // The running status event is emitted only after the actual start report.
+  const eventFrames = frames.filter((f) => f.type === "run.event");
+  assert.equal((eventFrames[0]?.payload as Record<string, unknown>).type, "status");
+  assert.equal(
+    ((eventFrames[0]?.payload as Record<string, unknown>).data as Record<string, unknown>).status,
+    "running",
+  );
+  assert.ok(frames.indexOf(started[0] as GatewayFrame) < frames.indexOf(eventFrames[0] as GatewayFrame));
+  // Durable single execution claim and confirmation cleaned after send.
+  assert.equal(journal.claimExecution("run-1", "lease-1", "permit-lease-1"), false);
+  assert.deepEqual(journal.listPendingConfirmations(), []);
+  assert.deepEqual(session.activeRunIds, []);
+});
+
+test("H-01 run.start_requested retries the same message_id every interval up to 3 times", async () => {
+  const driver = new FakeDriver();
+  const { session, frames } = rawSession(driver, { retryIntervalMs: 20, maxRetries: 3 });
+  const lease = leaseFrame("auth-1");
+  const expires = new Date(Date.now() + 160).toISOString();
+  (lease.payload as Record<string, unknown>).lease_expires_at = expires;
+  leaseExpiries.set("lease-1", expires);
+  await session.handleLease(lease); // no grant: waits until the lease deadline
+  assert.equal(driver.spec, null);
+  const requests = requestFrames(frames);
+  assert.equal(requests.length, 4, "initial send + at most 3 retries");
+  const ids = new Set(requests.map((f) => f.message_id));
+  assert.equal(ids.size, 1, "retries keep the same request id");
+  for (const frame of requests) {
+    assert.equal(frame.correlation_id, "cmd-1");
+    assert.deepEqual(frame.payload, { run_id: "run-1", lease_id: "lease-1" });
+  }
+  assert.equal(frames.filter((f) => f.type === "run.started").length, 0);
+  assert.deepEqual(session.activeRunIds, []);
+});
+
+test("H-01 grant validation: tampered correlation/runtime/deadline/payload never starts", async () => {
+  const driver = new FakeDriver();
+  const { session, frames } = rawSession(driver);
+  const inFlight = session.handleLease(leaseFrame("auth-1"));
+  await new Promise((r) => setTimeout(r, 5));
+  const request = requestFrames(frames)[0] as GatewayFrame;
+
+  const badGrants: Array<[GatewayFrame, string, string]> = [
+    [
+      { ...grantFrameFor(request), correlation_id: "req-wrong", command_id: "permit-correlation" },
+      "permit-correlation",
+      "permit_mismatch",
+    ],
+    [
+      {
+        ...grantFrameFor(request, { runtime_id: "another-runtime" }),
+        command_id: "permit-runtime",
+      },
+      "permit-runtime",
+      "permit_mismatch",
+    ],
+    [
+      {
+        ...grantFrameFor(request, {
+          grant_expires_at: new Date(
+            Date.parse(leaseExpiries.get("lease-1") as string) + 1000,
+          ).toISOString(),
+        }),
+        command_id: "permit-extended",
+      },
+      "permit-extended",
+      "permit_mismatch",
+    ],
+    [
+      {
+        ...grantFrameFor(request),
+        command_id: "permit-extra",
+        payload: { ...(grantFrameFor(request).payload as object), extra: true },
+      },
+      "permit-extra",
+      "invalid_payload",
+    ],
+    [
+      {
+        ...grantFrameFor(request, { lease_id: "lease-old" }),
+        command_id: "permit-lease-old",
+      },
+      "permit-lease-old",
+      "permit_mismatch",
+    ],
+    [
+      {
+        ...grantFrameFor(request),
+        command_id: "permit-expired",
+        payload: {
+          ...(grantFrameFor(request).payload as object),
+          grant_expires_at: new Date(Date.now() - 1000).toISOString(),
+        },
+      },
+      "permit-expired",
+      "permit_mismatch",
+    ],
+  ];
+  for (const [bad, commandId, errorCode] of badGrants) {
+    await session.handleCommand(bad);
+    const ack = ackFrames(frames, commandId)[0];
+    assert.equal(ackStatus(ack as GatewayFrame), "rejected", `command ${commandId}`);
+    assert.equal(ackCode(ack as GatewayFrame), errorCode, `command ${commandId}`);
+  }
+  assert.equal(driver.spec, null, "no invalid grant may invoke the driver");
+  assert.equal(frames.filter((f) => f.type === "run.started").length, 0);
+
+  // A valid grant then succeeds exactly once; replays never re-run.
+  const valid = grantFrameFor(request);
+  await session.handleCommand(valid);
+  await inFlight;
+  const startedBefore = frames.filter((f) => f.type === "run.started").length;
+  assert.equal(startedBefore, 1);
+  await session.handleCommand(valid); // same command id + same content: replay ack
+  assert.equal(frames.filter((f) => f.type === "run.started").length, 1);
+});
+
+class CountingDriver extends FakeDriver {
+  calls = 0;
+  override async run(
+    spec: DshRunSpec,
+    callbacks: DriverCallbacks,
+    timeoutMs: number,
+  ): Promise<DshRunResult> {
+    this.calls += 1;
+    return super.run(spec, callbacks, timeoutMs);
+  }
+}
+
+test("H-01 a second grant command for the same lease never re-executes", async () => {
+  const driver = new CountingDriver();
+  const { session, frames } = rawSession(driver);
+  const inFlight = session.handleLease(leaseFrame("auth-1"));
+  await new Promise((r) => setTimeout(r, 5));
+  const request = requestFrames(frames)[0] as GatewayFrame;
+  await session.handleCommand(grantFrameFor(request));
+  await inFlight;
+  assert.equal(driver.calls, 1);
+  // A new command id replaying the same permit arrives after completion:
+  // the preparation is gone, so it is rejected and the driver is not re-run.
+  const second = {
+    ...grantFrameFor(request),
+    command_id: "permit-lease-1-second",
+    message_id: "grant-second",
+  };
+  await session.handleCommand(second);
+  assert.equal(driver.calls, 1);
+  const ack = ackFrames(frames, "permit-lease-1-second")[0] as GatewayFrame;
+  assert.equal(ackStatus(ack), "rejected");
+});
+
+test("H-01 cancelled while waiting: cancel wins, late grant is rejected, driver 0", async () => {
+  const driver = new FakeDriver();
+  const { session, frames } = rawSession(driver);
+  const inFlight = session.handleLease(leaseFrame("auth-1"));
+  await new Promise((r) => setTimeout(r, 5));
+  const request = requestFrames(frames)[0] as GatewayFrame;
+  await session.handleCommand({
+    protocol_version: 1,
+    message_id: "m-cancel",
+    type: "run.cancel",
+    command_id: "cmd-cancel",
+    correlation_id: null,
+    payload: { run_id: "run-1", reason_code: "authorization_withdrawn" },
+  });
+  await inFlight;
+  assert.equal(driver.spec, null);
+  assert.equal(frames.filter((f) => f.type === "run.started").length, 0);
+  assert.deepEqual(session.activeRunIds, []);
+  // Late grant arrives for the abandoned preparation.
+  await session.handleCommand(grantFrameFor(request));
+  assert.equal(driver.spec, null);
+  const lateAck = ackFrames(frames, "permit-lease-1")[0] as GatewayFrame;
+  assert.equal(ackStatus(lateAck), "rejected");
+});
+
+test("H-01 disconnect while waiting releases the slot; late grant is inert", async () => {
+  const driver = new FakeDriver();
+  const { session, frames } = rawSession(driver);
+  const inFlight = session.handleLease(leaseFrame("auth-1"));
+  await new Promise((r) => setTimeout(r, 5));
+  const request = requestFrames(frames)[0] as GatewayFrame;
+  session.handleDisconnect();
+  await inFlight;
+  assert.equal(driver.spec, null);
+  assert.deepEqual(session.activeRunIds, []);
+  await session.handleCommand(grantFrameFor(request));
+  assert.equal(driver.spec, null);
+  assert.equal(frames.filter((f) => f.type === "run.started").length, 0);
+});
+
+test("H-01 expired lease while waiting never starts the driver", async () => {
+  const driver = new FakeDriver();
+  const { session, frames } = rawSession(driver);
+  const lease = leaseFrame("auth-1");
+  const soon = new Date(Date.now() + 40).toISOString();
+  (lease.payload as Record<string, unknown>).lease_expires_at = soon;
+  leaseExpiries.set("lease-1", soon);
+  await session.handleLease(lease);
+  assert.equal(driver.spec, null);
+  assert.equal(frames.filter((f) => f.type === "run.started").length, 0);
+  assert.deepEqual(session.activeRunIds, []);
+});
+
+test("H-01 journal unavailable or already claimed refuses execution", async () => {
+  for (const journal of [
+    null,
+    {
+      claimExecution: () => {
+        throw new Error("disk full");
+      },
+      recordConfirmationPending: () => {},
+      markConfirmationSent: () => {},
+      listPendingConfirmations: () => [],
+    } satisfies ExecutionJournal,
+    {
+      claimExecution: () => false,
+      recordConfirmationPending: () => {},
+      markConfirmationSent: () => {},
+      listPendingConfirmations: () => [],
+    } satisfies ExecutionJournal,
+  ]) {
+    const driver = new FakeDriver();
+    const { session, frames } = rawSession(driver, { journal });
+    const inFlight = session.handleLease(leaseFrame("auth-1"));
+    await new Promise((r) => setTimeout(r, 5));
+    const request = requestFrames(frames)[0] as GatewayFrame;
+    await session.handleCommand(grantFrameFor(request));
+    await inFlight;
+    assert.equal(driver.spec, null, "no driver without a durable execution intent");
+    assert.equal(frames.filter((f) => f.type === "run.started").length, 0);
+    const ack = ackFrames(frames, "permit-lease-1")[0] as GatewayFrame;
+    assert.equal(ackStatus(ack), "rejected");
+    assert.ok(
+      ["execution_journal_unavailable", "already_started"].includes(
+        ackCode(ack) as string,
+      ),
+    );
+    assert.deepEqual(session.activeRunIds, []);
+  }
+});
+
+test("H-01 no run.started when the driver never reports an actual start", async () => {
+  const driver = new FakeDriver();
+  driver.reportStarted = false;
+  const { session, frames } = rawSession(driver);
+  const inFlight = session.handleLease(leaseFrame("auth-1"));
+  await new Promise((r) => setTimeout(r, 5));
+  const request = requestFrames(frames)[0] as GatewayFrame;
+  await session.handleCommand(grantFrameFor(request));
+  await inFlight;
+  assert.equal(driver.spec !== null, true);
+  assert.equal(frames.filter((f) => f.type === "run.started").length, 0);
+  assert.ok(frames.some((f) => f.type === "run.completed"));
+});
+
+test("H-01 pending confirmation is persisted and re-reported after reconnect", async () => {
+  const journal = new MemoryExecutionJournal();
+  journal.recordConfirmationPending("run-9", "lease-9", "permit-9");
+  const driver = new FakeDriver();
+  const { session, frames } = rawSession(driver, { journal });
+  session.replayPendingConfirmations();
+  const started = frames.filter((f) => f.type === "run.started");
+  assert.equal(started.length, 1);
+  assert.equal(started[0]?.correlation_id, "permit-9");
+  assert.deepEqual(started[0]?.payload, { run_id: "run-9", lease_id: "lease-9" });
+  assert.deepEqual(journal.listPendingConfirmations(), []);
+  // Another reconnect with nothing pending sends nothing.
+  session.replayPendingConfirmations();
+  assert.equal(frames.filter((f) => f.type === "run.started").length, 1);
+});
+
+test("H-01 scheduler leases keep the legacy direct start path", async () => {
+  const driver = new FakeDriver();
+  const { session, frames } = rawSession(driver, { negotiated: false });
+  const lease = leaseFrame(null);
+  (lease.payload as Record<string, unknown>).kind = "scheduler";
+  await session.handleLease(lease);
+  assert.equal(driver.spec !== null, true);
+  assert.equal(frames.filter((f) => f.type === "run.started").length, 1);
+  assert.equal(frames.filter((f) => f.type === "run.start_requested").length, 0);
 });

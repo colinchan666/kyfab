@@ -35,6 +35,12 @@ export interface DshRunSpec {
 
 export interface DriverCallbacks {
   onEvent(event: DshStreamEvent): void;
+  /**
+   * H-01 rev 2: called once when the driver reports DSH actually started
+   * (the DSH `session` event carrying a session id). The bridge does not
+   * send `run.started` before this callback fires.
+   */
+  onStarted?(): void;
 }
 
 export interface DshRunResult {
@@ -113,6 +119,7 @@ export class DshProcessDriver {
     let sessionId: string | null = null;
     let finalEvent: DshStreamEvent | null = null;
     let errorEvent: DshStreamEvent | null = null;
+    let startedReported = false;
 
     const stdoutEvents: Array<Promise<void>> = [];
     const stdout = createInterface({ input: child.stdout });
@@ -134,6 +141,11 @@ export class DshProcessDriver {
       }
       if (event.type === "session" && typeof event.sessionId === "string") {
         sessionId = event.sessionId;
+        if (!startedReported) {
+          startedReported = true;
+          // The DSH session event is the driver's explicit "started" report.
+          callbacks.onStarted?.();
+        }
       }
       if (event.type === "final") finalEvent = event;
       if (event.type === "error") errorEvent = event;

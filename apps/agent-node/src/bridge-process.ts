@@ -20,8 +20,12 @@
  * credential itself; the bridge never writes credential files.
  */
 
+import { homedir } from "node:os";
+import { join } from "node:path";
+
 import { DshProcessDriver } from "./dsh-driver.ts";
 import { BridgeSession } from "./bridge-session.ts";
+import { FileExecutionJournal, type ExecutionJournal } from "./execution-journal.ts";
 import { GatewayTransport } from "./gateway-transport.ts";
 import type { GatewayFrame } from "./bridge-session.ts";
 
@@ -78,10 +82,34 @@ export class BridgeProcess {
       return { started: false, reason: "missing_gateway_url" };
     }
     const driver = new DshProcessDriver();
-    const session = new BridgeSession(driver, {
-      sendFrame: (frame: GatewayFrame) => this.transport?.sendFrame(frame),
-      onProtocolError: (message) => this.out.emit({ notification: "protocol_error", message }),
-    });
+    // H-01 rev 2: worker_start_v1 is negotiated on node.welcome (the
+    // session starts unnegotiated and worker leases are refused until a
+    // welcome echoes worker_start_v1: true). Execution intent and pending
+    // confirmations are persisted; if the journal is unavailable the node
+    // refuses to execute a granted worker lease.
+    let journal: ExecutionJournal | null = null;
+    try {
+      const journalPath =
+        process.env.KYFAB_AGENT_EXECUTION_JOURNAL ||
+        join(homedir(), ".kyfab", "agent-node", "execution-journal.json");
+      journal = new FileExecutionJournal(journalPath);
+    } catch (error) {
+      this.out.emit({
+        notification: "protocol_error",
+        message: `execution journal unavailable: ${String(error)}`,
+      });
+    }
+    const session = new BridgeSession(
+      driver,
+      {
+        sendFrame: (frame: GatewayFrame) => this.transport?.sendFrame(frame),
+        onProtocolError: (message) =>
+          this.out.emit({ notification: "protocol_error", message }),
+      },
+      240_000,
+      undefined,
+      { journal },
+    );
     const transport = new GatewayTransport({
       url: start.gateway_url,
       registrationToken: start.registration_token,

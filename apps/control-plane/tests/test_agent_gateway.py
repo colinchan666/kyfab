@@ -18,29 +18,45 @@ from uuid import uuid4
 import pytest
 
 import kyfab.modules.agent.gateway as gateway_module
+from kyfab.api.errors import AppError
 from kyfab.api.routes.agent_gateway import _FrameRateLimiter
 from kyfab.core.config import Settings
+from kyfab.core.errors import DomainError
 from kyfab.modules.agent import gateway as gw
 from kyfab.modules.agent.gateway import (
+    DEFAULT_LEASE_TTL_SECONDS,
     GatewayError,
     GatewayService,
     NodeConnection,
     parse_frame,
 )
 from kyfab.modules.agent.models import (
+    PERMIT_STATUS_DENIED,
+    PERMIT_STATUS_GRANTED,
     RUN_STATUS_CANCELLED,
     RUN_STATUS_COMPLETED,
     RUN_STATUS_FAILED,
     RUN_STATUS_LEASED,
+    RUN_STATUS_QUEUED,
     RUN_STATUS_RUNNING,
     GatewayCommand,
     Run,
     RunEvent,
+    RunStartPermit,
     Runtime,
 )
+from kyfab.modules.agent.worker_start import (
+    DENY_AUTHORIZATION_INVALID,
+    DENY_DEPENDENCY_UNAVAILABLE,
+    DENY_LEASE_INVALID,
+    DENY_REQUEST_CONFLICT,
+    WorkerStartCoordinator,
+)
+from kyfab.modules.work.worker_ports import AuthorizationSnapshot, WorkerAuthorizationPort
 
 ENTERPRISE_ID = str(uuid4())
 PROJECT_ID = str(uuid4())
+TASK_ID = str(uuid4())
 AGENT_ID = str(uuid4())
 AGENT_VERSION_ID = str(uuid4())
 BINDING_ID = str(uuid4())
@@ -72,6 +88,7 @@ class FakeSession:
         self.added: list[Any] = []
         self.flushed = 0
         self.committed = 0
+        self.rolled_back = 0
 
     def add(self, obj: Any) -> None:
         self.added.append(obj)
@@ -87,13 +104,19 @@ class FakeSession:
                 self.objects[(GatewayCommand, obj.command_id)] = obj
             elif isinstance(obj, Runtime):
                 self.objects[(Runtime, obj.id)] = obj
+            elif isinstance(obj, RunStartPermit):
+                self.objects[(RunStartPermit, (obj.run_id, obj.lease_id))] = obj
         self.added.clear()
 
     async def commit(self) -> None:
         self.committed += 1
 
-    async def get(self, model: type, key: Any) -> Any:
-        if isinstance(key, tuple) and model is RunEvent:
+    async def rollback(self) -> None:
+        self.rolled_back += 1
+        self.added.clear()
+
+    async def get(self, model: type, key: Any, **_kwargs: Any) -> Any:
+        if model is Run and isinstance(key, str):
             return self.objects.get((model, key))
         return self.objects.get((model, key))
 
@@ -141,12 +164,14 @@ def _run(
     *,
     kind: str = "worker",
     authorization_id: str | None = AUTHORIZATION_ID,
+    task_id: str | None = TASK_ID,
     status: str = "queued",
 ) -> Run:
     return Run(
         id=str(uuid4()),
         enterprise_id=ENTERPRISE_ID,
         project_id=PROJECT_ID,
+        task_id=task_id,
         agent_id=AGENT_ID,
         agent_version_id=AGENT_VERSION_ID,
         project_agent_binding_id=BINDING_ID,
@@ -158,7 +183,75 @@ def _run(
     )
 
 
-def _connection(runtime: Runtime) -> tuple[NodeConnection, list[dict[str, Any]]]:
+class FakeWorkerAuthorizationPort:
+    """H-01 fake C port: records calls and returns/raises as configured."""
+
+    def __init__(
+        self,
+        *,
+        expires_at: datetime | None = None,
+        assert_error: Exception | None = None,
+        consume_error: Exception | None = None,
+        consumed_at: datetime | None = None,
+        snapshot_overrides: dict[str, Any] | None = None,
+    ) -> None:
+        self.expires_at = expires_at or datetime.now(UTC) + timedelta(minutes=30)
+        self.assert_error = assert_error
+        self.consume_error = consume_error
+        self.consumed_at = consumed_at or datetime.now(UTC)
+        self.snapshot_overrides = snapshot_overrides or {}
+        self.assert_calls: list[dict[str, Any]] = []
+        self.run_started_calls: list[dict[str, Any]] = []
+
+    async def assert_authorization_startable(
+        self, _session: Any, **kwargs: Any
+    ) -> AuthorizationSnapshot:
+        self.assert_calls.append(kwargs)
+        if self.assert_error is not None:
+            raise self.assert_error
+        snapshot = AuthorizationSnapshot(
+            authorization_id=kwargs["authorization_id"],
+            acceptance_id="acceptance-1",
+            expires_at=self.expires_at,
+        )
+        for key, value in self.snapshot_overrides.items():
+            object.__setattr__(snapshot, key, value)
+        return snapshot
+
+    async def run_started(self, _session: Any, **kwargs: Any) -> datetime:
+        self.run_started_calls.append(kwargs)
+        if self.consume_error is not None:
+            raise self.consume_error
+        return self.consumed_at
+
+    async def fail_started_run(self, _session: Any, **kwargs: Any) -> None:
+        return None
+
+
+class FakeSessionContext:
+    """Async context manager around one FakeSession for coordinator tests."""
+
+    def __init__(self, session: FakeSession) -> None:
+        self._session = session
+
+    async def __aenter__(self) -> FakeSession:
+        return self._session
+
+    async def __aexit__(self, *_exc: Any) -> bool:
+        return False
+
+
+def _factory(session: FakeSession) -> Any:
+    return lambda: FakeSessionContext(session)
+
+
+def _port(**kwargs: Any) -> FakeWorkerAuthorizationPort:
+    return FakeWorkerAuthorizationPort(**kwargs)
+
+
+def _connection(
+    runtime: Runtime, *, worker_start_v1: bool = True
+) -> tuple[NodeConnection, list[dict[str, Any]]]:
     sent: list[dict[str, Any]] = []
 
     async def send_json(frame: dict[str, Any]) -> None:
@@ -168,12 +261,21 @@ def _connection(runtime: Runtime) -> tuple[NodeConnection, list[dict[str, Any]]]
         runtime=runtime,
         credential_service=cast(Any, FakeCredentials()),
         send_json=send_json,
+        worker_start_v1=worker_start_v1,
     )
     return connection, sent
 
 
-def _service(session: FakeSession) -> GatewayService:
-    return GatewayService(session, FakeCredentials())  # type: ignore[arg-type]
+def _service(
+    session: FakeSession,
+    authorizations: WorkerAuthorizationPort | None = None,
+) -> GatewayService:
+    port = authorizations if authorizations is not None else FakeWorkerAuthorizationPort()
+    return GatewayService(
+        session,
+        FakeCredentials(),  # type: ignore[arg-type]
+        authorizations=port,
+    )
 
 
 # ----------------------------------------------------------------------
@@ -308,7 +410,7 @@ async def test_run_started_cannot_resurrect_a_terminal_run() -> None:
     """REV-06: a replayed run.started is ignored for terminal runs."""
 
     session = FakeSession()
-    run = _run(status="cancelled")
+    run = _run(kind="scheduler", authorization_id=None, task_id=None, status="cancelled")
     session.objects[(Run, run.id)] = run
     runtime = _runtime()
     connection, _ = _connection(runtime)
@@ -328,7 +430,7 @@ async def test_run_started_cannot_resurrect_a_terminal_run() -> None:
     assert run.status == "cancelled"
 
 
-async def test_lease_dispatch_sends_one_command_and_marks_leased() -> None:
+async def test_lease_dispatch_stages_one_command_without_sending() -> None:
     session = FakeSession()
     run = _run()
     session.objects[(Run, run.id)] = run
@@ -341,9 +443,12 @@ async def test_lease_dispatch_sends_one_command_and_marks_leased() -> None:
     assert frame["command_id"]
     assert frame["payload"]["run_id"] == run.id
     assert frame["payload"]["authorization_id"] == AUTHORIZATION_ID
+    assert frame["payload"]["lease_id"] == run.lease_id
     assert run.status == RUN_STATUS_LEASED
     assert run.runtime_id == runtime.id
-    assert len(sent) == 1
+    # H-01 / B1: the service only stages; the caller commits then sends.
+    assert sent == []
+    assert (GatewayCommand, frame["command_id"]) in session.objects
 
 
 async def test_lease_refuses_runs_leased_to_another_runtime() -> None:
@@ -367,21 +472,18 @@ async def test_lease_refuses_runs_leased_to_another_runtime() -> None:
 
 
 async def test_run_started_event_and_terminal_frames_transition_state() -> None:
+    """A logically-started worker Run streams events to its terminal state."""
+
     session = FakeSession()
-    run = _run(status=RUN_STATUS_LEASED)
+    consumed_at = datetime.now(UTC)
+    run = _run(status=RUN_STATUS_RUNNING)
+    run.started_at = consumed_at
     session.objects[(Run, run.id)] = run
     runtime = _runtime()
     run.runtime_id = runtime.id
     connection, _sent = _connection(runtime)
-    service = _service(session)
-
-    started = {
-        "type": "run.started",
-        "payload": {"run_id": run.id, "lease_id": run.lease_id},
-    }
-    assert await service.handle_run_frame(connection, started) is True
-    assert run.status == RUN_STATUS_RUNNING
-    assert run.started_at is not None
+    port = _port()
+    service = _service(session, port)
 
     event = {
         "type": "run.event",
@@ -609,3 +711,689 @@ async def test_hello_with_both_credentials_is_rejected() -> None:
             enterprise_id="",
             node_name="n",
         )
+
+
+# ----------------------------------------------------------------------
+# H-01 rev 2: worker_start_v1 negotiation, two-phase start, confirmation
+# ----------------------------------------------------------------------
+
+
+def _welcome_payload(connection: NodeConnection, sent: list[dict[str, Any]]) -> dict[str, Any]:
+    return sent[0]["payload"]
+
+
+def _start_request(
+    run: Run,
+    *,
+    message_id: str = "req-1",
+    correlation_id: Any = ...,
+    payload: Any = None,
+) -> dict[str, Any]:
+    return {
+        "protocol_version": 1,
+        "message_id": message_id,
+        "type": "run.start_requested",
+        "command_id": None,
+        "correlation_id": run.lease_command_id if correlation_id is ... else correlation_id,
+        "payload": {"run_id": run.id, "lease_id": run.lease_id} if payload is None else payload,
+    }
+
+
+def _confirmation_frame(
+    run: Run,
+    permit: RunStartPermit,
+    *,
+    correlation_id: Any = ...,
+    lease_id: Any = ...,
+) -> dict[str, Any]:
+    return {
+        "protocol_version": 1,
+        "message_id": "m-confirm",
+        "type": "run.started",
+        "command_id": None,
+        "correlation_id": permit.grant_command_id if correlation_id is ... else correlation_id,
+        "payload": {
+            "run_id": run.id,
+            "lease_id": run.lease_id if lease_id is ... else lease_id,
+        },
+    }
+
+
+def _permit(
+    run: Run,
+    runtime: Runtime,
+    *,
+    status: str = PERMIT_STATUS_GRANTED,
+    grant_command_id: str = "cmd-grant-1",
+    request_message_id: str | None = "req-1",
+    deny_reason: str | None = None,
+    **overrides: Any,
+) -> RunStartPermit:
+    permit = RunStartPermit(
+        run_id=run.id,
+        lease_id=run.lease_id,
+        status=status,
+        runtime_id=runtime.id,
+        lease_command_id=run.lease_command_id,
+        request_message_id=request_message_id,
+        deny_reason=deny_reason,
+        grant_command_id=grant_command_id if status == PERMIT_STATUS_GRANTED else None,
+        grant_expires_at=run.lease_expires_at if status == PERMIT_STATUS_GRANTED else None,
+        grant_attempts=0,
+        created_at=datetime.now(UTC),
+        updated_at=datetime.now(UTC),
+    )
+    for key, value in overrides.items():
+        setattr(permit, key, value)
+    return permit
+
+
+async def test_hello_negotiates_worker_start_v1_per_connection() -> None:
+    for capabilities, expected in (
+        (["worker_start_v1", "shell"], True),
+        (["shell"], False),
+        (None, False),
+    ):
+        session = FakeSession()
+        service = _service(session)
+        runtime = _runtime()
+        connection, sent = _connection(runtime, worker_start_v1=False)
+        hello_payload: dict[str, Any] = {"node_name": "n"}
+        if capabilities is not None:
+            hello_payload["capabilities"] = capabilities
+        await service.handle_node_hello(
+            connection,
+            hello_payload,
+            auth=cast(Any, SimpleNamespace(resolved_runtime=runtime, issued_credential=None)),
+        )
+        assert connection.worker_start_v1 is expected
+        welcome_payload = _welcome_payload(connection, sent)
+        assert ("worker_start_v1" in welcome_payload) is expected
+        if expected:
+            assert welcome_payload["worker_start_v1"] is True
+        assert sent[0]["type"] == "node.welcome"
+
+
+async def test_worker_lease_refused_when_worker_start_v1_not_negotiated() -> None:
+    session = FakeSession()
+    run = _run()
+    session.objects[(Run, run.id)] = run
+    connection, sent = _connection(_runtime(), worker_start_v1=False)
+    port = _port()
+    service = _service(session, port)
+
+    with pytest.raises(AppError) as excinfo:
+        await service.dispatch_run_lease(connection, run_id=run.id)
+
+    assert excinfo.value.status_code == 409
+    assert "worker_start_v1" in excinfo.value.message
+    assert port.assert_calls == []
+    assert run.status == RUN_STATUS_QUEUED
+    assert sent == []
+
+
+async def test_scheduler_lease_does_not_require_worker_start_negotiation() -> None:
+    session = FakeSession()
+    run = _run(kind="scheduler", authorization_id=None, task_id=None)
+    session.objects[(Run, run.id)] = run
+    connection, _ = _connection(_runtime(), worker_start_v1=False)
+    service = _service(session)
+
+    frame = await service.dispatch_run_lease(connection, run_id=run.id)
+    assert frame["type"] == "run.lease"
+    assert run.status == RUN_STATUS_LEASED
+
+
+# --- B-T1/B-T2 lease pre-check (unchanged rules + negotiation) ----------
+
+
+async def test_b_t1_worker_lease_calls_port_once_and_stages_without_send() -> None:
+    session = FakeSession()
+    run = _run()
+    session.objects[(Run, run.id)] = run
+    runtime = _runtime()
+    connection, sent = _connection(runtime)
+    port = _port()
+    service = _service(session, port)
+
+    frame = await service.dispatch_run_lease(connection, run_id=run.id)
+
+    assert len(port.assert_calls) == 1
+    assert port.assert_calls[0] == {
+        "enterprise_id": ENTERPRISE_ID,
+        "project_id": PROJECT_ID,
+        "task_id": TASK_ID,
+        "authorization_id": AUTHORIZATION_ID,
+        "agent_id": AGENT_ID,
+        "agent_version_id": AGENT_VERSION_ID,
+    }
+    assert port.run_started_calls == []  # dispatch never consumes
+    assert run.status == RUN_STATUS_LEASED
+    assert run.lease_command_id == frame["command_id"]
+    assert frame["payload"]["lease_id"] == run.lease_id
+    assert sent == []
+    assert (GatewayCommand, frame["command_id"]) in session.objects
+
+
+async def test_b_t1_port_refusal_blocks_lease_without_mutation_or_command() -> None:
+    session = FakeSession()
+    run = _run()
+    original_lease = run.lease_id
+    session.objects[(Run, run.id)] = run
+    connection, sent = _connection(_runtime())
+    port = _port(assert_error=DomainError("state_conflict", "The authorization has expired"))
+    service = _service(session, port)
+
+    with pytest.raises(AppError) as excinfo:
+        await service.dispatch_run_lease(connection, run_id=run.id)
+
+    assert excinfo.value.code == "state_conflict"
+    assert excinfo.value.status_code == 409
+    assert len(port.assert_calls) == 1
+    assert run.status == RUN_STATUS_QUEUED
+    assert run.runtime_id is None
+    assert run.lease_id == original_lease
+    assert sent == []
+    assert not any(isinstance(o, GatewayCommand) for o in session.added)
+
+
+async def test_b_t1_missing_port_fails_closed_with_503() -> None:
+    session = FakeSession()
+    run = _run()
+    session.objects[(Run, run.id)] = run
+    connection, sent = _connection(_runtime())
+    service = GatewayService(session, FakeCredentials(), authorizations=None)  # type: ignore[arg-type]
+
+    with pytest.raises(AppError) as excinfo:
+        await service.dispatch_run_lease(connection, run_id=run.id)
+
+    assert excinfo.value.code == "dependency_unavailable"
+    assert excinfo.value.status_code == 503
+    assert run.status == RUN_STATUS_QUEUED
+    assert run.runtime_id is None
+    assert sent == []
+    assert session.added == []
+
+
+async def test_b_t1_worker_missing_task_or_authorization_is_refused_before_port() -> None:
+    for kwargs in ({"authorization_id": None}, {"task_id": None}):
+        session = FakeSession()
+        run = _run(**kwargs)
+        session.objects[(Run, run.id)] = run
+        connection, sent = _connection(_runtime())
+        port = _port()
+        service = _service(session, port)
+
+        with pytest.raises(AppError) as excinfo:
+            await service.dispatch_run_lease(connection, run_id=run.id)
+
+        assert excinfo.value.status_code == 409
+        assert port.assert_calls == []
+        assert run.status == RUN_STATUS_QUEUED
+        assert sent == []
+
+
+async def test_b_t1_port_unexpected_failures_map_to_dependency_unavailable() -> None:
+    for error in (RuntimeError("pool exhausted"), DomainError("dependency_unavailable", "down")):
+        session = FakeSession()
+        run = _run()
+        session.objects[(Run, run.id)] = run
+        connection, _ = _connection(_runtime())
+        service = _service(session, _port(assert_error=error))
+
+        with pytest.raises(AppError) as excinfo:
+            await service.dispatch_run_lease(connection, run_id=run.id)
+
+        assert excinfo.value.code == "dependency_unavailable"
+        assert excinfo.value.status_code == 503
+        assert run.status == RUN_STATUS_QUEUED
+
+
+async def test_b_t2_lease_deadline_is_capped_by_the_authorization_expiry() -> None:
+    session = FakeSession()
+    run = _run()
+    session.objects[(Run, run.id)] = run
+    connection, _ = _connection(_runtime())
+    expires_at = datetime.now(UTC) + timedelta(seconds=DEFAULT_LEASE_TTL_SECONDS / 2)
+    service = _service(session, _port(expires_at=expires_at))
+
+    frame = await service.dispatch_run_lease(connection, run_id=run.id)
+
+    sent_deadline = datetime.fromisoformat(frame["payload"]["lease_expires_at"])
+    assert sent_deadline == expires_at == run.lease_expires_at
+
+
+async def test_b_t2_normal_ttl_applies_when_authorization_expires_later() -> None:
+    session = FakeSession()
+    run = _run()
+    session.objects[(Run, run.id)] = run
+    connection, _ = _connection(_runtime())
+    expires_at = datetime.now(UTC) + timedelta(hours=2)
+    service = _service(session, _port(expires_at=expires_at))
+    before = datetime.now(UTC)
+
+    frame = await service.dispatch_run_lease(connection, run_id=run.id)
+
+    sent_deadline = datetime.fromisoformat(frame["payload"]["lease_expires_at"])
+    assert (
+        before
+        <= sent_deadline
+        <= datetime.now(UTC) + timedelta(seconds=DEFAULT_LEASE_TTL_SECONDS) + timedelta(seconds=2)
+    )
+    assert sent_deadline < expires_at
+
+
+async def test_b_t2_boundary_deadline_blocks_lease_and_creates_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fixed = datetime.now(UTC)
+    monkeypatch.setattr(gateway_module, "_now", lambda: fixed)
+    session = FakeSession()
+    run = _run()
+    session.objects[(Run, run.id)] = run
+    connection, sent = _connection(_runtime())
+    port = _port(expires_at=fixed)  # now == expires_at: not allowed
+    service = _service(session, port)
+
+    with pytest.raises(AppError) as excinfo:
+        await service.dispatch_run_lease(connection, run_id=run.id)
+
+    assert excinfo.value.code == "state_conflict"
+    assert run.status == RUN_STATUS_QUEUED
+    assert sent == []
+    assert not any(isinstance(o, GatewayCommand) for o in session.added)
+
+
+async def test_b_t2_lock_wait_crossing_the_deadline_refuses_before_writing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    deadline = datetime.now(UTC) + timedelta(seconds=5)
+    monkeypatch.setattr(gateway_module, "_now", lambda: deadline + timedelta(seconds=1))
+    session = FakeSession()
+    run = _run()
+    session.objects[(Run, run.id)] = run
+    connection, sent = _connection(_runtime())
+    service = _service(session, _port(expires_at=deadline))
+
+    with pytest.raises(AppError) as excinfo:
+        await service.dispatch_run_lease(connection, run_id=run.id)
+
+    assert excinfo.value.code == "state_conflict"
+    assert run.status == RUN_STATUS_QUEUED
+    assert sent == []
+    assert not any(isinstance(o, GatewayCommand) for o in session.added)
+
+
+async def test_b_t3_redispatched_lease_gets_a_new_lease_id() -> None:
+    session = FakeSession()
+    run = _run()
+    session.objects[(Run, run.id)] = run
+    connection, _ = _connection(_runtime())
+    service = _service(session, _port())
+    first = await service.dispatch_run_lease(connection, run_id=run.id)
+    run.status = RUN_STATUS_QUEUED  # explicit requeue by C
+    second = await service.dispatch_run_lease(connection, run_id=run.id)
+    assert first["payload"]["lease_id"] != second["payload"]["lease_id"]
+    assert first["command_id"] != second["command_id"]
+    assert run.lease_command_id == second["command_id"]
+
+
+# --- B-T2/T3: run.start_requested coordinator ---------------------------
+
+
+async def _lease(
+    run: Run, *, expires_in: timedelta = timedelta(minutes=10)
+) -> tuple[FakeSession, NodeConnection, list[dict[str, Any]], FakeWorkerAuthorizationPort]:
+    session = FakeSession()
+    run.lease_expires_at = datetime.now(UTC) + expires_in
+    session.objects[(Run, run.id)] = run
+    connection, _ = _connection(_runtime())
+    port = _port(expires_at=datetime.now(UTC) + timedelta(minutes=30))
+    await _service(session, port).dispatch_run_lease(connection, run_id=run.id)
+    return session, connection, [], port
+
+
+def _coordinator(
+    session: FakeSession,
+    port: FakeWorkerAuthorizationPort | None,
+    sent: list[tuple[str, dict[str, Any]]],
+    *,
+    now: Any = None,
+) -> WorkerStartCoordinator:
+    async def sender(runtime_id: str, frame: dict[str, Any]) -> None:
+        sent.append((runtime_id, frame))
+
+    kwargs = {"now": now} if now is not None else {}
+    return WorkerStartCoordinator(_factory(session), port, sender, **kwargs)
+
+
+async def test_start_request_commits_grant_and_sends_after_commit() -> None:
+    run = _run()
+    session, connection, _, port = await _lease(run)
+    requests: list[tuple[str, dict[str, Any]]] = []
+    coordinator = _coordinator(session, port, requests)
+
+    await coordinator.handle_request(
+        connection.runtime.id,
+        worker_start_v1=True,
+        frame=_start_request(run),
+    )
+
+    assert len(port.assert_calls) == 2  # dispatch pre-check + start pre-check
+    assert len(port.run_started_calls) == 1
+    assert port.run_started_calls[0]["lease_expires_at"] == run.lease_expires_at
+    assert run.status == RUN_STATUS_RUNNING
+    assert run.started_at == port.consumed_at  # logical started_at == consumed_at
+    permit = cast(RunStartPermit, session.objects[(RunStartPermit, (run.id, run.lease_id))])
+    assert permit.status == PERMIT_STATUS_GRANTED
+    assert permit.grant_attempts == 1
+    assert permit.request_message_id == "req-1"
+    assert permit.grant_command_id
+    command = cast(GatewayCommand, session.objects[(GatewayCommand, permit.grant_command_id)])
+    assert command.command_type == "run.start_granted"
+    assert len(requests) == 1
+    runtime_id, frame = requests[0]
+    assert runtime_id == connection.runtime.id
+    assert frame["type"] == "run.start_granted"
+    assert frame["command_id"] == permit.grant_command_id
+    assert frame["correlation_id"] == "req-1"
+    assert set(frame["payload"].keys()) == {
+        "run_id",
+        "lease_id",
+        "runtime_id",
+        "grant_expires_at",
+    }
+    assert frame["payload"]["grant_expires_at"] == run.lease_expires_at.isoformat()
+    assert frame["payload"]["runtime_id"] == connection.runtime.id
+
+
+async def test_start_request_retry_is_idempotent_and_resends_within_limits() -> None:
+    current = [datetime.now(UTC)]
+
+    def now() -> datetime:
+        return current[0]
+
+    session, connection, _, port = await _lease(_run())
+    run = next(obj for (model, _key), obj in session.objects.items() if model is Run)
+    requests: list[tuple[str, dict[str, Any]]] = []
+    coordinator = _coordinator(session, port, requests, now=now)
+
+    await coordinator.handle_request(
+        connection.runtime.id, worker_start_v1=True, frame=_start_request(run)
+    )
+    assert len(requests) == 1
+    command_id = requests[0][1]["command_id"]
+    grant_expires = requests[0][1]["payload"]["grant_expires_at"]
+
+    # Immediate retry: existing grant is replayed only after the >=1s gap.
+    await coordinator.handle_request(
+        connection.runtime.id, worker_start_v1=True, frame=_start_request(run)
+    )
+    assert len(requests) == 1
+    assert len(port.run_started_calls) == 1
+
+    for _ in range(6):
+        current[0] += timedelta(seconds=2)
+        await coordinator.handle_request(
+            connection.runtime.id, worker_start_v1=True, frame=_start_request(run)
+        )
+    # Initial send + at most 3 resends = 4 attempts total, same permit.
+    assert len(requests) == 4
+    for _, frame in requests:
+        assert frame["command_id"] == command_id
+        assert frame["payload"]["grant_expires_at"] == grant_expires
+        assert frame["correlation_id"] == "req-1"
+    assert len(port.run_started_calls) == 1
+
+
+async def test_start_request_with_different_request_id_gets_request_conflict() -> None:
+    session, connection, _, port = await _lease(_run())
+    run = next(obj for (model, _key), obj in session.objects.items() if model is Run)
+    requests: list[tuple[str, dict[str, Any]]] = []
+    coordinator = _coordinator(session, port, requests)
+    await coordinator.handle_request(
+        connection.runtime.id, worker_start_v1=True, frame=_start_request(run, message_id="req-1")
+    )
+    await coordinator.handle_request(
+        connection.runtime.id,
+        worker_start_v1=True,
+        frame=_start_request(run, message_id="req-2"),
+    )
+    denied = requests[-1][1]
+    assert denied["type"] == "run.start_denied"
+    assert denied["command_id"] is None
+    assert denied["correlation_id"] == "req-2"
+    assert denied["payload"]["reason_code"] == DENY_REQUEST_CONFLICT
+    assert len(port.run_started_calls) == 1
+
+
+async def test_start_request_refusal_persists_one_denial_and_never_grants_later() -> None:
+    session, connection, _, port = await _lease(_run())
+    run = next(obj for (model, _key), obj in session.objects.items() if model is Run)
+    port.assert_error = DomainError("state_conflict", "authorization expired")
+    port.consume_error = DomainError("state_conflict", "must not be called")
+    requests: list[tuple[str, dict[str, Any]]] = []
+    coordinator = _coordinator(session, port, requests)
+
+    await coordinator.handle_request(
+        connection.runtime.id, worker_start_v1=True, frame=_start_request(run)
+    )
+
+    assert port.run_started_calls == []
+    assert run.status == RUN_STATUS_LEASED
+    permit = cast(RunStartPermit, session.objects[(RunStartPermit, (run.id, run.lease_id))])
+    assert permit.status == PERMIT_STATUS_DENIED
+    assert permit.deny_reason == DENY_AUTHORIZATION_INVALID
+    assert len(requests) == 1
+    _, frame = requests[0]
+    assert frame["type"] == "run.start_denied"
+    assert frame["command_id"] is None
+    assert frame["correlation_id"] == "req-1"
+    assert frame["payload"] == {
+        "run_id": run.id,
+        "lease_id": run.lease_id,
+        "reason_code": DENY_AUTHORIZATION_INVALID,
+    }
+
+    # A retried request replays the same denial and never consumes.
+    assert_calls_before = len(port.assert_calls)
+    await coordinator.handle_request(
+        connection.runtime.id, worker_start_v1=True, frame=_start_request(run)
+    )
+    assert len(port.assert_calls) == assert_calls_before
+    assert len(requests) == 2
+    assert requests[1][1]["type"] == "run.start_denied"
+    assert requests[1][1]["payload"]["reason_code"] == DENY_AUTHORIZATION_INVALID
+
+
+async def test_start_request_missing_port_denies_dependency_unavailable() -> None:
+    session, connection, _, _ = await _lease(_run())
+    run = next(obj for (model, _key), obj in session.objects.items() if model is Run)
+    requests: list[tuple[str, dict[str, Any]]] = []
+    coordinator = _coordinator(session, None, requests)
+
+    await coordinator.handle_request(
+        connection.runtime.id, worker_start_v1=True, frame=_start_request(run)
+    )
+    assert requests[0][1]["payload"]["reason_code"] == DENY_DEPENDENCY_UNAVAILABLE
+    assert run.status == RUN_STATUS_LEASED
+    permit = cast(RunStartPermit, session.objects[(RunStartPermit, (run.id, run.lease_id))])
+    assert permit.status == PERMIT_STATUS_DENIED
+
+
+async def test_start_request_after_lease_expiry_is_denied_lease_invalid() -> None:
+    future = datetime.now(UTC) + timedelta(minutes=5)
+    session, connection, _, port = await _lease(_run())
+    run = next(obj for (model, _key), obj in session.objects.items() if model is Run)
+    run.lease_expires_at = datetime.now(UTC) + timedelta(seconds=1)  # deadline crosses
+    requests: list[tuple[str, dict[str, Any]]] = []
+    coordinator = _coordinator(session, port, requests, now=lambda: future)
+
+    await coordinator.handle_request(
+        connection.runtime.id, worker_start_v1=True, frame=_start_request(run)
+    )
+    assert requests[0][1]["payload"]["reason_code"] == DENY_LEASE_INVALID
+    assert port.run_started_calls == []
+    assert run.status == RUN_STATUS_LEASED
+
+
+async def test_start_request_bad_frames_are_protocol_errors_without_side_effects() -> None:
+    session, connection, _, port = await _lease(_run())
+    run = next(obj for (model, _key), obj in session.objects.items() if model is Run)
+    requests: list[tuple[str, dict[str, Any]]] = []
+    coordinator = _coordinator(session, port, requests)
+
+    bad_frames: list[tuple[dict[str, Any], bool, str]] = [
+        (_start_request(run, payload={"run_id": run.id}), True, connection.runtime.id),
+        (_start_request(run, correlation_id="cmd-wrong"), True, connection.runtime.id),
+        (_start_request(run, correlation_id=None), True, connection.runtime.id),
+        (_start_request(run), False, connection.runtime.id),
+        (_start_request(run), True, "another-runtime"),
+    ]
+    bad_frames.append(
+        (
+            {**_start_request(run), "command_id": "cmd-x"},
+            True,
+            connection.runtime.id,
+        )
+    )
+    for frame, negotiated, runtime_id in bad_frames:
+        with pytest.raises(GatewayError):
+            await coordinator.handle_request(runtime_id, worker_start_v1=negotiated, frame=frame)
+    assert requests == []
+    assert len(port.assert_calls) == 1  # only the dispatch pre-check ran
+    assert port.run_started_calls == []
+    assert (RunStartPermit, (run.id, run.lease_id)) not in session.objects
+    assert run.status == RUN_STATUS_LEASED
+
+
+# --- B-T2: run.started is only an actual-start confirmation -------------
+
+
+async def test_worker_run_started_records_confirmation_once_without_touching_logic_start() -> None:
+    session = FakeSession()
+    runtime = _runtime()
+    logical_started = datetime.now(UTC) - timedelta(seconds=3)
+    run = _run(status=RUN_STATUS_RUNNING)
+    run.runtime_id = runtime.id
+    run.started_at = logical_started
+    permit = _permit(run, runtime)
+    session.objects[(Run, run.id)] = run
+    session.objects[(RunStartPermit, (run.id, run.lease_id))] = permit
+    connection, sent = _connection(runtime)
+    service = _service(session)
+
+    assert await service.handle_run_frame(connection, _confirmation_frame(run, permit)) is True
+    confirmed_at = permit.confirmed_at
+    assert confirmed_at is not None
+    assert run.started_at == logical_started  # never overwritten
+    assert run.status == RUN_STATUS_RUNNING
+
+    # Duplicate confirmation is idempotent: recorded once, no state change.
+    assert await service.handle_run_frame(connection, _confirmation_frame(run, permit)) is False
+    assert permit.confirmed_at == confirmed_at
+    assert sent == []
+
+
+async def test_worker_run_started_without_valid_grant_is_refused() -> None:
+    session = FakeSession()
+    runtime = _runtime()
+    run = _run(status=RUN_STATUS_RUNNING)
+    run.runtime_id = runtime.id
+    session.objects[(Run, run.id)] = run
+    connection, _ = _connection(runtime)
+    service = _service(session)
+
+    # no permit at all
+    with pytest.raises(AppError) as excinfo:
+        await service.handle_run_frame(
+            connection,
+            {
+                "protocol_version": 1,
+                "message_id": "m1",
+                "type": "run.started",
+                "command_id": None,
+                "correlation_id": "cmd-grant-x",
+                "payload": {"run_id": run.id, "lease_id": run.lease_id},
+            },
+        )
+    assert excinfo.value.status_code == 409
+
+    # permit exists but correlation is not the grant command id
+    permit = _permit(run, runtime)
+    session.objects[(RunStartPermit, (run.id, run.lease_id))] = permit
+    with pytest.raises(AppError) as excinfo:
+        await service.handle_run_frame(
+            connection, _confirmation_frame(run, permit, correlation_id="cmd-other")
+        )
+    assert excinfo.value.status_code == 409
+    assert permit.confirmed_at is None
+
+    # leased worker cannot confirm before the logical start committed
+    leased = _run(status=RUN_STATUS_LEASED)
+    leased.runtime_id = runtime.id
+    leased_permit = _permit(leased, runtime)
+    session.objects[(Run, leased.id)] = leased
+    session.objects[(RunStartPermit, (leased.id, leased.lease_id))] = leased_permit
+    with pytest.raises(AppError):
+        await service.handle_run_frame(connection, _confirmation_frame(leased, leased_permit))
+
+
+async def test_worker_run_started_requires_negotiated_connection() -> None:
+    session = FakeSession()
+    runtime = _runtime()
+    run = _run(status=RUN_STATUS_RUNNING)
+    run.runtime_id = runtime.id
+    permit = _permit(run, runtime)
+    session.objects[(Run, run.id)] = run
+    session.objects[(RunStartPermit, (run.id, run.lease_id))] = permit
+    connection, _ = _connection(runtime, worker_start_v1=False)
+    service = _service(session)
+    with pytest.raises(GatewayError, match="worker_start_v1"):
+        await service.handle_run_frame(connection, _confirmation_frame(run, permit))
+    assert permit.confirmed_at is None
+
+
+async def test_worker_run_started_after_lost_does_not_resurrect() -> None:
+    session = FakeSession()
+    runtime = _runtime()
+    run = _run(status="lost")
+    run.runtime_id = runtime.id
+    run.failure_code = "start_unconfirmed"
+    permit = _permit(run, runtime, status="lost")
+    permit.status = "lost"
+    session.objects[(Run, run.id)] = run
+    session.objects[(RunStartPermit, (run.id, run.lease_id))] = permit
+    connection, _ = _connection(runtime)
+    service = _service(session)
+
+    with pytest.raises(AppError):
+        await service.handle_run_frame(connection, _confirmation_frame(run, permit))
+    assert run.status == "lost"
+    assert permit.confirmed_at is None
+
+
+async def test_worker_events_still_cannot_advance_granted_but_unstarted_state() -> None:
+    session = FakeSession()
+    runtime = _runtime()
+    run = _run(status=RUN_STATUS_LEASED)
+    run.runtime_id = runtime.id
+    session.objects[(Run, run.id)] = run
+    connection, _ = _connection(runtime)
+    service = _service(session)
+    with pytest.raises(AppError) as excinfo:
+        await service.handle_run_frame(
+            connection,
+            {
+                "type": "run.event",
+                "payload": {
+                    "run_id": run.id,
+                    "seq": 1,
+                    "type": "status",
+                    "occurred_at": "2026-12-31T10:00:00Z",
+                    "data": {"status": "running"},
+                },
+            },
+        )
+    assert excinfo.value.status_code == 409
+    assert run.status == RUN_STATUS_LEASED
