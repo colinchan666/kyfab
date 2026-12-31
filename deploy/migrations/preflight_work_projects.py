@@ -13,6 +13,7 @@ It is read-only and never deletes or rewrites data.
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 from pathlib import Path
 
@@ -22,6 +23,12 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kyfab.core.config import Settings, get_settings
 from kyfab.core.database import create_database
+from kyfab.modules.work.legacy_mapping import (
+    MAPPING_ENV_VAR,
+    LegacyMappingError,
+    load_legacy_mapping,
+    validate_mapping_against_db,
+)
 
 
 async def _table_exists(connection: AsyncConnection, qualified_name: str) -> bool:
@@ -31,6 +38,32 @@ async def _table_exists(connection: AsyncConnection, qualified_name: str) -> boo
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "apps/control-plane/migrations"
 PROJECT_FK_REVISION = "0012_work_projects_members"
+
+
+async def _mapping_covers_orphans(
+    connection: AsyncConnection,
+    mapping_path: str,
+    orphans: list[tuple[str, str]],
+) -> bool:
+    """Validate the reviewed legacy mapping before migration 0012 imports it."""
+
+    try:
+        mappings = load_legacy_mapping(mapping_path)
+
+        def _validate(sync_connection: object) -> None:
+            validate_mapping_against_db(  # type: ignore[arg-type]
+                sync_connection, mappings, orphans
+            )
+
+        await connection.run_sync(_validate)
+    except LegacyMappingError as exc:
+        print(f"preflight failed: invalid legacy project mapping: {exc}", file=sys.stderr)
+        return False
+    print(
+        "preflight passed: legacy project mapping covers "
+        f"{len(orphans)} legacy task project(s); migration 0012 will import them"
+    )
+    return True
 
 
 def crosses_project_fk(scripts: ScriptDirectory, revisions: list[str]) -> bool:
@@ -76,11 +109,27 @@ async def run_preflight(settings: Settings) -> int:
                 print("work.tasks is empty; preflight passed")
                 return 0
 
-            if not await _table_exists(connection, "work.projects"):
+            projects_exists = await _table_exists(connection, "work.projects")
+            mapping_path = os.environ.get(MAPPING_ENV_VAR)
+            if not projects_exists:
+                if mapping_path:
+                    rows = (
+                        await connection.execute(
+                            text(
+                                "SELECT DISTINCT enterprise_id::text, project_id::text "
+                                "FROM work.tasks ORDER BY 1, 2"
+                            )
+                        )
+                    ).all()
+                    orphans = [(str(row[0]), str(row[1])) for row in rows]
+                    if await _mapping_covers_orphans(connection, mapping_path, orphans):
+                        return 0
+                    return 1
                 print(
                     "preflight failed: work.tasks has "
                     f"{task_count} row(s) but work.projects does not exist. "
-                    "Stop and follow the reviewed legacy task mapping procedure.",
+                    "Stop and follow deploy/migrations/LEGACY_PROJECT_MAPPING.md "
+                    f"(set {MAPPING_ENV_VAR} to a reviewed mapping file).",
                     file=sys.stderr,
                 )
                 return 1
@@ -96,6 +145,21 @@ async def run_preflight(settings: Settings) -> int:
                 or 0
             )
             if orphan_count > 0:
+                if mapping_path:
+                    rows = (
+                        await connection.execute(
+                            text(
+                                "SELECT DISTINCT t.enterprise_id::text, t.project_id::text "
+                                "FROM work.tasks t "
+                                "LEFT JOIN work.projects p ON p.id = t.project_id "
+                                "WHERE p.id IS NULL ORDER BY 1, 2"
+                            )
+                        )
+                    ).all()
+                    orphans = [(str(row[0]), str(row[1])) for row in rows]
+                    if await _mapping_covers_orphans(connection, mapping_path, orphans):
+                        return 0
+                    return 1
                 print(
                     "preflight failed: "
                     f"{orphan_count} work.tasks row(s) have no matching work.projects row. "

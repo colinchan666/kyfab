@@ -29,6 +29,7 @@ from kyfab.core.errors import DomainError
 from kyfab.core.ids import new_id
 from kyfab.modules.iam.models import Enterprise, Team, TeamMembership, User
 from kyfab.modules.iam.service import AuthPrincipal
+from kyfab.modules.platform.envelope import build_domain_envelope
 from kyfab.modules.platform.models import AuditEvent, OutboxEvent
 from kyfab.modules.work.models import (
     Project,
@@ -2069,17 +2070,107 @@ def test_legacy_null_authorization_deadline_fails_closed() -> None:
 
 
 def test_submit_summary_maps_to_event_summary_field() -> None:
-    """M-04 / ADR 0006: summary uses TaskEventData.summary (1000), never reason."""
+    """M-04 / ADR 0006: 500/501/1000-char summaries map to TaskEventData.summary."""
 
     settings, data = _seed()
     fake, agents = _fake_with_agents(data, ("mgr", "admin1"))
     admin1 = _principal(data, "admin1")
     admin_actor = TaskActor("user", data["admin1_id"])
     human = TaskActor("user", data["member_id"])
-    summary = "S" * 1000
     try:
         project_id = asyncio.run(
             _create_svc_project(settings, data, fake, admin1, "M-04 summary event", agents["mgr"])
+        )
+
+        async def run() -> None:
+            db = create_database(settings)
+            try:
+                for length in (500, 501, 1000):
+                    summary = "S" * length
+                    # Command schema accepts the valid boundary; 1001 is invalid.
+                    _assert_schema(
+                        "TaskSubmitCommand",
+                        {"expected_version": 4, "summary": summary},
+                    )
+                    async with db.session_factory() as session:
+                        svc = TaskStateMachineService(session, PermissiveGuard())
+                        task = await svc.create_task(
+                            enterprise_id=data["enterprise_id"],
+                            project_id=project_id,
+                            title=f"Summary {length}",
+                            human_owner_id=data["member_id"],
+                            created_by=admin_actor,
+                        )
+                        task = await svc.offer_task(
+                            task_id=task.id,
+                            expected_version=task.state_version,
+                            actor=admin_actor,
+                            assignee_type="user",
+                            assignee_id=data["member_id"],
+                        )
+                        task = await svc.accept_task(
+                            task_id=task.id,
+                            expected_version=task.state_version,
+                            actor=human,
+                        )
+                        task = await svc.start_task(
+                            task_id=task.id,
+                            expected_version=task.state_version,
+                            actor=human,
+                        )
+                        task = await svc.submit_task(
+                            task_id=task.id,
+                            expected_version=task.state_version,
+                            actor=human,
+                            summary=summary,
+                        )
+                        await session.commit()
+                        task_id = task.id
+
+                    async with db.session_factory() as session:
+                        event = await session.scalar(
+                            select(OutboxEvent).where(
+                                OutboxEvent.aggregate_id == task_id,
+                                OutboxEvent.type == "task.submitted",
+                            )
+                        )
+                        assert event is not None
+                        envelope = build_domain_envelope(event)
+                        _assert_schema("DomainEventEnvelope", envelope)
+                        _assert_schema("TaskEventData", envelope["data"])
+                        assert envelope["data"]["summary"] == summary
+                        assert "reason" not in envelope["data"]
+                        assert envelope["data"] == event.payload
+                        assert envelope["actor"] == {"type": "user", "id": data["member_id"]}
+                        assert event.actor_type == "user"
+                        assert event.actor_id == data["member_id"]
+
+                _assert_schema("TaskSubmitCommand", {"expected_version": 1, "summary": "S" * 1000})
+                with pytest.raises(jsonschema.ValidationError):
+                    _assert_schema(
+                        "TaskSubmitCommand",
+                        {"expected_version": 1, "summary": "S" * 1001},
+                    )
+            finally:
+                await db.dispose()
+
+        asyncio.run(run())
+    finally:
+        _cleanup(settings, data)
+
+
+def test_accept_and_expire_offer_concurrent_single_outcome() -> None:
+    """M-01: concurrent accept vs expiry sweep produces one legal outcome/event set."""
+
+    settings, data = _seed()
+    fake, agents = _fake_with_agents(data, ("mgr", "admin1"))
+    admin1 = _principal(data, "admin1")
+    admin_actor = TaskActor("user", data["admin1_id"])
+    human_id = data["member_id"]
+    human_actor = TaskActor("user", human_id)
+    try:
+        project_id = asyncio.run(
+            _create_svc_project(settings, data, fake, admin1, "M-01 concurrent", agents["mgr"])
         )
 
         async def run() -> None:
@@ -2090,8 +2181,8 @@ def test_submit_summary_maps_to_event_summary_field() -> None:
                     task = await svc.create_task(
                         enterprise_id=data["enterprise_id"],
                         project_id=project_id,
-                        title="Summary 1000",
-                        human_owner_id=data["member_id"],
+                        title="Concurrent expire offer",
+                        human_owner_id=data["admin1_id"],
                         created_by=admin_actor,
                     )
                     task = await svc.offer_task(
@@ -2099,38 +2190,83 @@ def test_submit_summary_maps_to_event_summary_field() -> None:
                         expected_version=task.state_version,
                         actor=admin_actor,
                         assignee_type="user",
-                        assignee_id=data["member_id"],
+                        assignee_id=human_id,
                     )
-                    task = await svc.accept_task(
-                        task_id=task.id,
-                        expected_version=task.state_version,
-                        actor=human,
+                    acceptance = await session.scalar(
+                        select(TaskAcceptance).where(TaskAcceptance.task_id == task.id)
                     )
-                    task = await svc.start_task(
-                        task_id=task.id,
-                        expected_version=task.state_version,
-                        actor=human,
-                    )
-                    task = await svc.submit_task(
-                        task_id=task.id,
-                        expected_version=task.state_version,
-                        actor=human,
-                        summary=summary,
-                    )
+                    assert acceptance is not None
+                    past = datetime.now(UTC) - timedelta(seconds=1)
+                    acceptance.expires_at = past
+                    task.offer_expires_at = past
                     await session.commit()
                     task_id = task.id
 
+                async def _accept() -> str:
+                    async with db.session_factory() as session:
+                        try:
+                            await TaskStateMachineService(session, PermissiveGuard()).accept_task(
+                                task_id=task_id,
+                                expected_version=2,
+                                actor=human_actor,
+                            )
+                            await session.commit()
+                            return "accepted"
+                        except DomainError as exc:
+                            await session.rollback()
+                            return f"error:{exc.code}"
+
+                async def _expire() -> str:
+                    async with db.session_factory() as session:
+                        try:
+                            await TaskStateMachineService(session, PermissiveGuard()).expire_offer(
+                                task_id=task_id
+                            )
+                            await session.commit()
+                            return "expired"
+                        except DomainError as exc:
+                            await session.rollback()
+                            return f"error:{exc.code}"
+
+                results = await asyncio.wait_for(asyncio.gather(_accept(), _expire()), timeout=15)
+                assert "accepted" not in results
+                assert results.count("expired") == 1
+                assert sum(1 for result in results if result.startswith("error:")) == 1
+
                 async with db.session_factory() as session:
-                    event = await session.scalar(
-                        select(OutboxEvent).where(
-                            OutboxEvent.aggregate_id == task_id,
-                            OutboxEvent.type == "task.submitted",
+                    task = await session.get(Task, task_id)
+                    acceptance = await session.scalar(
+                        select(TaskAcceptance).where(TaskAcceptance.task_id == task_id)
+                    )
+                    assert task is not None and task.status == "open"
+                    assert task.assignee_type is None and task.assignee_id is None
+                    assert acceptance is not None and acceptance.status == "expired"
+                    accepted_count = await session.scalar(
+                        select(func.count())
+                        .select_from(TaskAcceptance)
+                        .where(
+                            TaskAcceptance.task_id == task_id,
+                            TaskAcceptance.status == "accepted",
                         )
                     )
-                    assert event is not None
-                    assert event.payload["summary"] == summary
-                    assert "reason" not in event.payload
-                    _assert_schema("TaskEventData", event.payload)
+                    assert accepted_count == 0
+                    auth_count = await session.scalar(
+                        select(func.count())
+                        .select_from(TaskExecutionAuthorization)
+                        .where(TaskExecutionAuthorization.task_id == task_id)
+                    )
+                    assert auth_count == 0
+                    events = list(
+                        await session.scalars(
+                            select(OutboxEvent).where(
+                                OutboxEvent.aggregate_id == task_id,
+                                OutboxEvent.type.in_(("task.offer_expired", "task.accepted")),
+                            )
+                        )
+                    )
+                    event_types = [event.type for event in events]
+                    assert event_types.count("task.offer_expired") == 1
+                    assert event_types.count("task.accepted") == 0
             finally:
                 await db.dispose()
 

@@ -1,0 +1,15 @@
+{
+  "projects": [
+    {
+      "project_id": "0193f60f-0600-7100-8000-000000000001",
+      "enterprise_id": "0193f60f-0600-7100-8000-000000000010",
+      "team_id": "0193f60f-0600-7100-8000-000000000020",
+      "owner_user_id": "0193f60f-0600-7100-8000-000000000030",
+      "name": "Legacy Project (C-01 tasks)",
+      "description": null,
+      "manager_agent_id": "0193f60f-0600-7100-8000-000000000040",
+      "manager_agent_version_id": "0193f60f-0600-7100-8000-000000000041",
+      "manager_binding_id": "0193f60f-0600-7100-8000-000000000042"
+    }
+  ]
+}
