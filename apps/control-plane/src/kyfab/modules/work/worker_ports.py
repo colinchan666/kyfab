@@ -57,6 +57,17 @@ class WorkerAuthorizationPort(Protocol):
         lease_expires_at: datetime,
     ) -> datetime: ...
 
+    async def fail_started_run(
+        self,
+        session: AsyncSession,
+        *,
+        enterprise_id: str,
+        project_id: str,
+        task_id: str,
+        authorization_id: str,
+        run_id: str,
+    ) -> None: ...
+
 
 @runtime_checkable
 class UnstartedRunPort(Protocol):
@@ -137,3 +148,26 @@ class TaskWorkerAuthorizationPort:
         if consumed_at is None:  # pragma: no cover - defensive invariant check
             raise RuntimeError("run start did not record consumed_at")
         return consumed_at
+
+    async def fail_started_run(
+        self,
+        session: AsyncSession,
+        *,
+        enterprise_id: str,
+        project_id: str,
+        task_id: str,
+        authorization_id: str,
+        run_id: str,
+    ) -> None:
+        """Exact consumed-current-round failure convergence (rev 2, C3)."""
+
+        from kyfab.modules.work.service import TaskStateMachineService
+
+        service = TaskStateMachineService(session, self._guard)
+        await service.fail_started_run(
+            enterprise_id=enterprise_id,
+            project_id=project_id,
+            task_id=task_id,
+            authorization_id=authorization_id,
+            run_id=run_id,
+        )

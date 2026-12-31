@@ -793,8 +793,102 @@ class TaskStateMachineService:
         self._emit(task, transitions, **data)
         return task
 
+    async def fail_started_run(
+        self,
+        *,
+        enterprise_id: str,
+        project_id: str,
+        task_id: str,
+        authorization_id: str,
+        run_id: str,
+    ) -> Task:
+        """Rev 2 / C3: converge a consumed current-round Run failure exactly.
+
+        The authorization stays consumed (version and consumed_at unchanged);
+        the current accepted acceptance is superseded, assignee cleared, task
+        returns to open with one ``task.execution_failed`` event linked to the
+        exact authorization/acceptance. Rejects old rounds and unconsumed
+        approvals without touching any state.
+        """
+
+        if not isinstance(run_id, str) or not run_id:
+            raise DomainError("validation_failed", "run_id is required")
+        authorization_task_id = await self._peek_authorization_task_id(authorization_id)
+        if authorization_task_id != task_id:
+            raise DomainError(
+                "state_conflict",
+                "The authorization does not belong to the requested task",
+            )
+        task = await self._require_task(task_id)
+        if task.enterprise_id != enterprise_id or task.project_id != project_id:
+            raise DomainError(
+                "state_conflict",
+                "The task context does not match the failure report",
+            )
+        await self._ensure_project_active(task.project_id)
+        authorization = await self._load_authorization(authorization_id)
+        if (
+            authorization.id != authorization_id
+            or authorization.task_id != task.id
+            or authorization.enterprise_id != enterprise_id
+            or authorization.project_id != project_id
+        ):
+            raise DomainError(
+                "state_conflict",
+                "The authorization context does not match the failure report",
+            )
+        if authorization.status != AUTHORIZATION_CONSUMED:
+            raise DomainError(
+                "state_conflict",
+                f"The authorization is not consumed (status: {authorization.status})",
+            )
+        if task.status != "in_progress":
+            raise DomainError(
+                "state_conflict",
+                f"The task is not in_progress (status: {task.status})",
+            )
+        # Validate the state-machine transition before mutating any state.
+        assert_command_allowed(task, "fail_execution")
+        acceptance = await self._load_current_acceptance(task)
+        if (
+            acceptance is None
+            or acceptance.status != ACCEPTANCE_ACCEPTED
+            or acceptance.id != authorization.acceptance_id
+            or acceptance.enterprise_id != enterprise_id
+            or acceptance.project_id != project_id
+            or acceptance.task_id != task.id
+        ):
+            raise DomainError(
+                "state_conflict",
+                "The current acceptance does not belong to this authorization",
+            )
+        if (
+            task.assignee_type != "agent"
+            or acceptance.actor_type != "agent"
+            or task.assignee_id != acceptance.actor_id
+            or authorization.worker_agent_id != task.assignee_id
+        ):
+            raise DomainError(
+                "state_conflict",
+                "The worker Agent does not match this execution round",
+            )
+        data: dict[str, Any] = {
+            "authorization_id": authorization.id,
+            "acceptance_id": authorization.acceptance_id,
+        }
+        if supersede_acceptance(acceptance):
+            data["acceptance_id"] = acceptance.id
+        self._clear_assignee(task)
+        transitions = apply_transitions(task, ("task.execution_failed",))
+        self._emit(task, transitions, **data)
+        return task
+
     async def fail_execution(self, *, task_id: str) -> Task:
-        """System transition: the worker Run failed or was lost."""
+        """System transition: the worker Run failed or was lost.
+
+        Legacy task-only failure helper; Gateway/Worker ports must use the
+        exact ``fail_started_run`` entry instead.
+        """
 
         task = await self._require_task(task_id)
         # The failure belongs to the current execution cycle: pick the
