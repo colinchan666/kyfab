@@ -8,6 +8,7 @@ roles land with C-02 (the real adapter wires A-05).
 import asyncio
 import os
 import uuid
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import delete, select
@@ -307,6 +308,7 @@ async def _run_agent_lifecycle(settings: Settings, enterprise_id: str, owner_id:
             service = TaskStateMachineService(session, PermissiveGuard())
             authorization = await service.get_current_authorization(task_id)
             assert authorization is not None
+            authorization_id = authorization.id
             task = await service.decide_authorization(
                 authorization_id=authorization.id,
                 expected_version=4,
@@ -321,8 +323,17 @@ async def _run_agent_lifecycle(settings: Settings, enterprise_id: str, owner_id:
 
         async with database.session_factory() as session:
             service = TaskStateMachineService(session, PermissiveGuard())
-            # A Run can only start against the approved authorization.
-            task = await service.run_started(task_id=task_id)
+            # A Run can only start against the exact approved authorization.
+            task = await service.run_started(
+                enterprise_id=enterprise_id,
+                project_id=project_id,
+                task_id=task_id,
+                authorization_id=authorization_id,
+                agent_id=worker_agent_id,
+                agent_version_id=new_id(),
+                run_id=new_id(),
+                lease_expires_at=datetime.now(UTC) + timedelta(seconds=60),
+            )
             await session.commit()
         assert task.status == "in_progress"
         async with database.session_factory() as session:
@@ -595,7 +606,16 @@ async def _run_two_execution_cycles(settings: Settings, enterprise_id: str, owne
             await session.commit()
         async with database.session_factory() as session:
             service = TaskStateMachineService(session, PermissiveGuard())
-            await service.run_started(task_id=task_id)
+            await service.run_started(
+                enterprise_id=enterprise_id,
+                project_id=project_id,
+                task_id=task_id,
+                authorization_id=authorization_id,
+                agent_id=worker_agent_id,
+                agent_version_id=new_id(),
+                run_id=new_id(),
+                lease_expires_at=datetime.now(UTC) + timedelta(seconds=60),
+            )
             await session.commit()
         async with database.session_factory() as session:
             authorization = await session.scalar(

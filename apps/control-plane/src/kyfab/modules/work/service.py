@@ -47,6 +47,7 @@ from kyfab.modules.work.state_machine import (
     decline_offer,
     supersede_acceptance,
 )
+from kyfab.modules.work.worker_ports import AuthorizationSnapshot, UnstartedRunPort
 
 TaskActorType = Literal["user", "agent", "system"]
 
@@ -104,9 +105,16 @@ class TaskGuard(Protocol):
 class TaskStateMachineService:
     """Use cases for the Task/Acceptance/Authorization state machine."""
 
-    def __init__(self, session: AsyncSession, guard: TaskGuard) -> None:
+    def __init__(
+        self,
+        session: AsyncSession,
+        guard: TaskGuard,
+        *,
+        unstarted_run_port: UnstartedRunPort | None = None,
+    ) -> None:
         self._session = session
         self._guard = guard
+        self._unstarted_run_port = unstarted_run_port
 
     # --- reads -------------------------------------------------------------
 
@@ -489,9 +497,11 @@ class TaskStateMachineService:
     async def expire_authorization(self, *, authorization_id: str) -> Task:
         """System transition: a pending or approved authorization passed its TTL.
 
-        state-machines.md §3.2 requires both pending and approved (not yet
-        consumed) authorizations to expire before the worker Run starts,
-        returning the task to open with a superseded acceptance.
+        H-01/C3: task -> authorization lock order; validate the current
+        acceptance belongs to this authorization, cancel matching unstarted
+        worker Runs through B's ``UnstartedRunPort`` in the same transaction,
+        then expire the authorization and return the task to open. Any
+        dependency/port failure leaves all state unchanged.
         """
 
         # Same task-first lock order as decide_authorization (see above).
@@ -508,14 +518,57 @@ class TaskStateMachineService:
         # Validate the task transition before mutating any state so a failed
         # expiry leaves authorization, acceptance and task untouched.
         assert_command_allowed(task, "expire_authorization")
+        acceptance = await self._load_current_acceptance(task)
+        if (
+            acceptance is None
+            or acceptance.status != ACCEPTANCE_ACCEPTED
+            or acceptance.id != authorization.acceptance_id
+            or acceptance.enterprise_id != authorization.enterprise_id
+            or acceptance.project_id != authorization.project_id
+            or acceptance.task_id != authorization.task_id
+        ):
+            raise DomainError(
+                "state_conflict",
+                "The current acceptance does not belong to this authorization",
+            )
+        if task.assignee_type != "agent" or task.assignee_id != authorization.worker_agent_id:
+            raise DomainError(
+                "state_conflict",
+                "The task assignee does not match this authorization",
+            )
+        port = self._unstarted_run_port
+        if port is None:
+            raise DomainError(
+                "dependency_unavailable",
+                "Unstarted run port is not configured",
+            )
+        try:
+            cancelled = await port.cancel_unstarted_runs(
+                self._session,
+                enterprise_id=authorization.enterprise_id,
+                project_id=authorization.project_id,
+                task_id=authorization.task_id,
+                authorization_id=authorization.id,
+            )
+        except DomainError:
+            raise
+        except Exception as exc:
+            raise DomainError(
+                "dependency_unavailable",
+                "Failed to cancel unstarted worker runs",
+            ) from exc
+        if isinstance(cancelled, bool) or not isinstance(cancelled, int) or cancelled < 0:
+            raise DomainError(
+                "dependency_unavailable",
+                "Unstarted run cancellation returned an invalid result",
+            )
         authorization.status = AUTHORIZATION_EXPIRED
         authorization.state_version += 1
-        acceptance = await self._load_current_acceptance(task)
         data: dict[str, Any] = {
             "authorization_id": authorization.id,
             "acceptance_id": authorization.acceptance_id,
         }
-        if acceptance is not None and supersede_acceptance(acceptance):
+        if supersede_acceptance(acceptance):
             data["acceptance_id"] = acceptance.id
         self._clear_assignee(task)
         transitions = apply_transitions(task, ("task.execution_authorization_expired",))
@@ -524,25 +577,155 @@ class TaskStateMachineService:
 
     # --- system transitions driven by worker Run outcomes (B consumes them) --
 
-    async def run_started(self, *, task_id: str) -> Task:
-        """System transition: the authorized worker Run started (consumes the approval).
+    async def _lock_startable_authorization(
+        self,
+        *,
+        enterprise_id: str,
+        project_id: str,
+        task_id: str,
+        authorization_id: str,
+        agent_id: str,
+        agent_version_id: str,
+    ) -> tuple[Task, TaskExecutionAuthorization, TaskAcceptance]:
+        """C1: lock Task -> specified Authorization and validate exact context."""
 
-        Rejects expired approvals at/after ``expires_at`` before mutating the
-        authorization or task; the authorization can then be expired by the
-        system sweep (``expire_authorization``).
-        """
-
-        task = await self._require_task(task_id)
-        await self._ensure_project_active(task.project_id)
-        authorization = await self._load_current_authorization(task)
-        if authorization is None or authorization.status != AUTHORIZATION_APPROVED:
+        authorization_task_id = await self._peek_authorization_task_id(authorization_id)
+        if authorization_task_id != task_id:
             raise DomainError(
                 "state_conflict",
-                "A worker Run can only start against an approved authorization",
+                "The authorization does not belong to the requested task",
             )
+        task = await self._require_task(task_id)
+        if task.enterprise_id != enterprise_id or task.project_id != project_id:
+            raise DomainError(
+                "state_conflict",
+                "The task context does not match the run request",
+            )
+        await self._ensure_project_active(task.project_id)
+        authorization = await self._load_authorization(authorization_id)
+        if (
+            authorization.id != authorization_id
+            or authorization.task_id != task.id
+            or authorization.enterprise_id != enterprise_id
+            or authorization.project_id != project_id
+        ):
+            raise DomainError(
+                "state_conflict",
+                "The authorization context does not match the run request",
+            )
+        if authorization.status != AUTHORIZATION_APPROVED:
+            raise DomainError(
+                "state_conflict",
+                f"The authorization is not approved (status: {authorization.status})",
+            )
+        # Reuse the state-machine guard: the task must be authorized.
+        assert_command_allowed(task, "run_started")
+        acceptance = await self._load_current_acceptance(task)
+        if acceptance is None or acceptance.status != ACCEPTANCE_ACCEPTED:
+            raise DomainError(
+                "state_conflict",
+                "The task has no accepted current assignment",
+            )
+        if (
+            acceptance.id != authorization.acceptance_id
+            or acceptance.enterprise_id != enterprise_id
+            or acceptance.project_id != project_id
+            or acceptance.task_id != task.id
+        ):
+            raise DomainError(
+                "state_conflict",
+                "The authorization acceptance does not match the current acceptance",
+            )
+        if (
+            task.assignee_type != "agent"
+            or task.assignee_id != agent_id
+            or acceptance.actor_type != "agent"
+            or acceptance.actor_id != agent_id
+            or authorization.worker_agent_id != agent_id
+        ):
+            raise DomainError(
+                "state_conflict",
+                "The worker Agent identity does not match the authorization",
+            )
+        if (
+            authorization.agent_version_id is not None
+            and authorization.agent_version_id != agent_version_id
+        ):
+            raise DomainError(
+                "state_conflict",
+                "The Agent version does not match the authorization",
+            )
+        return task, authorization, acceptance
+
+    async def assert_authorization_startable(
+        self,
+        *,
+        enterprise_id: str,
+        project_id: str,
+        task_id: str,
+        authorization_id: str,
+        agent_id: str,
+        agent_version_id: str,
+    ) -> AuthorizationSnapshot:
+        """C1 pre-start validation; locks/re-reads but never consumes or writes."""
+
+        _task, authorization, acceptance = await self._lock_startable_authorization(
+            enterprise_id=enterprise_id,
+            project_id=project_id,
+            task_id=task_id,
+            authorization_id=authorization_id,
+            agent_id=agent_id,
+            agent_version_id=agent_version_id,
+        )
         now = _utcnow()
         if _authorization_deadline_passed(authorization.expires_at, now):
             raise DomainError("state_conflict", "The authorization has expired")
+        assert authorization.expires_at is not None
+        return AuthorizationSnapshot(
+            authorization_id=authorization.id,
+            acceptance_id=acceptance.id,
+            expires_at=_as_utc(authorization.expires_at),
+        )
+
+    async def start_authorized_run(
+        self,
+        *,
+        enterprise_id: str,
+        project_id: str,
+        task_id: str,
+        authorization_id: str,
+        agent_id: str,
+        agent_version_id: str,
+        run_id: str,
+        lease_expires_at: datetime,
+    ) -> tuple[Task, TaskExecutionAuthorization]:
+        """C2: consume the exact approval after B holds the Run lock.
+
+        The UTC time is read inside this call (after the caller acquired the
+        Run lock); both the authorization deadline and the lease deadline must
+        be strictly in the future. ``run_id`` is the correlation identifier
+        for this matched Run and is not persisted as a new column/protocol field.
+        """
+
+        if not isinstance(run_id, str) or not run_id:
+            raise DomainError("validation_failed", "run_id is required")
+        if not isinstance(lease_expires_at, datetime):
+            raise DomainError("validation_failed", "lease_expires_at must be a datetime")
+        task, authorization, _acceptance = await self._lock_startable_authorization(
+            enterprise_id=enterprise_id,
+            project_id=project_id,
+            task_id=task_id,
+            authorization_id=authorization_id,
+            agent_id=agent_id,
+            agent_version_id=agent_version_id,
+        )
+        # Re-read UTC after Task/Authorization (and B's Run) locks are held.
+        now = _utcnow()
+        if _authorization_deadline_passed(authorization.expires_at, now):
+            raise DomainError("state_conflict", "The authorization has expired")
+        lease_deadline = _as_utc(lease_expires_at)
+        if now >= lease_deadline:
+            raise DomainError("state_conflict", "The worker lease has expired")
         # Validate the task transition before mutating authorization/task state.
         assert_command_allowed(task, "run_started")
         authorization.status = AUTHORIZATION_CONSUMED
@@ -550,6 +733,32 @@ class TaskStateMachineService:
         authorization.state_version += 1
         transitions = apply_transitions(task, ("task.started",))
         self._emit(task, transitions, authorization_id=authorization.id)
+        return task, authorization
+
+    async def run_started(
+        self,
+        *,
+        enterprise_id: str,
+        project_id: str,
+        task_id: str,
+        authorization_id: str,
+        agent_id: str,
+        agent_version_id: str,
+        run_id: str,
+        lease_expires_at: datetime,
+    ) -> Task:
+        """System transition: exact authorized worker Run started (C2 domain API)."""
+
+        task, _authorization = await self.start_authorized_run(
+            enterprise_id=enterprise_id,
+            project_id=project_id,
+            task_id=task_id,
+            authorization_id=authorization_id,
+            agent_id=agent_id,
+            agent_version_id=agent_version_id,
+            run_id=run_id,
+            lease_expires_at=lease_expires_at,
+        )
         return task
 
     async def run_submitted(self, *, task_id: str) -> Task:
@@ -782,3 +991,11 @@ def _authorization_deadline_passed(expires_at: datetime | None, now: datetime) -
     """
 
     return expires_at is None or expires_at <= now
+
+
+def _as_utc(value: datetime) -> datetime:
+    """Normalize a database/port datetime to timezone-aware UTC."""
+
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)

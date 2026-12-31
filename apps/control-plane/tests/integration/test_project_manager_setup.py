@@ -20,6 +20,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import delete, func, select, text
 from tests.integration.test_work_commands import PermissiveGuard
 from tests.manager_binding_fake import FakeManagerBindingPort
+from tests.worker_port_fakes import FakeUnstartedRunPort
 
 from kyfab.api.app import create_app
 from kyfab.api.dependencies import get_current_principal
@@ -170,6 +171,55 @@ def _cleanup(settings: Settings, data: dict[str, Any]) -> None:
             await database.dispose()
 
     asyncio.run(run())
+
+
+def _task_service(
+    session: Any,
+    *,
+    run_port: FakeUnstartedRunPort | None = None,
+) -> TaskStateMachineService:
+    return TaskStateMachineService(
+        session,
+        PermissiveGuard(),
+        unstarted_run_port=run_port if run_port is not None else FakeUnstartedRunPort(),
+    )
+
+
+async def _worker_start_kwargs(
+    session: Any,
+    task_id: str,
+    authorization_id: str | None = None,
+    *,
+    lease_expires_at: datetime | None = None,
+) -> dict[str, Any]:
+    """Build exact C2 context kwargs from persisted task/authorization rows."""
+
+    task = await session.get(Task, task_id)
+    assert task is not None
+    if authorization_id is not None:
+        auth = await session.get(TaskExecutionAuthorization, authorization_id)
+    else:
+        auth = await session.scalar(
+            select(TaskExecutionAuthorization).where(
+                TaskExecutionAuthorization.task_id == task_id,
+                TaskExecutionAuthorization.status == "approved",
+            )
+        )
+    assert auth is not None
+    return {
+        "enterprise_id": task.enterprise_id,
+        "project_id": task.project_id,
+        "task_id": task.id,
+        "authorization_id": auth.id,
+        "agent_id": auth.worker_agent_id,
+        "agent_version_id": (str(auth.agent_version_id) if auth.agent_version_id else new_id()),
+        "run_id": new_id(),
+        "lease_expires_at": (
+            lease_expires_at
+            if lease_expires_at is not None
+            else datetime.now(UTC) + timedelta(seconds=60)
+        ),
+    }
 
 
 def _fake_with_agents(
@@ -819,7 +869,7 @@ def test_expired_pending_authorization_cannot_be_decided_until_expired() -> None
                     task_row = await session.get(Task, task_id)
                     assert auth_row is not None and auth_row.status == "pending"
                     assert task_row is not None and task_row.status == "pending_authorization"
-                    await TaskStateMachineService(session, PermissiveGuard()).expire_authorization(
+                    await _task_service(session).expire_authorization(
                         authorization_id=auth_id,
                     )
                     await session.commit()
@@ -918,9 +968,9 @@ def test_expired_approved_authorization_cannot_run_and_expires_cleanly() -> None
                 # Before expiry, expire_authorization is rejected and mutates nothing.
                 async with db.session_factory() as session:
                     with pytest.raises(DomainError) as err:
-                        await TaskStateMachineService(
-                            session, PermissiveGuard()
-                        ).expire_authorization(authorization_id=auth_exp_id)
+                        await _task_service(session).expire_authorization(
+                            authorization_id=auth_exp_id
+                        )
                     assert err.value.code == "state_conflict"
                     await session.rollback()
 
@@ -939,10 +989,9 @@ def test_expired_approved_authorization_cannot_run_and_expires_cleanly() -> None
 
                 # run_started must reject the expired approval without side effects.
                 async with db.session_factory() as session:
+                    start_kwargs = await _worker_start_kwargs(session, exp_task_id, auth_exp_id)
                     with pytest.raises(DomainError) as err:
-                        await TaskStateMachineService(session, PermissiveGuard()).run_started(
-                            task_id=exp_task_id
-                        )
+                        await _task_service(session).run_started(**start_kwargs)
                     assert err.value.code == "state_conflict"
                     assert "expired" in err.value.message.lower()
                     await session.rollback()
@@ -966,10 +1015,19 @@ def test_expired_approved_authorization_cannot_run_and_expires_cleanly() -> None
 
                 # System sweep expires approved authorization; task returns to open.
                 async with db.session_factory() as session:
-                    task = await TaskStateMachineService(
-                        session, PermissiveGuard()
-                    ).expire_authorization(authorization_id=auth_exp_id)
+                    expired_port = FakeUnstartedRunPort()
+                    task = await _task_service(session, run_port=expired_port).expire_authorization(
+                        authorization_id=auth_exp_id
+                    )
                     assert task.status == "open"
+                    assert expired_port.calls == [
+                        {
+                            "enterprise_id": data["enterprise_id"],
+                            "project_id": project_id,
+                            "task_id": exp_task_id,
+                            "authorization_id": auth_exp_id,
+                        }
+                    ]
                     await session.commit()
 
                 async with db.session_factory() as session:
@@ -998,9 +1056,9 @@ def test_expired_approved_authorization_cannot_run_and_expires_cleanly() -> None
                 # Expiring an already-expired authorization is a conflict with no new event.
                 async with db.session_factory() as session:
                     with pytest.raises(DomainError) as err:
-                        await TaskStateMachineService(
-                            session, PermissiveGuard()
-                        ).expire_authorization(authorization_id=auth_exp_id)
+                        await _task_service(session).expire_authorization(
+                            authorization_id=auth_exp_id
+                        )
                     assert err.value.code == "state_conflict"
                     await session.rollback()
                 async with db.session_factory() as session:
@@ -1017,9 +1075,8 @@ def test_expired_approved_authorization_cannot_run_and_expires_cleanly() -> None
                 # A still-valid approval consumes exactly once; the consumed authorization
                 # can never be rewritten by the expiry sweep.
                 async with db.session_factory() as session:
-                    task = await TaskStateMachineService(session, PermissiveGuard()).run_started(
-                        task_id=ok_task_id
-                    )
+                    start_kwargs = await _worker_start_kwargs(session, ok_task_id, auth_ok_id)
+                    task = await _task_service(session).run_started(**start_kwargs)
                     assert task.status == "in_progress"
                     await session.commit()
                 async with db.session_factory() as session:
@@ -1028,9 +1085,9 @@ def test_expired_approved_authorization_cannot_run_and_expires_cleanly() -> None
                     assert auth.consumed_at is not None
                 async with db.session_factory() as session:
                     with pytest.raises(DomainError) as err:
-                        await TaskStateMachineService(
-                            session, PermissiveGuard()
-                        ).expire_authorization(authorization_id=auth_ok_id)
+                        await _task_service(session).expire_authorization(
+                            authorization_id=auth_ok_id
+                        )
                     assert err.value.code == "state_conflict"
                     await session.rollback()
                 async with db.session_factory() as session:
@@ -1061,9 +1118,9 @@ def test_expired_approved_authorization_cannot_run_and_expires_cleanly() -> None
                 async def _expire() -> str:
                     async with db.session_factory() as session:
                         try:
-                            await TaskStateMachineService(
-                                session, PermissiveGuard()
-                            ).expire_authorization(authorization_id=race_auth_id)
+                            await _task_service(session).expire_authorization(
+                                authorization_id=race_auth_id
+                            )
                             await session.commit()
                             return "expired"
                         except DomainError as exc:
@@ -1073,9 +1130,10 @@ def test_expired_approved_authorization_cannot_run_and_expires_cleanly() -> None
                 async def _start() -> str:
                     async with db.session_factory() as session:
                         try:
-                            await TaskStateMachineService(session, PermissiveGuard()).run_started(
-                                task_id=race_task_id
+                            start_kwargs = await _worker_start_kwargs(
+                                session, race_task_id, race_auth_id
                             )
+                            await _task_service(session).run_started(**start_kwargs)
                             await session.commit()
                             return "started"
                         except DomainError as exc:
@@ -2037,10 +2095,11 @@ def test_legacy_null_authorization_deadline_fails_closed() -> None:
 
                 # Legacy NULL approved authorization cannot be consumed by run start.
                 async with db.session_factory() as session:
+                    start_kwargs = await _worker_start_kwargs(
+                        session, approved_task_id, approved_auth_id
+                    )
                     with pytest.raises(DomainError) as err:
-                        await TaskStateMachineService(session, PermissiveGuard()).run_started(
-                            task_id=approved_task_id
-                        )
+                        await _task_service(session).run_started(**start_kwargs)
                     assert err.value.code == "state_conflict"
                     assert "expired" in err.value.message.lower()
                     await session.rollback()
@@ -2051,9 +2110,9 @@ def test_legacy_null_authorization_deadline_fails_closed() -> None:
                     (approved_auth_id, approved_task_id),
                 ):
                     async with db.session_factory() as session:
-                        task = await TaskStateMachineService(
-                            session, PermissiveGuard()
-                        ).expire_authorization(authorization_id=auth_id)
+                        task = await _task_service(session).expire_authorization(
+                            authorization_id=auth_id
+                        )
                         assert task.status == "open"
                         await session.commit()
                     async with db.session_factory() as session:

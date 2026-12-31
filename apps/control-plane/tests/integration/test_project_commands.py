@@ -10,6 +10,7 @@ import asyncio
 import json
 import os
 import uuid
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -1176,7 +1177,19 @@ def test_archived_project_rejects_all_task_command_entries() -> None:
                         decision="approve",
                     )
                 )
-                await _assert_rejected(service.run_started(task_id=t_agent_id))
+                assert agent.id is not None
+                await _assert_rejected(
+                    service.run_started(
+                        enterprise_id=data["enterprise_id"],
+                        project_id=project_id,
+                        task_id=t_agent_id,
+                        authorization_id=auth_id,
+                        agent_id=agent.id,
+                        agent_version_id=new_id(),
+                        run_id=new_id(),
+                        lease_expires_at=datetime.now(UTC) + timedelta(seconds=60),
+                    )
+                )
         finally:
             await database.dispose()
 
