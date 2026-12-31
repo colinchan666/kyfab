@@ -132,7 +132,25 @@
         "command_id",
         "status"
       ],
-      "description": "command.ack payload; the node acks each server command exactly\nonce. Duplicate command_ids must not re-execute side effects.\n",
+      "description": "command.ack acknowledges receipt, not actual execution. Match the\noriginal command_id and replay the same result without side effects.\n",
+      "if": {
+        "properties": {
+          "status": {
+            "const": "rejected"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "error_code"
+        ],
+        "properties": {
+          "error_code": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
       "properties": {
         "command_id": {
           "type": "string",
@@ -165,7 +183,7 @@
         "type",
         "payload"
       ],
-      "description": "Common frame envelope. The payload schema is selected by type\nfrom the Gateway*Payload schemas — machine-checked by the\nper-type carriers (GatewayFrame*Carrier), the same allOf\npattern RunEvent uses for (type, data); commands (run.lease,\nrun.cancel, tool_approval.decision, message.deliver)\nadditionally carry command_id (non-empty, minLength 1) and the\nnode must ack each command exactly once. Duplicate command_ids\nare treated idempotently within the node's command dedup\nretention window: 24 hours and at most 4096 distinct commands\n(per node process) within the window — replays within the\nwindow re-deliver the original ack and never re-execute side\neffects. The control plane must keep command ids unique across\nthe window and treat a replay beyond the window or capacity\nbound as it would a first delivery (reconcile via the node's\nrun_already_active guard).\n",
+      "description": "Common frame envelope. The payload schema is selected by type\nfrom the Gateway*Payload schemas — machine-checked by the\nper-type carriers (GatewayFrame*Carrier), the same allOf\npattern RunEvent uses for (type, data); commands (run.lease,\nrun.start_granted, run.cancel, tool_approval.decision, message.deliver)\nadditionally carry command_id (non-empty, minLength 1) and the\nnode must ack each command exactly once. Duplicate command_ids\nare treated idempotently within the node's command dedup\nretention window: 24 hours and at most 4096 distinct commands\n(per node process) within the window — replays within the\nwindow re-deliver the original ack and never re-execute side\neffects. The control plane must keep command ids unique across\nthe window. Worker start grants additionally require durable deduplication\nby (run_id, lease_id) across restarts. Never treat a replay as a new\nexecution, renew a grant, or reissue it on a different connection.\n",
       "properties": {
         "protocol_version": {
           "type": "integer",
@@ -219,6 +237,15 @@
             },
             {
               "$ref": "#/$defs/GatewayFrameNodeHeartbeatCarrier"
+            },
+            {
+              "$ref": "#/$defs/GatewayFrameRunStartRequestedCarrier"
+            },
+            {
+              "$ref": "#/$defs/GatewayFrameRunStartGrantedCarrier"
+            },
+            {
+              "$ref": "#/$defs/GatewayFrameRunStartDeniedCarrier"
             },
             {
               "$ref": "#/$defs/GatewayFrameRunStartedCarrier"
@@ -458,10 +485,14 @@
     "GatewayFrameRunLeaseCarrier": {
       "type": "object",
       "required": [
-        "type"
+        "type",
+        "command_id"
       ],
-      "description": "Carrier binding frame type=run.lease to its payload schema.",
+      "description": "The worker start request must reference this lease command_id.",
       "properties": {
+        "command_id": {
+          "$ref": "#/$defs/GatewayStartReference"
+        },
         "type": {
           "type": "string",
           "enum": [
@@ -473,18 +504,117 @@
         }
       }
     },
+    "GatewayFrameRunStartDeniedCarrier": {
+      "type": "object",
+      "required": [
+        "type",
+        "correlation_id",
+        "payload"
+      ],
+      "description": "Server response correlated to the request message_id; not a command, no ACK.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "run.start_denied"
+          ]
+        },
+        "protocol_version": {
+          "const": 1
+        },
+        "command_id": {
+          "type": "null"
+        },
+        "correlation_id": {
+          "$ref": "#/$defs/GatewayStartReference"
+        },
+        "payload": {
+          "$ref": "#/$defs/GatewayRunStartDenied"
+        }
+      }
+    },
+    "GatewayFrameRunStartGrantedCarrier": {
+      "type": "object",
+      "required": [
+        "type",
+        "command_id",
+        "correlation_id",
+        "payload"
+      ],
+      "description": "Server command. Its stable command_id identifies the grant; correlation_id is the request message_id.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "run.start_granted"
+          ]
+        },
+        "protocol_version": {
+          "const": 1
+        },
+        "command_id": {
+          "$ref": "#/$defs/GatewayStartReference"
+        },
+        "correlation_id": {
+          "$ref": "#/$defs/GatewayStartReference"
+        },
+        "payload": {
+          "$ref": "#/$defs/GatewayRunStartGranted"
+        }
+      }
+    },
+    "GatewayFrameRunStartRequestedCarrier": {
+      "type": "object",
+      "required": [
+        "type",
+        "correlation_id",
+        "payload"
+      ],
+      "description": "Node request. Correlate to the lease command_id and reuse the original message_id on retry.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "run.start_requested"
+          ]
+        },
+        "protocol_version": {
+          "const": 1
+        },
+        "command_id": {
+          "type": "null"
+        },
+        "correlation_id": {
+          "$ref": "#/$defs/GatewayStartReference"
+        },
+        "payload": {
+          "$ref": "#/$defs/GatewayRunStartRequested"
+        }
+      }
+    },
     "GatewayFrameRunStartedCarrier": {
       "type": "object",
       "required": [
         "type"
       ],
-      "description": "Carrier binding frame type=run.started to its payload schema.",
+      "description": "Worker confirmation requires the grant command_id as correlation_id. Scheduler starts have no grant.",
       "properties": {
         "type": {
           "type": "string",
           "enum": [
             "run.started"
           ]
+        },
+        "command_id": {
+          "type": "null"
+        },
+        "correlation_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 128
         },
         "payload": {
           "$ref": "#/$defs/GatewayRunStarted"
@@ -516,6 +646,9 @@
         "node.hello",
         "node.welcome",
         "node.heartbeat",
+        "run.start_requested",
+        "run.start_granted",
+        "run.start_denied",
         "run.started",
         "run.event",
         "run.completed",
@@ -619,6 +752,7 @@
         },
         "capabilities": {
           "type": "array",
+          "description": "Advertise worker_start_v1 on every connection to support Prepare → Grant. Advertisement alone does not enable worker leases.",
           "items": {
             "type": "string",
             "minLength": 1,
@@ -663,6 +797,11 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 86400
+        },
+        "worker_start_v1": {
+          "type": "boolean",
+          "const": true,
+          "description": "Echo only when negotiated for this connection. If absent neither side may dispatch or accept worker leases; scheduler is unaffected."
         }
       }
     },
@@ -873,7 +1012,41 @@
         "agent_version_id",
         "project_id"
       ],
-      "description": "run.lease payload; the only run start entry point. Worker leases\nmust carry a valid authorization_id; nodes reject leases without\none.\n",
+      "description": "Worker leases require negotiated worker_start_v1 and authorize only\nside-effect-free preparation. The lease deadline is capped by the\nauthorization deadline. A scheduler does not use the worker handshake.\n",
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "worker"
+            },
+            "task_id": {
+              "type": "string"
+            },
+            "authorization_id": {
+              "type": "string"
+            },
+            "lease_expires_at": {
+              "type": "string",
+              "pattern": "(Z|\\+00:00)$"
+            }
+          },
+          "required": [
+            "kind",
+            "task_id",
+            "authorization_id"
+          ]
+        },
+        {
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "const": "scheduler"
+            }
+          }
+        }
+      ],
       "properties": {
         "run_id": {
           "type": "string",
@@ -929,6 +1102,83 @@
         }
       }
     },
+    "GatewayRunStartDenied": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "run_id",
+        "lease_id",
+        "reason_code"
+      ],
+      "description": "A definitive refusal releases preparation without execution. Never deny an uncertain commit or reverse a committed grant.",
+      "properties": {
+        "run_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "lease_id": {
+          "$ref": "#/$defs/GatewayStartReference"
+        },
+        "reason_code": {
+          "type": "string",
+          "enum": [
+            "authorization_invalid",
+            "lease_invalid",
+            "run_not_startable",
+            "dependency_unavailable",
+            "request_conflict"
+          ]
+        }
+      }
+    },
+    "GatewayRunStartGranted": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "run_id",
+        "lease_id",
+        "runtime_id",
+        "grant_expires_at"
+      ],
+      "description": "Send only after committing the unique grant, logical Run start, task\ntransition and authorization consumption. ACK means receipt, not DSH\nexecution. Reject mismatched, withdrawn or expired grants before launch.\n",
+      "properties": {
+        "run_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "lease_id": {
+          "$ref": "#/$defs/GatewayStartReference"
+        },
+        "runtime_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "grant_expires_at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "(Z|\\+00:00)$",
+          "description": "Equal to the original lease_expires_at. Launch requires now strictly before this instant; retries never extend it."
+        }
+      }
+    },
+    "GatewayRunStartRequested": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "run_id",
+        "lease_id"
+      ],
+      "description": "Prepared worker requests a decision. The authenticated connection and stored Run determine the runtime, task, agent and authorization.",
+      "properties": {
+        "run_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "lease_id": {
+          "$ref": "#/$defs/GatewayStartReference"
+        }
+      }
+    },
     "GatewayRunStarted": {
       "type": "object",
       "additionalProperties": false,
@@ -936,7 +1186,7 @@
         "run_id",
         "lease_id"
       ],
-      "description": "run.started payload; the node confirms the DSH session began.",
+      "description": "Node confirms actual DSH startup. For workers this is evidence only, never permission to execute or consume an authorization.",
       "properties": {
         "run_id": {
           "type": "string",
@@ -948,6 +1198,11 @@
           "maxLength": 128
         }
       }
+    },
+    "GatewayStartReference": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
     },
     "GatewayToolApprovalDecision": {
       "type": "object",
@@ -1315,7 +1570,7 @@
     },
     "RunStatus": {
       "type": "string",
-      "description": "Terminal statuses never return to non-terminal; retries create new runs.",
+      "description": "A worker is leased while preparing without side effects. Running means\nthe start grant and authorization consumption committed atomically, not\nthat the node has already confirmed DSH execution. Terminal statuses\nnever return to non-terminal; retries create new runs.\n",
       "enum": [
         "queued",
         "leased",

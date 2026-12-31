@@ -6,10 +6,14 @@
     "GatewayFrameRunLeaseCarrier": {
       "type": "object",
       "required": [
-        "type"
+        "type",
+        "command_id"
       ],
-      "description": "Carrier binding frame type=run.lease to its payload schema.",
+      "description": "The worker start request must reference this lease command_id.",
       "properties": {
+        "command_id": {
+          "$ref": "#/$defs/GatewayStartReference"
+        },
         "type": {
           "type": "string",
           "enum": [
@@ -33,7 +37,41 @@
         "agent_version_id",
         "project_id"
       ],
-      "description": "run.lease payload; the only run start entry point. Worker leases\nmust carry a valid authorization_id; nodes reject leases without\none.\n",
+      "description": "Worker leases require negotiated worker_start_v1 and authorize only\nside-effect-free preparation. The lease deadline is capped by the\nauthorization deadline. A scheduler does not use the worker handshake.\n",
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "worker"
+            },
+            "task_id": {
+              "type": "string"
+            },
+            "authorization_id": {
+              "type": "string"
+            },
+            "lease_expires_at": {
+              "type": "string",
+              "pattern": "(Z|\\+00:00)$"
+            }
+          },
+          "required": [
+            "kind",
+            "task_id",
+            "authorization_id"
+          ]
+        },
+        {
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "const": "scheduler"
+            }
+          }
+        }
+      ],
       "properties": {
         "run_id": {
           "type": "string",
@@ -88,6 +126,11 @@
           "description": "Control-plane-assembled DSH session inputs (instructions, scope snapshot, tool policy)."
         }
       }
+    },
+    "GatewayStartReference": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
     },
     "RunKind": {
       "type": "string",

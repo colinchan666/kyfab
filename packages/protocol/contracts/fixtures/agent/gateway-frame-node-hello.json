@@ -13,7 +13,8 @@
       "shell",
       "git",
       "file",
-      "browser"
+      "browser",
+      "worker_start_v1"
     ],
     "max_concurrent_runs": 4,
     "active_run_ids": [

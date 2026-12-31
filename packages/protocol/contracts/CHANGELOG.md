@@ -50,3 +50,15 @@
   content, `$id` owner segment now `x/`; manifest records the single merged
   source. The merge is content-preserving — every path, schema, tag, and
   security scheme is byte-equivalent to the union of the three slices.
+
+## 0.1.0-w2-draft — 2026-12-31
+
+- H-01: worker leases now prepare only. Negotiate `worker_start_v1` on each
+  connection; add `run.start_requested`, `run.start_granted` and
+  `run.start_denied`. The node's `run.started` confirms actual execution,
+  distinct from the atomic domain transition at grant commit.
+- Add the directional AsyncAPI worker handshake, reusing the OpenAPI frame
+  schema. Ship the generated AsyncAPI and OpenAPI bundles together.
+- Breaking for legacy workers: isolate old dispatchers and drain leases
+  before enabling the handshake. Never fall back to lease-only execution.
+  Scheduler runs retain their existing startup behavior.

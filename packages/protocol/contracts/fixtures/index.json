@@ -311,6 +311,26 @@
       "file": "agent/gateway-frame-run-lease.json"
     },
     {
+      "name": "gateway-frame-run-start-requested",
+      "schema": "GatewayFrame",
+      "file": "agent/gateway-frame-run-start-requested.json"
+    },
+    {
+      "name": "gateway-frame-run-start-granted",
+      "schema": "GatewayFrame",
+      "file": "agent/gateway-frame-run-start-granted.json"
+    },
+    {
+      "name": "gateway-frame-run-start-denied",
+      "schema": "GatewayFrame",
+      "file": "agent/gateway-frame-run-start-denied.json"
+    },
+    {
+      "name": "gateway-frame-run-started",
+      "schema": "GatewayFrame",
+      "file": "agent/gateway-frame-run-started.json"
+    },
+    {
       "name": "gateway-run-started-payload",
       "schema": "GatewayRunStarted",
       "file": "agent/gateway-run-started-payload.json"

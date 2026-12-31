@@ -10,7 +10,25 @@
         "command_id",
         "status"
       ],
-      "description": "command.ack payload; the node acks each server command exactly\nonce. Duplicate command_ids must not re-execute side effects.\n",
+      "description": "command.ack acknowledges receipt, not actual execution. Match the\noriginal command_id and replay the same result without side effects.\n",
+      "if": {
+        "properties": {
+          "status": {
+            "const": "rejected"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "error_code"
+        ],
+        "properties": {
+          "error_code": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
       "properties": {
         "command_id": {
           "type": "string",
