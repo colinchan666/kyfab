@@ -188,7 +188,11 @@ export interface paths {
          * Update an enterprise user's role or status
          * @description Requires enterprise owner/admin. An enterprise must retain at least
          *     one active owner; a change that would remove the last active owner is
-         *     rejected with conflict. Idempotency-Key is required.
+         *     rejected with conflict. Disabling the last active project owner/admin
+         *     or an active manager binding owner returns 409 state_conflict with
+         *     details.blockers (project_id and reason). If the project guard cannot
+         *     verify the transition, return 503 dependency_unavailable without
+         *     changing the user. Idempotency-Key is required.
          */
         patch: operations["updateEnterpriseUser"];
         trace?: never;
@@ -2666,16 +2670,29 @@ export interface components {
         };
         /** @enum {string} */
         ProjectStatus: "active" | "archived";
+        /**
+         * @description Project settings object. Omitted properties remain unchanged on PATCH;
+         *     explicit null property values are rejected by strict schema validation.
+         *     TTL settings are bounded to 1 second through 30 days (2592000 seconds).
+         */
         ProjectSettings: {
-            /** @description Offer expiry for newly created offers. */
+            /** @description Offer expiry for newly created offers (1 second to 30 days). */
             offer_ttl_seconds?: number;
-            /** @description Decision window for pending execution authorizations. */
+            /**
+             * @description End-to-end validity window for an execution authorization (1 second
+             *     to 30 days). `expires_at` is fixed when the authorization request is
+             *     created: a pending authorization must be decided, and an approved
+             *     authorization must be consumed by worker Run start, before
+             *     `expires_at`. Approval does not extend or recompute `expires_at`;
+             *     pending or approved authorizations past `expires_at` expire and the
+             *     task returns to open.
+             */
             execution_authorization_ttl_seconds?: number;
             /** @description Active worker Run cap; the product rule is 1 per task. */
             max_active_worker_runs?: number;
             /** @description Whether worker Agent bindings may auto-accept offers. */
             auto_accept_allowed?: boolean;
-            /** @description Decision window for high-risk tool approvals. */
+            /** @description Decision window for high-risk tool approvals (1 second to 30 days). */
             tool_approval_ttl_seconds?: number;
         };
         Project: {
@@ -2872,6 +2889,7 @@ export interface components {
         };
         TaskSubmitCommand: {
             expected_version: number;
+            /** @description Submission summary; carried as TaskEventData.summary on task.submitted events. */
             summary?: string;
         };
         /** @enum {string} */
@@ -2961,8 +2979,15 @@ export interface components {
             budget: {
                 [key: string]: unknown;
             };
-            /** Format: date-time */
-            expires_at?: string | null;
+            /**
+             * Format: date-time
+             * @description Fixed end-to-end deadline for this authorization, set when the
+             *     request is created from execution_authorization_ttl_seconds (default 86400).
+             *     Pending must be decided and approved must be consumed by worker Run
+             *     start before this instant; approval never extends it. Expiry cancels
+             *     any matching queued or leased worker Run that has not started.
+             */
+            expires_at: string;
             /**
              * Format: uuid
              * @description Always a human; Agents never decide authorizations.
@@ -3071,7 +3096,10 @@ export interface components {
             assignee_id?: string | null;
             /** @enum {string|null} */
             decision?: "approve" | "reject" | "return" | null;
+            /** @description Reason for decline, cancel, or return events (never used for submission summaries). */
             reason?: string | null;
+            /** @description Submission summary copied from TaskSubmitCommand.summary on task.submitted; null or omitted on other events. */
+            summary?: string | null;
         };
         /** @enum {string} */
         KnowledgeSpaceOwnerType: "enterprise" | "team" | "user";
@@ -3626,6 +3654,7 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     listTeams: {

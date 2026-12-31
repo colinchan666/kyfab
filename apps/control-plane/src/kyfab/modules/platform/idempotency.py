@@ -30,10 +30,18 @@ class IdempotencyClaim:
 
 
 def request_fingerprint(payload: BaseModel | None = None) -> str:
-    """Hash the canonical JSON representation of a request payload."""
+    """Hash the canonical JSON representation of a request payload.
 
-    value: Any = payload.model_dump(mode="json") if payload is not None else None
-    encoded = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    Fields omitted from the request are excluded, while explicit ``null``
+    values remain in the canonical payload so they cannot collide with an
+    omitted field during idempotent replay checks.
+    """
+
+    if payload is None:
+        return hashlib.sha256(b"null").hexdigest()
+    value = payload.model_dump(mode="json", exclude_unset=True)
+    # Legacy hashes included defaults and cannot prove which fields were sent.
+    encoded = "v2:" + json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 

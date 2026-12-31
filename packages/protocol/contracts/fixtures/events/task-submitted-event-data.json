@@ -1,0 +1,8 @@
+{
+  "task_id": "0193f60f-0600-7400-8000-000000000001",
+  "project_id": "0193f60f-0600-7100-8000-000000000001",
+  "from_state": "in_progress",
+  "to_state": "in_review",
+  "state_version": 5,
+  "summary": "Implemented the settlement API and added regression tests."
+}

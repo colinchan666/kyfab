@@ -216,6 +216,11 @@
       "file": "events/task-event-data.json"
     },
     {
+      "name": "task-submitted-event-data",
+      "schema": "TaskEventData",
+      "file": "events/task-submitted-event-data.json"
+    },
+    {
       "name": "agent",
       "schema": "Agent",
       "file": "agent/agent.json"

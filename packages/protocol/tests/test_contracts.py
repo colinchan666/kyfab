@@ -22,6 +22,68 @@ def test_generated_a_contract_artifacts_are_current() -> None:
     assert result.returncode == 0, result.stderr or result.stdout
 
 
+def test_c02_c03_review_contract_decisions_are_locked() -> None:
+    openapi = json.loads((PROTOCOL_ROOT / "generated" / "openapi" / "openapi.json").read_text())
+    schemas = openapi["components"]["schemas"]
+
+    settings = schemas["ProjectSettings"]["properties"]
+    for field in (
+        "offer_ttl_seconds",
+        "execution_authorization_ttl_seconds",
+        "tool_approval_ttl_seconds",
+    ):
+        assert settings[field]["minimum"] == 1
+        assert settings[field]["maximum"] == 2_592_000
+        assert settings[field]["type"] == "integer"
+    assert "does not extend" in settings["execution_authorization_ttl_seconds"]["description"]
+
+    expires_description = schemas["TaskExecutionAuthorization"]["properties"]["expires_at"][
+        "description"
+    ]
+    assert "Fixed end-to-end deadline" in expires_description
+    user_patch = openapi["paths"]["/api/v1/enterprises/{enterprise_id}/users/{user_id}"]["patch"]
+    assert {"409", "503"} <= user_patch["responses"].keys()
+    auth_schema = json.loads(
+        (PROTOCOL_ROOT / "generated/json-schema/TaskExecutionAuthorization.schema.json").read_text()
+    )
+    auth = json.loads(
+        (PROTOCOL_ROOT / "contracts/fixtures/work/task-execution-authorizations.json").read_text()
+    )["items"][0]
+    validator = Draft202012Validator(auth_schema, format_checker=FormatChecker())
+    assert validator.is_valid(auth)
+    assert not validator.is_valid({**auth, "expires_at": None})
+    assert not validator.is_valid({k: v for k, v in auth.items() if k != "expires_at"})
+
+    task_data = schemas["TaskEventData"]["properties"]
+    assert task_data["reason"]["maxLength"] == 500
+    assert task_data["summary"]["maxLength"] == 1000
+    assert set(task_data["summary"]["type"]) == {"string", "null"}
+
+    settings_schema = json.loads(
+        (PROTOCOL_ROOT / "generated" / "json-schema" / "ProjectSettings.schema.json").read_text()
+    )
+    settings_validator = Draft202012Validator(settings_schema, format_checker=FormatChecker())
+    assert settings_validator.is_valid({"execution_authorization_ttl_seconds": 2_592_000})
+    assert not settings_validator.is_valid({"execution_authorization_ttl_seconds": 2_592_001})
+    assert not settings_validator.is_valid({"execution_authorization_ttl_seconds": None})
+    assert not settings_validator.is_valid({"offer_ttl_seconds": True})
+
+    task_data_schema = json.loads(
+        (PROTOCOL_ROOT / "generated" / "json-schema" / "TaskEventData.schema.json").read_text()
+    )
+    fixture = json.loads(
+        (
+            PROTOCOL_ROOT / "contracts" / "fixtures" / "events" / "task-submitted-event-data.json"
+        ).read_text()
+    )
+    task_data_validator = Draft202012Validator(task_data_schema, format_checker=FormatChecker())
+    assert task_data_validator.is_valid(fixture)
+    long_summary = {**fixture, "summary": "s" * 1000}
+    assert task_data_validator.is_valid(long_summary)
+    assert not task_data_validator.is_valid({**fixture, "summary": "s" * 1001})
+    assert not task_data_validator.is_valid({**fixture, "reason": "r" * 501})
+
+
 def test_a_contract_covers_the_implemented_auth_and_iam_surface() -> None:
     openapi = json.loads(
         (PROTOCOL_ROOT / "generated" / "openapi" / "openapi.json").read_text()

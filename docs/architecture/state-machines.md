@@ -45,7 +45,7 @@
 | `task.authorization_requested` | `accepted` | `pending_authorization` | 系统（在工作 Agent 受理时自动） | 创建 `TaskExecutionAuthorization(pending)`；任务人工责任人/项目管理员收到待办；不创建 Run |
 | `task.execution_authorized` | `pending_authorization` | `authorized` | 任务人工责任人、项目管理员 | 将授权记录从 pending 改为 approved，保存 scope/budget/approver；创建 worker Run；不等待 Run 调度开始 |
 | `task.execution_rejected` | `pending_authorization` | `open` | 任务人工责任人、项目管理员 | 授权改为 rejected；将当前 acceptance 置为 superseded；清除 assignee |
-| `task.execution_authorization_expired` | `pending_authorization` | `open` | 系统 | 未在 TTL 内确认；授权改为 expired；acceptance superseded |
+| `task.execution_authorization_expired` | `pending_authorization` 或 `authorized` | `open` | 系统 | 到期未决策或未启动；授权改为 expired；acceptance superseded；清除 assignee；取消对应未启动的 worker Run |
 | `task.started` | `accepted` | `in_progress` | 当前人工 assignee | 仅人工任务；Agent 任务不能走这个入口 |
 | `task.started` | `authorized` | `in_progress` | 系统（worker Run 开始） | 将授权改为 consumed；要求有且仅有一个匹配的 worker Run |
 | `task.execution_revoked` | `authorized` | `open` | 任务人工责任人、项目管理员 | 授权从 approved 改为 revoked；取消尚未开始的 worker Run；acceptance superseded |
@@ -127,7 +127,7 @@ open → offered → accepted → in_progress → in_review → done
 | `pending` | 工作 Agent 已受理，等待人工确认 |
 | `approved` | 人工已批准，已保存 scope/budget；等待 worker Run 启动 |
 | `rejected` | 人工拒绝 |
-| `expired` | 未在 TTL 内决策，或在启动前过期 |
+| `expired` | 在 `expires_at` 前未决策（pending），或在 `expires_at` 前未由 worker Run 启动（approved） |
 | `revoked` | 管理员/人工责任人撤销 |
 | `consumed` | worker Run 已开始，授权被一次性消耗 |
 
@@ -137,8 +137,11 @@ open → offered → accepted → in_progress → in_review → done
 - `approved` → `consumed`（worker Run 开始）/ `expired` / `revoked`。
 - `consumed` 不再被复用；新的执行必须创建新的授权记录。
 - 批准时必须保存范围快照：允许的仓库/分支、知识范围、工具类别、预算、超时、审批人。审批后不能静默扩大范围；扩张或新授权需要重新人工确认。
+- `expires_at` 在创建授权请求时按项目当前 `execution_authorization_ttl_seconds` 计算并固定；它是授权从 pending 决策到 approved 后 worker Run 启动的**同一绝对截止时间**。批准不延长、也不重算 `expires_at`。
+- `decide_authorization` 在 `now >= expires_at` 时拒绝 `pending` 决策；`run_started` 在 `now >= expires_at` 时拒绝消费 `approved` 授权并保持任务/授权不变，之后由 `expire_authorization` 置为 `expired`。
 - 撤销/过期只阻止尚未开始的 worker Run；已开始 Run 的撤销需要显式 cancel，并由控制面处理正在执行的副作用。
-- `pending`/`approved` 的授权过期由系统执行；任务回到 `open`，acceptance superseded。
+- `pending`/`approved` 的授权过期由系统执行；与启动消费串行化。过期先提交时将对应 `queued`/`leased` worker Run 置为 `cancelled`、撤回未启动租约，拒绝迟到的启动确认；任务回 `open`，清除 assignee，acceptance superseded。启动已消费的授权不能再过期。
+- `expires_at` 必填且非空，默认 TTL 为 86400 秒。历史空值不得视为无限期：上线前按创建时的有效 TTL 回填；无法还原的未消费授权禁止审批/启动，按到期处理并以 `created_at` 作为保守截止时间。历史终态记录不能凭空构造有效期，须完成数据核对后再切换契约。
 - 任何 Agent（包括调度 Agent）不能作为 `decided_by_user_id`。Agent 所有者若同时具备任务人工责任人/项目管理员身份，才可依该身份审批。
 
 ## 4. Run 状态机
@@ -164,7 +167,7 @@ queued/leased/running/waiting_approval → failed | cancelled | lost
 
 调度 Run 与工作 Run 共享状态机，但：
 
-- `worker` Run 必须有 `task_id` 和 `authorization_id`；授权必须 approved 或 approved→consumed。
+- `worker` Run 必须有 `task_id` 和 `authorization_id`；授权必须 approved 且未到 `expires_at`，并原子迁移为 consumed；过期授权不能被启动消费。
 - `scheduler` Run 必须绑定 active manager binding；没有任务执行授权，由项目管理员在项目级授予调度角色。scheduler Run 不推进 Task 状态。
 - scheduler Run 不能审批工作任务的执行授权。
 - 一个任务最多一个活跃 worker Run；scheduler Run 不计入这个限制。

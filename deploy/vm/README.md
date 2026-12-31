@@ -115,9 +115,14 @@ From the host:
 
 ```bash
 cd apps/control-plane
+uv run python ../../deploy/migrations/preflight_work_projects.py
 uv run alembic upgrade head
 curl http://127.0.0.1:8000/health/ready
 ```
+
+Before upgrading an existing database, follow the
+[control-plane migration runbook](../migrations/README.md) for revision
+inventory and the legacy-task preflight gate.
 
 The last command requires the API process to be running, for example:
 

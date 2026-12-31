@@ -13,7 +13,7 @@
 | `GET /api/v1/enterprises/{enterprise_id}` | 企业成员 | 读取当前企业的名称、状态、设置和时间戳 |
 | `PATCH /api/v1/enterprises/{enterprise_id}` | 企业 owner/admin | 修改企业 `name` 和完整 `settings`，需要 `Idempotency-Key` |
 | `GET /api/v1/enterprises/{enterprise_id}/users` | 企业成员 | 游标分页列出企业用户目录（含状态和角色） |
-| `PATCH /api/v1/enterprises/{enterprise_id}/users/{user_id}` | 企业 owner/admin | 修改企业用户角色/启用状态；必须保留至少一个 active owner，需要 `Idempotency-Key` |
+| `PATCH /api/v1/enterprises/{enterprise_id}/users/{user_id}` | 企业 owner/admin | 修改企业用户角色/启用状态；必须保留至少一个 active owner；禁用 active 用户前通过项目域用户停用守卫校验有效项目管理员/Manager Owner，需要 `Idempotency-Key` |
 | `GET /api/v1/enterprises/{enterprise_id}/teams` | 企业成员 | 游标分页列出企业团队 |
 | `POST /api/v1/enterprises/{enterprise_id}/teams` | 企业 owner/admin | 创建团队并自动把创建者设为团队 owner，需要 `Idempotency-Key` |
 | `PATCH /api/v1/teams/{team_id}` | 团队 owner/admin | 修改团队名称/状态，需要 `Idempotency-Key` |
@@ -75,6 +75,29 @@ A-04 写操作在同一事务内向 `platform.audit_events` 追加记录，`resu
 - `team.member_removed`
 
 幂等重放不会重复执行操作，也不会重复写审计记录。审计行通过已有 API 只读查询，没有修改/删除接口。
+
+## 用户禁用与跨模块有效管理员保护
+
+- **有效用户/有效项目管理员定义**：`iam.users.status == "active"` 是唯一标准。项目成员行仍存在但
+  对应用户为 `disabled` 时，该成员不计为有效项目 owner/admin；归档项目不参与禁用保护。
+- `PATCH /api/v1/enterprises/{enterprise_id}/users/{user_id}` 将 active 用户改为 `disabled` 前，
+  调用 A 在 `modules/iam/offboarding.py` 定义的事务性端口 `UserOffboardingGuard`：
+  `find_disable_blockers(session, *, enterprise_id, user_id)` 返回阻塞该用户的 active 项目列表
+  （`OffboardingBlocker(project_id, reason)`），原因包括最后一名有效项目 owner/admin 与仍为 active
+  manager binding 的所有者（未换绑）。存在任一阻塞时 IAM 返回 `409 state_conflict`，错误消息要求先
+  转交项目管理员或换绑 manager，`details.blockers` 列出 `project_id`/`reason`；用户状态不变。
+- 守卫未挂载或项目域返回依赖不可用时 fail-closed：禁用返回 `503 dependency_unavailable`，不能以
+  “无项目”放行。C 提供真实适配器，由应用装配层传入 `create_app(user_offboarding_guard=adapter)`。
+  未接入真实适配器、未完成联调前不得单独发布该禁用流程，禁止注入空实现。IAM 不直接查询 `work`/`agent` 表。
+- 共用调用方 `AsyncSession`，锁保持至事务结束。顺序：用户（按 ID 升序）→ 团队（如需）→ 项目
+  （按 ID 升序）→ 任务。IAM 锁定目标用户和企业 active owner（`FOR NO KEY UPDATE`），刷新状态，
+  先拦截最后一名企业 owner 的降级/禁用，再由适配器锁相关 active 项目并重新查询成员及绑定。
+- C 创建项目、增加成员、升为管理员或换绑 manager 前，先一次性调用
+  `kyfab.modules.iam.offboarding.lock_active_project_users(session, enterprise_id=..., user_ids=[...])`，
+  包含创建者及所有新责任人，使用 `FOR SHARE` 检查本企业 active 状态；不能在已持有项目锁后补锁用户。
+  若禁用先提交，等待方重查失败；若赋权先提交，禁用方在取得用户锁后才能扫描项目，能看到新职责。
+  纯移除、降权仍先锁项目，在锁内读取最新有效用户状态，不能再反向获取用户写锁。
+- 已为 disabled 或本次只修改 `enterprise_role` 时不触发项目停用守卫。
 
 ## 尚未纳入本切片
 

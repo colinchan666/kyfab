@@ -10,6 +10,7 @@ from kyfab.api.errors import AppError
 from kyfab.core.config import Settings
 from kyfab.core.health import HealthService
 from kyfab.core.infrastructure import Infrastructure
+from kyfab.modules.iam.offboarding import UserOffboardingGuard
 from kyfab.modules.iam.oidc import OIDCClient
 from kyfab.modules.iam.service import AuthPrincipal, AuthService
 
@@ -30,6 +31,12 @@ def get_oidc_client(request: Request) -> OIDCClient:
     """Return the app's configured OIDC client (network calls are lazy)."""
 
     return cast(OIDCClient, request.app.state.oidc_client)
+
+
+def get_user_offboarding_guard(request: Request) -> UserOffboardingGuard | None:
+    """Return the project-domain guard if the app attached one."""
+
+    return getattr(request.app.state, "user_offboarding_guard", None)
 
 
 async def get_db_session(request: Request) -> AsyncIterator[AsyncSession]:

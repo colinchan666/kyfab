@@ -19,10 +19,15 @@ from kyfab.core.config import Settings, get_settings
 from kyfab.core.health import build_health_service
 from kyfab.core.infrastructure import create_infrastructure
 from kyfab.core.logging import configure_logging
+from kyfab.modules.iam.offboarding import UserOffboardingGuard
 from kyfab.modules.iam.oidc import OIDCClient
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    *,
+    user_offboarding_guard: UserOffboardingGuard | None = None,
+) -> FastAPI:
     """Create a control-plane application instance."""
 
     resolved_settings = settings or get_settings()
@@ -53,6 +58,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=lifespan,
     )
     application.state.settings = resolved_settings
+    application.state.user_offboarding_guard = user_offboarding_guard
 
     application.middleware("http")(request_id_middleware)
     register_exception_handlers(application)
