@@ -28,12 +28,14 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kyfab.api.errors import AppError
+from kyfab.core.errors import DomainError
 from kyfab.core.ids import new_id
 from kyfab.modules.agent.models import (
     RUN_STATUS_CANCELLED,
     RUN_STATUS_COMPLETED,
     RUN_STATUS_FAILED,
     RUN_STATUS_LEASED,
+    RUN_STATUS_QUEUED,
     RUN_STATUS_RUNNING,
     RUN_STATUS_WAITING_APPROVAL,
     RUN_TERMINAL_STATUSES,
@@ -42,6 +44,7 @@ from kyfab.modules.agent.models import (
     RunEvent,
     Runtime,
 )
+from kyfab.modules.agent.ports import AuthorizationSnapshot, WorkerAuthorizationPort
 from kyfab.modules.iam.service_credentials import (
     RuntimeOwnerType,
     ServiceCredentialService,
@@ -116,9 +119,75 @@ class GatewayService:
     live socket (NodeConnection.send_json is injectable).
     """
 
-    def __init__(self, session: AsyncSession, credentials: ServiceCredentialService) -> None:
+    def __init__(
+        self,
+        session: AsyncSession,
+        credentials: ServiceCredentialService,
+        *,
+        authorizations: WorkerAuthorizationPort | None = None,
+    ) -> None:
         self._session = session
         self._credentials = credentials
+        # H-01: C-owned authorization checks. Missing port fails closed for
+        # worker flows (dependency_unavailable, 503); non-worker flows never
+        # touch it.
+        self._authorizations = authorizations
+
+    async def _assert_startable(self, run: Run) -> AuthorizationSnapshot:
+        """Ask C whether this run's worker authorization may still start."""
+
+        port = self._authorizations
+        if port is None:
+            raise _port_unavailable()
+        if not run.task_id or not run.authorization_id:
+            raise _authorization_conflict()
+        try:
+            snapshot = await port.assert_authorization_startable(
+                self._session,
+                enterprise_id=str(run.enterprise_id),
+                project_id=str(run.project_id),
+                task_id=str(run.task_id),
+                authorization_id=str(run.authorization_id),
+                agent_id=str(run.agent_id),
+                agent_version_id=str(run.agent_version_id),
+            )
+        except Exception as exc:  # noqa: BLE001 — port boundary: fail closed
+            raise _translate_port_error(exc) from exc
+        if (
+            not isinstance(snapshot, AuthorizationSnapshot)
+            or snapshot.authorization_id != str(run.authorization_id)
+            or not snapshot.acceptance_id
+            or _aware_utc(snapshot.expires_at) is None
+        ):
+            raise _port_unavailable()
+        return snapshot
+
+    async def _consume_run_started(self, run: Run) -> datetime:
+        """Ask C to re-verify and consume the authorization for a start."""
+
+        port = self._authorizations
+        if port is None:
+            raise _port_unavailable()
+        if not run.task_id or not run.authorization_id:
+            raise _authorization_conflict()
+        try:
+            consumed_at = await port.run_started(
+                self._session,
+                enterprise_id=str(run.enterprise_id),
+                project_id=str(run.project_id),
+                task_id=str(run.task_id),
+                authorization_id=str(run.authorization_id),
+                agent_id=str(run.agent_id),
+                agent_version_id=str(run.agent_version_id),
+                run_id=str(run.id),
+                lease_expires_at=run.lease_expires_at,
+            )
+        except Exception as exc:  # noqa: BLE001 — port boundary: fail closed
+            raise _translate_port_error(exc) from exc
+        normalized = _aware_utc(consumed_at)
+        if normalized is None:
+            raise _port_unavailable()
+        return normalized
 
     # ------------------------------------------------------------------
     # hello / welcome
@@ -283,16 +352,21 @@ class GatewayService:
         run_id: str,
         dsh_session_spec: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Dispatch the run.lease command for a queued run (at-most-once).
+        """Prepare the run.lease command for a queued run (at-most-once).
 
-        Test/driver entry (see module docstring): no public REST surface
-        creates runs; X-02's authorization chain does. The worker lease
-        requires the run to carry an authorization_id — zero
-        un-authorized runs is the X-02 acceptance bar and this guard
-        enforces it at dispatch time too. The DSH session spec (task
-        prompt, workspace, permission mode) comes from the run's
-        originator; the driver entry accepts it explicitly since the
-        smoke harness has no orchestration layer yet.
+        H-01 / B1: a worker lease is a *provisional* step. It only checks
+        that the authorization is still startable (through C's port,
+        without consuming it), locks Task -> Authorization -> Run in that
+        order, re-reads the Run under the lock and recomputes the lease
+        deadline from a fresh control-plane clock:
+
+            lease_expires_at = min(now + lease TTL, authorization.expires_at)
+
+        Re-dispatch always mints a new lease_id so an older lease can
+        never start the Run. The caller owns the transaction and MUST
+        commit before sending the returned frame; this method only
+        stages the Run update and the GatewayCommand row (no socket
+        send here), so a refused or failed transaction sends nothing.
         """
 
         run = await self._session.get(Run, run_id)
@@ -308,22 +382,110 @@ class GatewayService:
                 "run is terminal; refusing to lease",
                 status_code=409,
             )
-        if run.kind == "worker" and not run.authorization_id:
-            raise AppError(
-                "invalid_state",
-                "worker run lacks an execution authorization; refusing to lease",
-                status_code=409,
+        if run.kind == "worker":
+            return await self._dispatch_worker_lease(
+                connection,
+                run=run,
+                dsh_session_spec=dsh_session_spec,
             )
         if run.runtime_id is not None and str(run.runtime_id) != connection.runtime.id:
             raise AppError("invalid_state", "run is leased to another runtime", status_code=409)
         run.runtime_id = connection.runtime.id
         run.status = RUN_STATUS_LEASED
+        return await self._stage_lease_command(
+            connection,
+            run=run,
+            lease_expires_at=_now() + timedelta(seconds=DEFAULT_LEASE_TTL_SECONDS),
+            dsh_session_spec=dsh_session_spec,
+        )
+
+    async def _dispatch_worker_lease(
+        self,
+        connection: NodeConnection,
+        *,
+        run: Run,
+        dsh_session_spec: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        # Only a queued worker may be (re)dispatched; a leased/running
+        # worker already holds a lease, and terminal runs were refused.
+        if run.status != RUN_STATUS_QUEUED:
+            raise AppError(
+                "state_conflict",
+                "worker run is not queued; refusing to lease",
+                status_code=409,
+            )
+        if not run.task_id or not run.authorization_id:
+            raise AppError(
+                "state_conflict",
+                "worker run lacks a task or execution authorization; refusing to lease",
+                status_code=409,
+            )
+        if run.runtime_id is not None and str(run.runtime_id) != connection.runtime.id:
+            raise AppError("state_conflict", "run is leased to another runtime", status_code=409)
+
+        locator = _run_locator(run)
+        # Locks Task -> Authorization (C-owned) before locking the Run.
+        snapshot = await self._assert_startable(run)
+
+        locked = await self._lock_run(run.id)
+        if locked is None:
+            raise AppError("not_found", "run not found", status_code=404)
+        if _run_locator(locked) != locator or locked.status != RUN_STATUS_QUEUED:
+            raise AppError(
+                "state_conflict",
+                "run changed while acquiring locks; refusing to lease",
+                status_code=409,
+            )
+        if locked.runtime_id is not None and str(locked.runtime_id) != connection.runtime.id:
+            raise AppError("state_conflict", "run is leased to another runtime", status_code=409)
+        if snapshot.authorization_id != str(locked.authorization_id):
+            raise AppError(
+                "state_conflict",
+                "worker authorization changed while acquiring locks; refusing to lease",
+                status_code=409,
+            )
+
+        # Waiting for the locks may have crossed the authorization
+        # deadline: take a fresh control-plane UTC now before writing.
+        now = _now()
+        expires_at = _aware_utc(snapshot.expires_at)
+        if expires_at is None or now >= expires_at:
+            raise AppError(
+                "state_conflict",
+                "worker execution authorization has expired",
+                status_code=409,
+            )
+        lease_expires_at = min(
+            now + timedelta(seconds=DEFAULT_LEASE_TTL_SECONDS),
+            expires_at,
+        )
+        locked.runtime_id = connection.runtime.id
+        locked.status = RUN_STATUS_LEASED
+        return await self._stage_lease_command(
+            connection,
+            run=locked,
+            lease_expires_at=lease_expires_at,
+            dsh_session_spec=dsh_session_spec,
+        )
+
+    async def _stage_lease_command(
+        self,
+        connection: NodeConnection,
+        *,
+        run: Run,
+        lease_expires_at: datetime,
+        dsh_session_spec: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        """Stage the lease (new lease_id, deadline) and its command row."""
+
+        run.lease_id = _message_id("lease")
+        run.lease_expires_at = lease_expires_at
         command_id = _message_id("cmd")
         lease_payload: dict[str, Any] = {
             "run_id": str(run.id),
             "kind": run.kind,
             "lease_id": run.lease_id,
-            "lease_expires_at": _renew_lease(run).isoformat(),
+            "lease_expires_at": run.lease_expires_at.isoformat(),
             "project_id": str(run.project_id),
             "task_id": str(run.task_id) if run.task_id else None,
             "authorization_id": str(run.authorization_id) if run.authorization_id else None,
@@ -339,10 +501,18 @@ class GatewayService:
             runtime_id=connection.runtime.id,
             payload=lease_payload,
         )
-        frame = _command_frame("run.lease", command_id, lease_payload)
-        await connection.send_frame(frame)
         await self._session.flush()
-        return frame
+        return _command_frame("run.lease", command_id, lease_payload)
+
+    async def _lock_run(self, run_id: str) -> Run | None:
+        """Re-read a Run under SELECT ... FOR UPDATE, refreshing identity state."""
+
+        return await self._session.get(
+            Run,
+            run_id,
+            with_for_update=True,
+            populate_existing=True,
+        )
 
     async def dispatch_run_cancel(
         self,
@@ -467,14 +637,20 @@ class GatewayService:
             raise GatewayError("wrong_runtime", "run belongs to another runtime")
 
         if frame_type == "run.started":
-            # REV-06: a replayed run.started must not resurrect a
-            # terminal run — the terminal state is authoritative.
-            if run.status in RUN_TERMINAL_STATUSES:
-                return False
-            run.status = RUN_STATUS_RUNNING
-            run.started_at = run.started_at or _now()
-            await self._session.flush()
-            return True
+            return await self._handle_run_started(connection, run=run, payload=payload)
+
+        # Terminal runs are immutable: a late or replayed non-start frame
+        # must not rewrite the outcome or append events.
+        if run.status in RUN_TERMINAL_STATUSES:
+            return False
+        # H-01 / B2: a worker may only report progress/outcome after its
+        # leased -> running start was accepted (authorization consumed).
+        if run.kind == "worker" and run.status not in _WAITING_STATUSES:
+            raise AppError(
+                "state_conflict",
+                "worker run has not started; refusing run events",
+                status_code=409,
+            )
 
         seq = payload.get("seq")
         if not isinstance(seq, int):
@@ -514,6 +690,101 @@ class GatewayService:
                     if status == "waiting_approval"
                     else RUN_STATUS_RUNNING
                 )
+        await self._session.flush()
+        return True
+
+    async def _handle_run_started(
+        self,
+        connection: NodeConnection,
+        *,
+        run: Run,
+        payload: dict[str, Any],
+    ) -> bool:
+        """Confirm worker run start and consume the authorization atomically.
+
+        H-01 / B2: the start is accepted only for a worker whose Run is
+        bound to this connection's Runtime, is ``leased`` under the exact
+        current ``lease_id``, and whose authorization C re-verifies and
+        consumes in this same transaction. The caller commits; any
+        refusal raises and the caller rolls back, sending no permit.
+        """
+
+        if run.status in RUN_TERMINAL_STATUSES:
+            # REV-06: a replayed run.started must not resurrect a
+            # terminal run — the terminal state is authoritative.
+            return False
+        if run.kind != "worker":
+            run.status = RUN_STATUS_RUNNING
+            run.started_at = run.started_at or _now()
+            await self._session.flush()
+            return True
+        if run.started_at is not None:
+            # Already-processed start: replay (or any later duplicate)
+            # returns idempotently without a second consume.
+            return False
+        if run.status != RUN_STATUS_LEASED:
+            raise AppError(
+                "state_conflict",
+                "worker run is not leased; refusing to start",
+                status_code=409,
+            )
+        if run.runtime_id is None or str(run.runtime_id) != connection.runtime.id:
+            raise AppError(
+                "state_conflict",
+                "worker run is not bound to this runtime; refusing to start",
+                status_code=409,
+            )
+        if not run.task_id or not run.authorization_id:
+            raise AppError(
+                "state_conflict",
+                "worker run lacks a task or execution authorization; refusing to start",
+                status_code=409,
+            )
+        lease_id = payload.get("lease_id")
+        if not isinstance(lease_id, str) or not lease_id or lease_id != str(run.lease_id):
+            raise AppError(
+                "state_conflict",
+                "lease_id does not match the current lease; refusing to start",
+                status_code=409,
+            )
+
+        # The pre-read above only rejects obvious replays; it never
+        # authorizes a first start. Lock Task -> Authorization (C-owned),
+        # then re-read the Run FOR UPDATE and re-verify everything.
+        locator = _run_locator(run)
+        lease_before = (str(run.lease_id), run.lease_expires_at)
+        snapshot = await self._assert_startable(run)
+
+        locked = await self._lock_run(run.id)
+        if locked is None:
+            raise GatewayError("unknown_run", f"no such run {run.id}")
+        if (
+            _run_locator(locked) != locator
+            or locked.status != RUN_STATUS_LEASED
+            or locked.started_at is not None
+            or (str(locked.lease_id), locked.lease_expires_at) != lease_before
+            or locked.runtime_id is None
+            or str(locked.runtime_id) != connection.runtime.id
+        ):
+            raise AppError(
+                "state_conflict",
+                "run changed while acquiring locks; refusing to start",
+                status_code=409,
+            )
+        if snapshot.authorization_id != str(locked.authorization_id):
+            raise AppError(
+                "state_conflict",
+                "worker authorization changed while acquiring locks",
+                status_code=409,
+            )
+
+        # C checks the authorization deadline and lease_expires_at at one
+        # control-plane instant, writes Task/Authorization/Task Outbox and
+        # returns the consumed_at it persisted. B writes the same instant
+        # onto Run.started_at in this same transaction.
+        consumed_at = await self._consume_run_started(locked)
+        locked.status = RUN_STATUS_RUNNING
+        locked.started_at = consumed_at
         await self._session.flush()
         return True
 
@@ -557,11 +828,62 @@ class NodeAuth:
     issued_credential: Any | None
 
 
-def _renew_lease(run: Run) -> datetime:
-    """Extend the lease expiry on dispatch; TTL follows the contract."""
+def _aware_utc(value: Any) -> datetime | None:
+    """Return a timezone-aware UTC datetime, or None for an invalid value."""
 
-    run.lease_expires_at = _now() + timedelta(seconds=DEFAULT_LEASE_TTL_SECONDS)
-    return run.lease_expires_at
+    if not isinstance(value, datetime) or value.tzinfo is None:
+        return None
+    return value.astimezone(UTC)
+
+
+def _run_locator(run: Run) -> tuple[Any, ...]:
+    """Identity fields that must not change while locks are acquired."""
+
+    return (
+        str(run.enterprise_id),
+        str(run.project_id),
+        run.task_id,
+        run.agent_id,
+        run.agent_version_id,
+        run.kind,
+        run.runtime_id,
+        run.authorization_id,
+    )
+
+
+def _authorization_conflict() -> AppError:
+    return AppError(
+        "state_conflict",
+        "worker execution authorization is not startable",
+        status_code=409,
+    )
+
+
+def _port_unavailable() -> AppError:
+    return AppError(
+        "dependency_unavailable",
+        "worker authorization check is unavailable",
+        status_code=503,
+    )
+
+
+def _translate_port_error(exc: Exception) -> AppError:
+    """Map a port failure onto the shared refusal contract.
+
+    Business refusal -> 409 state_conflict; missing/broken dependency ->
+    503 dependency_unavailable. Never defaults to allow; never echoes
+    details that could leak another tenant's data.
+    """
+
+    if isinstance(exc, AppError):
+        if exc.code == "dependency_unavailable":
+            return exc
+        return _authorization_conflict()
+    if isinstance(exc, DomainError):
+        if exc.code == "dependency_unavailable":
+            return _port_unavailable()
+        return _authorization_conflict()
+    return _port_unavailable()
 
 
 def _parse_iso(value: str) -> datetime:

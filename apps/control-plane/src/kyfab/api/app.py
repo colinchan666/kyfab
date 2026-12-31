@@ -22,6 +22,9 @@ from kyfab.core.config import Settings, get_settings
 from kyfab.core.health import build_health_service
 from kyfab.core.infrastructure import create_infrastructure
 from kyfab.core.logging import configure_logging
+from kyfab.modules.agent.ports import WorkerAuthorizationPort
+from kyfab.modules.agent.registry import build_registry_notifier
+from kyfab.modules.agent.run_port import UnstartedRunAdapter
 from kyfab.modules.iam.offboarding import UserOffboardingGuard
 from kyfab.modules.iam.oidc import OIDCClient
 from kyfab.modules.work.offboarding import ProjectUserOffboardingGuard
@@ -31,8 +34,14 @@ def create_app(
     settings: Settings | None = None,
     *,
     user_offboarding_guard: UserOffboardingGuard | None = None,
+    worker_authorization_port: WorkerAuthorizationPort | None = None,
 ) -> FastAPI:
-    """Create a control-plane application instance."""
+    """Create a control-plane application instance.
+
+    ``worker_authorization_port`` is C's H-01 authorization port. Absent
+    (None), worker lease/start flows fail closed with 503
+    dependency_unavailable; non-worker flows are unaffected.
+    """
 
     resolved_settings = settings or get_settings()
     configure_logging(resolved_settings.log_level)
@@ -86,4 +95,11 @@ def create_app(
     application.include_router(agent_gateway_router, prefix=prefix)
     application.include_router(mcp_router, prefix=prefix)
     application.state.oidc_client = OIDCClient(resolved_settings)
+    # H-01 ports: C injects the authorization port at assembly; B's
+    # UnstartedRunPort adapter is exposed for C's expiry/revoke transaction
+    # and notifies the node only after the caller commits.
+    application.state.worker_authorization_port = worker_authorization_port
+    application.state.unstarted_run_port = UnstartedRunAdapter(
+        notify=build_registry_notifier(application)
+    )
     return application

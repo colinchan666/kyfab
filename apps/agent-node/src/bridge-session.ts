@@ -75,6 +75,39 @@ export interface BridgeCallbacks {
   onProtocolError?(message: string): void;
 }
 
+/**
+ * H-01 / B4: the control-plane execution-permit verifier. The existing
+ * protocol cannot prove a worker is permitted to execute before the
+ * driver starts (run.started is a "started" notification and
+ * command.ack is not a permit); X-01 must confirm the handshake frames
+ * before this verifier is backed by the wire. Until then production
+ * wiring leaves it unset and `requireExecutionPermit` rejects worker
+ * leases with `execution_permit_unavailable`.
+ */
+export interface ExecutionPermitContext {
+  runId: string;
+  leaseId: string;
+  /** Lease deadline in epoch milliseconds (already validated). */
+  expiresAtMs: number;
+  signal: AbortSignal;
+}
+
+export interface ExecutionPermitVerifier {
+  /** Resolve true only when a permit bound to run/lease arrived in time. */
+  waitForPermit(context: ExecutionPermitContext): Promise<boolean>;
+}
+
+export interface BridgeSessionOptions {
+  /** Injectable clock (epoch ms); defaults to Date.now. */
+  now?: () => number;
+  /**
+   * When true, a worker lease is not executed until an execution permit
+   * is granted (H-01 / B4). Scheduler leases are unaffected.
+   */
+  requireExecutionPermit?: boolean;
+  executionPermit?: ExecutionPermitVerifier | null;
+}
+
 export interface RunEventPayload {
   run_id: string;
   seq: number;
@@ -167,6 +200,19 @@ function commandIdOf(frame: GatewayFrame): string | null {
   return typeof id === "string" && id.length > 0 ? id : null;
 }
 
+/**
+ * Parse the contract `lease_expires_at` (format: date-time). Missing,
+ * non-string, or unparsable values are invalid; a valid value is epoch ms.
+ */
+function parseLeaseExpiry(value: unknown): number | null {
+  if (typeof value !== "string") return null;
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/.test(value)) {
+    return null;
+  }
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : null;
+}
+
 /** Contract maxLength for GatewayRunCancelled.reason. */
 const REASON_LIMIT = 500;
 
@@ -198,21 +244,52 @@ export class BridgeSession {
   private readonly deliveredMessages = new Map<string, A2AMessage>();
   /** message_id -> the command that delivered it (retention pruning). */
   private readonly messageCommandIds = new Map<string, string>();
+  /**
+   * H-01 / B4: withdrawal tombstones and lease generations.
+   * - withdrawnRuns: a run cancelled before it became active (e.g. the
+   *   control plane withdrew the lease before the node saw it); a late
+   *   lease for that run must never start the driver.
+   * - latestLeaseByRun: the last accepted lease generation per run; a
+   *   new command carrying the same lease_id again (stale replay) is
+   *   rejected instead of being executed a second time.
+   */
+  private readonly withdrawnRuns = new Set<string>();
+  private readonly latestLeaseByRun = new Map<string, string>();
+  /** run_id -> abort handle while waiting for an execution permit. */
+  private readonly pendingPermits = new Map<string, AbortController>();
+  private readonly now: () => number;
+  private readonly requireExecutionPermit: boolean;
+  private readonly executionPermit: ExecutionPermitVerifier | null;
 
   constructor(
     driver: RunDriver,
     callbacks: BridgeCallbacks,
     runTimeoutMs = 240_000,
     commandRetentionMs = COMMAND_RETENTION_MS,
+    options: BridgeSessionOptions = {},
   ) {
     this.driver = driver;
     this.callbacks = callbacks;
     this.runTimeoutMs = runTimeoutMs;
     this.commandRetentionMs = commandRetentionMs;
+    this.now = options.now ?? (() => Date.now());
+    this.requireExecutionPermit = options.requireExecutionPermit ?? false;
+    this.executionPermit = options.executionPermit ?? null;
   }
 
   get activeRunIds(): string[] {
     return [...this.activeRuns];
+  }
+
+  /**
+   * Transport-notified disconnect: abort every pending execution-permit
+   * wait so its slot is released and the driver is never invoked. A later
+   * permit answer (or replay of the same command) stays inert.
+   */
+  handleDisconnect(): void {
+    for (const abort of this.pendingPermits.values()) {
+      abort.abort();
+    }
   }
 
   /**
@@ -267,8 +344,37 @@ export class BridgeSession {
       return null;
     }
     const payload = lease.payload as unknown as RunLeasePayload;
-    if (payload.kind === "worker" && !payload.authorization_id) {
+    if (typeof payload.lease_id !== "string" || payload.lease_id.length === 0) {
+      return this.ackCommand(commandId, "rejected", "invalid_payload");
+    }
+    if (payload.kind !== "worker") return null;
+    if (!payload.authorization_id) {
       return this.ackCommand(commandId, "rejected", "missing_authorization");
+    }
+    // H-01 / B4: a worker must carry a valid, unexpired lease deadline.
+    const expiresAtMs = parseLeaseExpiry(payload.lease_expires_at);
+    if (expiresAtMs === null) {
+      return this.ackCommand(commandId, "rejected", "invalid_lease_expiry");
+    }
+    if (this.now() >= expiresAtMs) {
+      return this.ackCommand(commandId, "rejected", "lease_expired");
+    }
+    // A withdrawn run never executes, even if the lease arrives later.
+    if (typeof payload.run_id === "string" && this.withdrawnRuns.has(payload.run_id)) {
+      return this.ackCommand(commandId, "rejected", "lease_withdrawn");
+    }
+    // Lease generation guard: the same lease_id must never start twice
+    // (a new command id replaying an already-used lease generation).
+    // While the run is still active, handleLease's active-run guard owns
+    // the rejection (run_already_active); only after terminal does a
+    // repeated lease generation become a stale_lease refusal.
+    const seenLease = this.latestLeaseByRun.get(payload.run_id);
+    if (
+      seenLease !== undefined &&
+      seenLease === payload.lease_id &&
+      !this.activeRuns.has(payload.run_id)
+    ) {
+      return this.ackCommand(commandId, "rejected", "stale_lease");
     }
     return null;
   }
@@ -422,10 +528,94 @@ export class BridgeSession {
       );
       return;
     }
+    const isWorker = payload.kind === "worker";
+    if (isWorker && this.requireExecutionPermit && this.executionPermit === null) {
+      // H-01 / B4: no handshake-defined permit mechanism is wired, so an
+      // unpermitted real worker is not released to the driver.
+      this.callbacks.sendFrame(
+        this.ackCommand(commandId, "rejected", "execution_permit_unavailable"),
+      );
+      return;
+    }
     this.callbacks.sendFrame(this.ackCommand(commandId, "ok"));
     this.executedLeases.add(commandId);
     this.rememberCommand(commandId);
+    if (isWorker && this.requireExecutionPermit) {
+      await this.runWithExecutionPermit(
+        this.executionPermit as ExecutionPermitVerifier,
+        payload,
+        runSpec,
+      );
+      return;
+    }
+    this.latestLeaseByRun.set(payload.run_id, payload.lease_id);
     await this.startRun(payload.run_id, payload.lease_id, runSpec);
+  }
+
+  /**
+   * H-01 / B4: hold the run slot while waiting for the execution permit.
+   * Cancel, disconnect/timeout or lease expiry releases the slot without
+   * ever sending run.started or invoking the driver; a permit that
+   * arrives late (after cancel/expiry) is ignored.
+   */
+  private async runWithExecutionPermit(
+    verifier: ExecutionPermitVerifier,
+    payload: RunLeasePayload,
+    runSpec: DshRunSpec,
+  ): Promise<void> {
+    const expiresAtMs = parseLeaseExpiry(payload.lease_expires_at);
+    if (expiresAtMs === null) return;
+    this.activeRuns.add(payload.run_id);
+    const abort = new AbortController();
+    this.pendingPermits.set(payload.run_id, abort);
+    let started = false;
+    try {
+      const granted = await this.waitForExecutionPermit(verifier, {
+        runId: payload.run_id,
+        leaseId: payload.lease_id,
+        expiresAtMs,
+        signal: abort.signal,
+      });
+      if (!granted || abort.signal.aborted || this.now() >= expiresAtMs) {
+        return;
+      }
+      if (this.withdrawnRuns.has(payload.run_id)) return;
+      this.latestLeaseByRun.set(payload.run_id, payload.lease_id);
+      started = true;
+      await this.startRun(payload.run_id, payload.lease_id, runSpec);
+    } finally {
+      this.pendingPermits.delete(payload.run_id);
+      if (!started) this.activeRuns.delete(payload.run_id);
+    }
+  }
+
+  private waitForExecutionPermit(
+    verifier: ExecutionPermitVerifier,
+    context: ExecutionPermitContext,
+  ): Promise<boolean> {
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const onAbort = () => finish(false);
+      const finish = (value: boolean) => {
+        if (settled) return;
+        settled = true;
+        if (timer !== undefined) clearTimeout(timer);
+        context.signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      };
+      const remaining = Math.max(0, context.expiresAtMs - this.now());
+      timer = setTimeout(() => finish(false), remaining);
+      if (context.signal.aborted) {
+        finish(false);
+        return;
+      }
+      context.signal.addEventListener("abort", onAbort, { once: true });
+      verifier.waitForPermit(context).then(
+        (granted) => finish(granted === true && this.now() < context.expiresAtMs),
+        () => finish(false),
+      );
+    });
   }
 
   /**
@@ -468,6 +658,11 @@ export class BridgeSession {
     }
     const runId = payload.run_id;
     if (runId === undefined || !this.activeRuns.has(runId)) {
+      // H-01 / B4: a cancel that overtakes its lease is still a
+      // withdrawal — remember it so a late lease never starts the driver.
+      if (typeof runId === "string" && runId.length > 0) {
+        this.withdrawnRuns.add(runId);
+      }
       this.callbacks.sendFrame(
         this.ackCommand(commandId, "rejected", "run_not_active"),
       );
@@ -480,6 +675,15 @@ export class BridgeSession {
     const reasonCode = typeof payload.reason_code === "string" ? payload.reason_code : null;
     const detail = typeof payload.detail === "string" ? payload.detail : null;
     this.cancelReasons.set(runId, detail !== null && reasonCode !== null ? `${reasonCode}: ${detail}` : (reasonCode ?? "unspecified"));
+    // While waiting for an execution permit the driver has not started:
+    // abort the wait (and withdraw the run) instead of cancelling a
+    // process that does not exist.
+    const pendingPermit = this.pendingPermits.get(runId);
+    if (pendingPermit !== undefined) {
+      this.withdrawnRuns.add(runId);
+      pendingPermit.abort();
+      return;
+    }
     await this.driver.cancel();
   }
 

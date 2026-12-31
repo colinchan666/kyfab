@@ -18,10 +18,13 @@ from uuid import uuid4
 import pytest
 
 import kyfab.modules.agent.gateway as gateway_module
+from kyfab.api.errors import AppError
 from kyfab.api.routes.agent_gateway import _FrameRateLimiter
 from kyfab.core.config import Settings
+from kyfab.core.errors import DomainError
 from kyfab.modules.agent import gateway as gw
 from kyfab.modules.agent.gateway import (
+    DEFAULT_LEASE_TTL_SECONDS,
     GatewayError,
     GatewayService,
     NodeConnection,
@@ -32,15 +35,18 @@ from kyfab.modules.agent.models import (
     RUN_STATUS_COMPLETED,
     RUN_STATUS_FAILED,
     RUN_STATUS_LEASED,
+    RUN_STATUS_QUEUED,
     RUN_STATUS_RUNNING,
     GatewayCommand,
     Run,
     RunEvent,
     Runtime,
 )
+from kyfab.modules.agent.ports import AuthorizationSnapshot, WorkerAuthorizationPort
 
 ENTERPRISE_ID = str(uuid4())
 PROJECT_ID = str(uuid4())
+TASK_ID = str(uuid4())
 AGENT_ID = str(uuid4())
 AGENT_VERSION_ID = str(uuid4())
 BINDING_ID = str(uuid4())
@@ -92,7 +98,7 @@ class FakeSession:
     async def commit(self) -> None:
         self.committed += 1
 
-    async def get(self, model: type, key: Any) -> Any:
+    async def get(self, model: type, key: Any, **_kwargs: Any) -> Any:
         if isinstance(key, tuple) and model is RunEvent:
             return self.objects.get((model, key))
         return self.objects.get((model, key))
@@ -141,12 +147,14 @@ def _run(
     *,
     kind: str = "worker",
     authorization_id: str | None = AUTHORIZATION_ID,
+    task_id: str | None = TASK_ID,
     status: str = "queued",
 ) -> Run:
     return Run(
         id=str(uuid4()),
         enterprise_id=ENTERPRISE_ID,
         project_id=PROJECT_ID,
+        task_id=task_id,
         agent_id=AGENT_ID,
         agent_version_id=AGENT_VERSION_ID,
         project_agent_binding_id=BINDING_ID,
@@ -156,6 +164,52 @@ def _run(
         lease_id=f"lease-{uuid4()}",
         lease_expires_at=datetime.now(UTC) + timedelta(minutes=10),
     )
+
+
+class FakeWorkerAuthorizationPort:
+    """H-01 fake C port: records calls and returns/raises as configured."""
+
+    def __init__(
+        self,
+        *,
+        expires_at: datetime | None = None,
+        assert_error: Exception | None = None,
+        consume_error: Exception | None = None,
+        consumed_at: datetime | None = None,
+        snapshot_overrides: dict[str, Any] | None = None,
+    ) -> None:
+        self.expires_at = expires_at or datetime.now(UTC) + timedelta(minutes=30)
+        self.assert_error = assert_error
+        self.consume_error = consume_error
+        self.consumed_at = consumed_at or datetime.now(UTC)
+        self.snapshot_overrides = snapshot_overrides or {}
+        self.assert_calls: list[dict[str, Any]] = []
+        self.run_started_calls: list[dict[str, Any]] = []
+
+    async def assert_authorization_startable(
+        self, _session: Any, **kwargs: Any
+    ) -> AuthorizationSnapshot:
+        self.assert_calls.append(kwargs)
+        if self.assert_error is not None:
+            raise self.assert_error
+        snapshot = AuthorizationSnapshot(
+            authorization_id=kwargs["authorization_id"],
+            acceptance_id="acceptance-1",
+            expires_at=self.expires_at,
+        )
+        for key, value in self.snapshot_overrides.items():
+            object.__setattr__(snapshot, key, value)
+        return snapshot
+
+    async def run_started(self, _session: Any, **kwargs: Any) -> datetime:
+        self.run_started_calls.append(kwargs)
+        if self.consume_error is not None:
+            raise self.consume_error
+        return self.consumed_at
+
+
+def _port(**kwargs: Any) -> FakeWorkerAuthorizationPort:
+    return FakeWorkerAuthorizationPort(**kwargs)
 
 
 def _connection(runtime: Runtime) -> tuple[NodeConnection, list[dict[str, Any]]]:
@@ -172,8 +226,16 @@ def _connection(runtime: Runtime) -> tuple[NodeConnection, list[dict[str, Any]]]
     return connection, sent
 
 
-def _service(session: FakeSession) -> GatewayService:
-    return GatewayService(session, FakeCredentials())  # type: ignore[arg-type]
+def _service(
+    session: FakeSession,
+    authorizations: WorkerAuthorizationPort | None = None,
+) -> GatewayService:
+    port = authorizations if authorizations is not None else FakeWorkerAuthorizationPort()
+    return GatewayService(
+        session,
+        FakeCredentials(),  # type: ignore[arg-type]
+        authorizations=port,
+    )
 
 
 # ----------------------------------------------------------------------
@@ -328,7 +390,7 @@ async def test_run_started_cannot_resurrect_a_terminal_run() -> None:
     assert run.status == "cancelled"
 
 
-async def test_lease_dispatch_sends_one_command_and_marks_leased() -> None:
+async def test_lease_dispatch_stages_one_command_without_sending() -> None:
     session = FakeSession()
     run = _run()
     session.objects[(Run, run.id)] = run
@@ -341,9 +403,12 @@ async def test_lease_dispatch_sends_one_command_and_marks_leased() -> None:
     assert frame["command_id"]
     assert frame["payload"]["run_id"] == run.id
     assert frame["payload"]["authorization_id"] == AUTHORIZATION_ID
+    assert frame["payload"]["lease_id"] == run.lease_id
     assert run.status == RUN_STATUS_LEASED
     assert run.runtime_id == runtime.id
-    assert len(sent) == 1
+    # H-01 / B1: the service only stages; the caller commits then sends.
+    assert sent == []
+    assert (GatewayCommand, frame["command_id"]) in session.objects
 
 
 async def test_lease_refuses_runs_leased_to_another_runtime() -> None:
@@ -373,7 +438,8 @@ async def test_run_started_event_and_terminal_frames_transition_state() -> None:
     runtime = _runtime()
     run.runtime_id = runtime.id
     connection, _sent = _connection(runtime)
-    service = _service(session)
+    port = _port()
+    service = _service(session, port)
 
     started = {
         "type": "run.started",
@@ -381,7 +447,8 @@ async def test_run_started_event_and_terminal_frames_transition_state() -> None:
     }
     assert await service.handle_run_frame(connection, started) is True
     assert run.status == RUN_STATUS_RUNNING
-    assert run.started_at is not None
+    assert run.started_at == port.consumed_at
+    assert len(port.run_started_calls) == 1
 
     event = {
         "type": "run.event",
@@ -609,3 +676,511 @@ async def test_hello_with_both_credentials_is_rejected() -> None:
             enterprise_id="",
             node_name="n",
         )
+
+
+# ----------------------------------------------------------------------
+# H-01 / B1-B2: worker start authorization (Fake WorkerAuthorizationPort)
+# ----------------------------------------------------------------------
+
+
+def _started_frame(run: Run, *, lease_id: Any = None, use_run_lease: bool = True) -> dict[str, Any]:
+    return {
+        "protocol_version": 1,
+        "message_id": "m-start",
+        "type": "run.started",
+        "command_id": None,
+        "correlation_id": None,
+        "payload": {
+            "run_id": run.id,
+            "lease_id": run.lease_id if use_run_lease else lease_id,
+        },
+    }
+
+
+def _leased_run(runtime: Runtime, **kwargs: Any) -> Run:
+    status = kwargs.pop("status", RUN_STATUS_LEASED)
+    run = _run(status=status, **kwargs)
+    run.runtime_id = runtime.id
+    return run
+
+
+# --- B-T1: allowed / refused / missing / non-worker ---------------------
+
+
+async def test_b_t1_worker_lease_calls_port_once_and_stages_without_send() -> None:
+    session = FakeSession()
+    run = _run()
+    session.objects[(Run, run.id)] = run
+    runtime = _runtime()
+    connection, sent = _connection(runtime)
+    port = _port()
+    service = _service(session, port)
+
+    frame = await service.dispatch_run_lease(connection, run_id=run.id)
+
+    assert len(port.assert_calls) == 1
+    assert port.assert_calls[0] == {
+        "enterprise_id": ENTERPRISE_ID,
+        "project_id": PROJECT_ID,
+        "task_id": TASK_ID,
+        "authorization_id": AUTHORIZATION_ID,
+        "agent_id": AGENT_ID,
+        "agent_version_id": AGENT_VERSION_ID,
+    }
+    assert len(port.run_started_calls) == 0  # B1 never consumes
+    assert run.status == RUN_STATUS_LEASED
+    assert frame["payload"]["lease_id"] == run.lease_id
+    assert sent == []  # frame is sent by the route only after commit
+    assert (GatewayCommand, frame["command_id"]) in session.objects
+
+
+async def test_b_t1_port_refusal_blocks_lease_without_mutation_or_command() -> None:
+    session = FakeSession()
+    run = _run()
+    original_lease = run.lease_id
+    session.objects[(Run, run.id)] = run
+    connection, sent = _connection(_runtime())
+    port = _port(assert_error=DomainError("state_conflict", "The authorization has expired"))
+    service = _service(session, port)
+
+    with pytest.raises(AppError) as excinfo:
+        await service.dispatch_run_lease(connection, run_id=run.id)
+
+    assert excinfo.value.code == "state_conflict"
+    assert excinfo.value.status_code == 409
+    assert len(port.assert_calls) == 1
+    assert run.status == RUN_STATUS_QUEUED
+    assert run.runtime_id is None
+    assert run.lease_id == original_lease
+    assert sent == []
+    assert not any(isinstance(o, GatewayCommand) for o in session.added)
+    assert not any(isinstance(k[0], type) and k[0] is GatewayCommand for k in session.objects)
+
+
+async def test_b_t1_missing_port_fails_closed_with_503() -> None:
+    session = FakeSession()
+    run = _run()
+    session.objects[(Run, run.id)] = run
+    connection, sent = _connection(_runtime())
+    service = GatewayService(
+        session,
+        FakeCredentials(),
+        authorizations=None,  # type: ignore[arg-type]
+    )
+
+    with pytest.raises(AppError) as excinfo:
+        await service.dispatch_run_lease(connection, run_id=run.id)
+
+    assert excinfo.value.code == "dependency_unavailable"
+    assert excinfo.value.status_code == 503
+    assert run.status == RUN_STATUS_QUEUED
+    assert run.runtime_id is None
+    assert sent == []
+    assert session.added == []
+
+
+async def test_b_t1_non_worker_lease_never_calls_the_authorization_port() -> None:
+    session = FakeSession()
+    run = _run(kind="scheduler", authorization_id=None, task_id=None)
+    session.objects[(Run, run.id)] = run
+    runtime = _runtime()
+    connection, sent = _connection(runtime)
+    port = _port()
+    service = _service(session, port)
+
+    frame = await service.dispatch_run_lease(connection, run_id=run.id)
+
+    assert port.assert_calls == []
+    assert port.run_started_calls == []
+    assert run.status == RUN_STATUS_LEASED
+    assert frame["payload"]["kind"] == "scheduler"
+    assert sent == []
+
+
+async def test_b_t1_worker_missing_task_or_authorization_is_refused_before_port() -> None:
+    for kwargs in ({"authorization_id": None}, {"task_id": None}):
+        session = FakeSession()
+        run = _run(**kwargs)
+        session.objects[(Run, run.id)] = run
+        connection, sent = _connection(_runtime())
+        port = _port()
+        service = _service(session, port)
+
+        with pytest.raises(AppError) as excinfo:
+            await service.dispatch_run_lease(connection, run_id=run.id)
+
+        assert excinfo.value.status_code == 409
+        assert port.assert_calls == []
+        assert run.status == RUN_STATUS_QUEUED
+        assert sent == []
+
+
+async def test_b_t1_port_unexpected_failures_map_to_dependency_unavailable() -> None:
+    for error in (RuntimeError("pool exhausted"), DomainError("dependency_unavailable", "down")):
+        session = FakeSession()
+        run = _run()
+        session.objects[(Run, run.id)] = run
+        connection, _ = _connection(_runtime())
+        service = _service(session, _port(assert_error=error))
+
+        with pytest.raises(AppError) as excinfo:
+            await service.dispatch_run_lease(connection, run_id=run.id)
+
+        assert excinfo.value.code == "dependency_unavailable"
+        assert excinfo.value.status_code == 503
+        assert run.status == RUN_STATUS_QUEUED
+
+
+# --- B-T2: deadlines ----------------------------------------------------
+
+
+async def test_b_t2_lease_deadline_is_capped_by_the_authorization_expiry() -> None:
+    session = FakeSession()
+    run = _run()
+    session.objects[(Run, run.id)] = run
+    connection, _ = _connection(_runtime())
+    expires_at = datetime.now(UTC) + timedelta(seconds=DEFAULT_LEASE_TTL_SECONDS / 2)
+    service = _service(session, _port(expires_at=expires_at))
+
+    frame = await service.dispatch_run_lease(connection, run_id=run.id)
+
+    sent_deadline = datetime.fromisoformat(frame["payload"]["lease_expires_at"])
+    assert sent_deadline == expires_at
+    assert run.lease_expires_at == expires_at
+    # The node and the DB see the exact same deadline.
+    assert sent_deadline == run.lease_expires_at
+
+
+async def test_b_t2_normal_ttl_applies_when_authorization_expires_later() -> None:
+    session = FakeSession()
+    run = _run()
+    session.objects[(Run, run.id)] = run
+    connection, _ = _connection(_runtime())
+    expires_at = datetime.now(UTC) + timedelta(hours=2)
+    service = _service(session, _port(expires_at=expires_at))
+    before = datetime.now(UTC)
+
+    frame = await service.dispatch_run_lease(connection, run_id=run.id)
+
+    sent_deadline = datetime.fromisoformat(frame["payload"]["lease_expires_at"])
+    assert (
+        before
+        <= sent_deadline
+        <= datetime.now(UTC) + timedelta(seconds=DEFAULT_LEASE_TTL_SECONDS) + timedelta(seconds=2)
+    )
+    assert sent_deadline < expires_at
+
+
+async def test_b_t2_boundary_deadline_blocks_lease_and_creates_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fixed = datetime.now(UTC)
+    monkeypatch.setattr(gateway_module, "_now", lambda: fixed)
+    session = FakeSession()
+    run = _run()
+    session.objects[(Run, run.id)] = run
+    connection, sent = _connection(_runtime())
+    port = _port(expires_at=fixed)  # now == expires_at: not allowed
+    service = _service(session, port)
+
+    with pytest.raises(AppError) as excinfo:
+        await service.dispatch_run_lease(connection, run_id=run.id)
+
+    assert excinfo.value.code == "state_conflict"
+    assert run.status == RUN_STATUS_QUEUED
+    assert sent == []
+    assert not any(isinstance(o, GatewayCommand) for o in session.added)
+
+
+async def test_b_t2_lock_wait_crossing_the_deadline_refuses_before_writing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    deadline = datetime.now(UTC) + timedelta(seconds=5)
+    monkeypatch.setattr(gateway_module, "_now", lambda: deadline + timedelta(seconds=1))
+    session = FakeSession()
+    run = _run()
+    session.objects[(Run, run.id)] = run
+    connection, sent = _connection(_runtime())
+    port = _port(expires_at=deadline)
+    service = _service(session, port)
+
+    with pytest.raises(AppError) as excinfo:
+        await service.dispatch_run_lease(connection, run_id=run.id)
+
+    assert excinfo.value.code == "state_conflict"
+    assert len(port.assert_calls) == 1
+    assert run.status == RUN_STATUS_QUEUED
+    assert run.lease_id != ""
+    assert sent == []
+    assert not any(isinstance(o, GatewayCommand) for o in session.added)
+
+
+async def test_b_t2_start_frame_after_authorization_expiry_rolls_back() -> None:
+    session = FakeSession()
+    runtime = _runtime()
+    run = _leased_run(runtime)
+    session.objects[(Run, run.id)] = run
+    connection, sent = _connection(runtime)
+    port = _port(consume_error=DomainError("state_conflict", "The authorization has expired"))
+    service = _service(session, port)
+
+    with pytest.raises(AppError) as excinfo:
+        await service.handle_run_frame(connection, _started_frame(run))
+
+    assert excinfo.value.code == "state_conflict"
+    assert run.status == RUN_STATUS_LEASED
+    assert run.started_at is None
+    assert len(port.run_started_calls) == 1
+    assert sent == []
+
+
+async def test_b_t2_run_started_passes_the_database_lease_deadline_to_c() -> None:
+    session = FakeSession()
+    runtime = _runtime()
+    run = _leased_run(runtime)
+    lease_deadline = datetime.now(UTC) + timedelta(seconds=45)
+    run.lease_expires_at = lease_deadline
+    session.objects[(Run, run.id)] = run
+    connection, _ = _connection(runtime)
+    port = _port()
+    service = _service(session, port)
+
+    assert await service.handle_run_frame(connection, _started_frame(run)) is True
+
+    call = port.run_started_calls[0]
+    assert call["run_id"] == run.id
+    assert call["lease_expires_at"] == run.lease_expires_at == lease_deadline
+    assert call["task_id"] == TASK_ID
+    assert call["authorization_id"] == AUTHORIZATION_ID
+    assert call["agent_id"] == AGENT_ID
+    assert call["agent_version_id"] == AGENT_VERSION_ID
+
+
+# --- B-T3: start confirmation guards -----------------------------------
+
+
+async def test_b_t3_start_requires_bound_runtime_and_exact_lease_id() -> None:
+    # runtime not bound yet
+    session = FakeSession()
+    runtime = _runtime()
+    run = _run(status=RUN_STATUS_LEASED)  # runtime_id None
+    session.objects[(Run, run.id)] = run
+    connection, _ = _connection(runtime)
+    port = _port()
+    service = _service(session, port)
+    with pytest.raises(AppError) as excinfo:
+        await service.handle_run_frame(connection, _started_frame(run))
+    assert excinfo.value.status_code == 409
+    assert port.assert_calls == []
+
+    # stale lease_id
+    session = FakeSession()
+    run = _leased_run(runtime)
+    session.objects[(Run, run.id)] = run
+    service = _service(session, port)
+    with pytest.raises(AppError) as excinfo:
+        await service.handle_run_frame(
+            connection, _started_frame(run, lease_id="lease-old", use_run_lease=False)
+        )
+    assert excinfo.value.status_code == 409
+    assert port.assert_calls == []
+    assert run.status == RUN_STATUS_LEASED
+
+    # missing lease_id
+    with pytest.raises(AppError):
+        await service.handle_run_frame(
+            connection, {"type": "run.started", "payload": {"run_id": run.id}}
+        )
+    assert port.assert_calls == []
+    assert run.status == RUN_STATUS_LEASED
+
+
+async def test_b_t3_wrong_runtime_on_start_is_still_a_gateway_error() -> None:
+    session = FakeSession()
+    run = _leased_run(_runtime())  # bound to someone else's runtime
+    session.objects[(Run, run.id)] = run
+    connection, _ = _connection(_runtime())
+    port = _port()
+    service = _service(session, port)
+
+    with pytest.raises(GatewayError, match="another runtime"):
+        await service.handle_run_frame(connection, _started_frame(run))
+    assert port.assert_calls == []
+
+
+async def test_b_t3_duplicate_start_consumes_once_and_terminal_replay_is_ignored() -> None:
+    session = FakeSession()
+    runtime = _runtime()
+    run = _leased_run(runtime)
+    session.objects[(Run, run.id)] = run
+    connection, _ = _connection(runtime)
+    consumed_at = datetime.now(UTC)
+    port = _port(consumed_at=consumed_at)
+    service = _service(session, port)
+
+    assert await service.handle_run_frame(connection, _started_frame(run)) is True
+    assert run.status == RUN_STATUS_RUNNING
+    assert run.started_at == consumed_at
+
+    # Replay of the same start: idempotent no-op, no second consume.
+    assert await service.handle_run_frame(connection, _started_frame(run)) is False
+    assert len(port.run_started_calls) == 1
+    assert run.started_at == consumed_at
+
+    # A terminal run never resurrects and never calls the port.
+    terminal = _leased_run(runtime, status=RUN_STATUS_CANCELLED)
+    session.objects[(Run, terminal.id)] = terminal
+    before = len(port.assert_calls)
+    assert await service.handle_run_frame(connection, _started_frame(terminal)) is False
+    assert terminal.status == RUN_STATUS_CANCELLED
+    assert len(port.assert_calls) == before
+
+
+async def test_b_t3_run_changed_under_lock_refuses_start() -> None:
+    session = FakeSession()
+    runtime = _runtime()
+    run = _leased_run(runtime)
+    session.objects[(Run, run.id)] = run
+
+    class MutatingPort(FakeWorkerAuthorizationPort):
+        async def assert_authorization_startable(
+            self, _session: Any, **kwargs: Any
+        ) -> AuthorizationSnapshot:
+            snapshot = await super().assert_authorization_startable(_session, **kwargs)
+            run.status = RUN_STATUS_CANCELLED  # races in between the lock reads
+            return snapshot
+
+    port = MutatingPort()
+    connection, _ = _connection(runtime)
+    service = _service(session, port)
+
+    with pytest.raises(AppError) as excinfo:
+        await service.handle_run_frame(connection, _started_frame(run))
+
+    assert excinfo.value.code == "state_conflict"
+    assert port.run_started_calls == []
+    assert run.started_at is None
+
+
+async def test_b_t3_events_cannot_advance_unstarted_or_terminal_workers() -> None:
+    session = FakeSession()
+    runtime = _runtime()
+    run = _leased_run(runtime)
+    session.objects[(Run, run.id)] = run
+    connection, _ = _connection(runtime)
+    service = _service(session)
+
+    for frame in (
+        {
+            "type": "run.event",
+            "payload": {
+                "run_id": run.id,
+                "seq": 1,
+                "type": "status",
+                "occurred_at": "2026-12-31T10:00:00Z",
+                "data": {"status": "running"},
+            },
+        },
+        {
+            "type": "run.completed",
+            "payload": {
+                "run_id": run.id,
+                "seq": 1,
+                "type": "completed",
+                "occurred_at": "2026-12-31T10:00:00Z",
+                "data": {},
+            },
+        },
+    ):
+        with pytest.raises(AppError) as excinfo:
+            await service.handle_run_frame(connection, frame)
+        assert excinfo.value.status_code == 409
+        assert run.status == RUN_STATUS_LEASED
+    assert not any(isinstance(o, RunEvent) for o in session.added)
+    assert session.objects.get((RunEvent, (run.id, 1))) is None
+
+    # Terminal runs are immutable against late frames.
+    terminal = _run(status=RUN_STATUS_CANCELLED)
+    terminal.runtime_id = runtime.id
+    session.objects[(Run, terminal.id)] = terminal
+    late = {
+        "type": "run.completed",
+        "payload": {
+            "run_id": terminal.id,
+            "seq": 1,
+            "type": "completed",
+            "occurred_at": "2026-12-31T10:00:00Z",
+            "data": {},
+        },
+    }
+    assert await service.handle_run_frame(connection, late) is False
+    assert terminal.status == RUN_STATUS_CANCELLED
+
+
+async def test_b_t3_redispatch_mints_new_lease_and_old_lease_cannot_start() -> None:
+    session = FakeSession()
+    run = _run()
+    session.objects[(Run, run.id)] = run
+    runtime = _runtime()
+    connection, _ = _connection(runtime)
+    port = _port()
+    service = _service(session, port)
+
+    first = await service.dispatch_run_lease(connection, run_id=run.id)
+    old_lease = first["payload"]["lease_id"]
+
+    # C's run.lease_requeued returns the same Run to queued before re-dispatch.
+    run.status = RUN_STATUS_QUEUED
+    second = await service.dispatch_run_lease(connection, run_id=run.id)
+    new_lease = second["payload"]["lease_id"]
+    assert new_lease != old_lease
+    assert run.lease_id == new_lease
+
+    # The old lease cannot start the new dispatch.
+    with pytest.raises(AppError) as excinfo:
+        await service.handle_run_frame(
+            connection, _started_frame(run, lease_id=old_lease, use_run_lease=False)
+        )
+    assert excinfo.value.code == "state_conflict"
+    assert run.status == RUN_STATUS_LEASED
+    assert port.run_started_calls == []
+
+    assert await service.handle_run_frame(connection, _started_frame(run)) is True
+    assert run.status == RUN_STATUS_RUNNING
+
+
+async def test_b_t3_non_queued_worker_is_not_released_again() -> None:
+    for status in (RUN_STATUS_LEASED, RUN_STATUS_RUNNING):
+        session = FakeSession()
+        run = _run(status=status)
+        session.objects[(Run, run.id)] = run
+        connection, sent = _connection(_runtime())
+        port = _port()
+        service = _service(session, port)
+
+        with pytest.raises(AppError) as excinfo:
+            await service.dispatch_run_lease(connection, run_id=run.id)
+
+        assert excinfo.value.code == "state_conflict"
+        assert port.assert_calls == []
+        assert sent == []
+        assert run.status == status
+
+
+async def test_b_t3_invalid_snapshot_fails_closed_with_503() -> None:
+    for overrides in (
+        {"authorization_id": str(uuid4())},
+        {"expires_at": datetime.now(UTC).replace(tzinfo=None)},
+    ):
+        session = FakeSession()
+        run = _run()
+        session.objects[(Run, run.id)] = run
+        connection, _ = _connection(_runtime())
+        service = _service(session, _port(snapshot_overrides=overrides))
+
+        with pytest.raises(AppError) as excinfo:
+            await service.dispatch_run_lease(connection, run_id=run.id)
+
+        assert excinfo.value.code == "dependency_unavailable"
+        assert excinfo.value.status_code == 503
+        assert run.status == RUN_STATUS_QUEUED

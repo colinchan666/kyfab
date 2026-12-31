@@ -41,6 +41,7 @@ function leaseFrame(
       run_id: "run-1",
       kind: "worker",
       lease_id: "lease-1",
+      lease_expires_at: new Date(Date.now() + 60_000).toISOString(),
       authorization_id: authorizationId,
       dsh_session_spec: {
         task,
@@ -716,4 +717,267 @@ test("the dedup capacity bound is contract-declared and only reached past 4096 c
     session.ackCommand("cmd-bulk-0", "ok"),
   );
   assert.equal(frames.length, 0, "acks are cached, not sent by ackCommand");
+});
+
+// ---------------------------------------------------------------------
+// H-01 / B4: worker start permission boundary at the node
+// ---------------------------------------------------------------------
+
+class CountingDriver extends FakeDriver {
+  calls = 0;
+  override async run(
+    spec: DshRunSpec,
+    callbacks: DriverCallbacks,
+    timeoutMs: number,
+  ): Promise<DshRunResult> {
+    this.calls += 1;
+    return super.run(spec, callbacks, timeoutMs);
+  }
+}
+
+function sessionWithOptions(
+  driver: RunDriver,
+  options: {
+    now?: () => number;
+    requireExecutionPermit?: boolean;
+    executionPermit?: { waitForPermit(ctx: { signal: AbortSignal }): Promise<boolean> } | null;
+  },
+) {
+  const frames: GatewayFrame[] = [];
+  const session = new BridgeSession(driver, { sendFrame: (f) => frames.push(f) }, 240_000, undefined, options);
+  return { session, frames };
+}
+
+function withLeasePayload(
+  lease: GatewayFrame,
+  patch: Record<string, unknown>,
+): GatewayFrame {
+  return { ...lease, payload: { ...(lease.payload as Record<string, unknown>), ...patch } };
+}
+
+function ackErrorCodes(frames: GatewayFrame[]): Array<string | null | undefined> {
+  return frames
+    .filter((f) => f.type === "command.ack")
+    .map((f) => (f.payload as Record<string, unknown>).error_code as string | null | undefined);
+}
+
+test("B-T4 worker lease without lease_expires_at never starts the driver", async () => {
+  const driver = new CountingDriver();
+  const { session, frames } = sessionWithOptions(driver, {});
+  const lease = leaseFrame("auth-1");
+  const payload = lease.payload as Record<string, unknown>;
+  delete payload.lease_expires_at;
+  await session.handleLease(lease);
+  assert.equal(driver.calls, 0);
+  assert.equal(driver.spec, null);
+  assert.ok(ackErrorCodes(frames).includes("invalid_lease_expiry"));
+  assert.equal(frames.filter((f) => f.type === "run.started").length, 0);
+});
+
+test("B-T4 worker lease with an unparsable lease_expires_at is rejected", async () => {
+  for (const bad of ["not-a-date", "2026-12-31", 123, null]) {
+    const driver = new CountingDriver();
+    const { session, frames } = sessionWithOptions(driver, {});
+    const lease = withLeasePayload(leaseFrame("auth-1"), { lease_expires_at: bad });
+    await session.handleLease(lease);
+    assert.equal(driver.calls, 0);
+    assert.ok(ackErrorCodes(frames).includes("invalid_lease_expiry"), `bad value ${String(bad)}`);
+  }
+});
+
+test("B-T4 expired and boundary leases are rejected before the driver", async () => {
+  const fixedNow = Date.parse("2026-12-31T12:00:00.000Z");
+  for (const expires of ["2026-12-31T11:59:59.000Z", "2026-12-31T12:00:00.000Z"]) {
+    const driver = new CountingDriver();
+    const { session, frames } = sessionWithOptions(driver, { now: () => fixedNow });
+    const lease = withLeasePayload(leaseFrame("auth-1"), { lease_expires_at: expires });
+    await session.handleLease(lease);
+    assert.equal(driver.calls, 0);
+    assert.equal(driver.spec, null);
+    assert.ok(ackErrorCodes(frames).includes("lease_expired"));
+    assert.equal(frames.filter((f) => f.type === "run.started").length, 0);
+  }
+});
+
+test("B-T4 a cancel that overtakes the lease withdraws the run", async () => {
+  const driver = new CountingDriver();
+  const { session, frames } = sessionWithOptions(driver, {});
+  await session.handleCancel({
+    protocol_version: 1,
+    message_id: "m-cancel-first",
+    type: "run.cancel",
+    command_id: "cmd-cancel-first",
+    correlation_id: null,
+    payload: { run_id: "run-1", reason_code: "authorization_withdrawn" },
+  });
+  assert.ok(ackErrorCodes(frames).includes("run_not_active"));
+  await session.handleLease(leaseFrame("auth-1"));
+  assert.equal(driver.calls, 0);
+  assert.equal(driver.spec, null);
+  assert.ok(ackErrorCodes(frames).includes("lease_withdrawn"));
+  assert.equal(frames.filter((f) => f.type === "run.started").length, 0);
+});
+
+test("B-T4 a stale lease generation cannot execute again; a new generation can", async () => {
+  const driver = new CountingDriver();
+  const { session, frames } = sessionWithOptions(driver, {});
+  await session.handleLease(leaseFrame("auth-1"));
+  assert.equal(driver.calls, 1);
+
+  // Same lease_id delivered under a new command_id after terminal: stale.
+  const stale = leaseFrame("auth-1");
+  (stale as { command_id?: string | null }).command_id = "cmd-2";
+  await session.handleLease(stale);
+  assert.equal(driver.calls, 1, "a stale lease generation must not re-run the driver");
+  assert.ok(ackErrorCodes(frames).includes("stale_lease"));
+
+  // A re-dispatch mints a new lease generation and is allowed.
+  const requeued = withLeasePayload(leaseFrame("auth-1"), { lease_id: "lease-2" });
+  (requeued as { command_id?: string | null }).command_id = "cmd-3";
+  await session.handleLease(requeued);
+  assert.equal(driver.calls, 2);
+});
+
+test("B-T4 without a permit verifier an unpermitted worker is refused", async () => {
+  const driver = new CountingDriver();
+  const { session, frames } = sessionWithOptions(driver, { requireExecutionPermit: true });
+  await session.handleLease(leaseFrame("auth-1"));
+  assert.equal(driver.calls, 0);
+  assert.equal(driver.spec, null);
+  assert.ok(ackErrorCodes(frames).includes("execution_permit_unavailable"));
+  assert.equal(frames.filter((f) => f.type === "run.started").length, 0);
+});
+
+test("B-T4 scheduler leases are unaffected by the worker permit gate", async () => {
+  const driver = new CountingDriver();
+  const { session } = sessionWithOptions(driver, { requireExecutionPermit: true });
+  const lease = leaseFrame(null);
+  (lease.payload as Record<string, unknown>).kind = "scheduler";
+  await session.handleLease(lease);
+  assert.equal(driver.calls, 1);
+  assert.notEqual(driver.spec, null);
+});
+
+test("B-T4 a granted permit executes exactly once; duplicates never re-run", async () => {
+  const driver = new CountingDriver();
+  let waits = 0;
+  const { session, frames } = sessionWithOptions(driver, {
+    requireExecutionPermit: true,
+    executionPermit: {
+      async waitForPermit() {
+        waits += 1;
+        return true;
+      },
+    },
+  });
+  const lease = leaseFrame("auth-1");
+  await session.handleLease(lease);
+  assert.equal(driver.calls, 1);
+  assert.equal(frames.filter((f) => f.type === "run.started").length, 1);
+  await session.handleLease(lease);
+  assert.equal(driver.calls, 1);
+  assert.equal(waits, 1);
+  assert.deepEqual(session.activeRunIds, []);
+});
+
+test("B-T4 permit refusal: driver calls 0, slot released", async () => {
+  const driver = new CountingDriver();
+  const { session, frames } = sessionWithOptions(driver, {
+    requireExecutionPermit: true,
+    executionPermit: { async waitForPermit() { return false; } },
+  });
+  await session.handleLease(leaseFrame("auth-1"));
+  assert.equal(driver.calls, 0);
+  assert.equal(frames.filter((f) => f.type === "run.started").length, 0);
+  assert.deepEqual(session.activeRunIds, []);
+});
+
+test("B-T4 cancel while waiting for a permit aborts; a late permit does not run", async () => {
+  const driver = new CountingDriver();
+  let release: (value: boolean) => void = () => {};
+  const { session, frames } = sessionWithOptions(driver, {
+    requireExecutionPermit: true,
+    executionPermit: {
+      waitForPermit() {
+        return new Promise<boolean>((resolve) => {
+          release = resolve;
+        });
+      },
+    },
+  });
+  const inFlight = session.handleLease(leaseFrame("auth-1"));
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(session.activeRunIds, ["run-1"], "slot is held while waiting");
+  await session.handleCancel({
+    protocol_version: 1,
+    message_id: "m-cancel",
+    type: "run.cancel",
+    command_id: "cmd-cancel",
+    correlation_id: null,
+    payload: { run_id: "run-1", reason_code: "authorization_withdrawn" },
+  });
+  release(true); // late permit arriving after the withdrawal
+  await inFlight;
+  assert.equal(driver.calls, 0);
+  assert.equal(driver.spec, null);
+  assert.equal(frames.filter((f) => f.type === "run.started").length, 0);
+  assert.deepEqual(session.activeRunIds, []);
+
+  // Replaying the accepted lease command must not execute either.
+  await session.handleLease(leaseFrame("auth-1"));
+  assert.equal(driver.calls, 0);
+});
+
+test("B-T4 permit timeout or late grant at lease expiry: driver calls 0", async () => {
+  // Never resolves before the lease deadline.
+  const driver = new CountingDriver();
+  const soon = new Date(Date.now() + 30).toISOString();
+  const first = sessionWithOptions(driver, {
+    requireExecutionPermit: true,
+    executionPermit: { waitForPermit: () => new Promise<boolean>(() => {}) },
+  });
+  await first.session.handleLease(withLeasePayload(leaseFrame("auth-1"), { lease_expires_at: soon }));
+  assert.equal(driver.calls, 0);
+  assert.equal(first.frames.filter((f) => f.type === "run.started").length, 0);
+  assert.deepEqual(first.session.activeRunIds, []);
+
+  // Grants after the deadline: the grant is ignored.
+  const driver2 = new CountingDriver();
+  const late = sessionWithOptions(driver2, {
+    requireExecutionPermit: true,
+    executionPermit: {
+      waitForPermit: () =>
+        new Promise<boolean>((resolve) => setTimeout(() => resolve(true), 60)),
+    },
+  });
+  await late.session.handleLease(withLeasePayload(leaseFrame("auth-1"), { lease_expires_at: soon }));
+  assert.equal(driver2.calls, 0);
+  assert.equal(late.frames.filter((f) => f.type === "run.started").length, 0);
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(driver2.calls, 0);
+});
+
+test("B-T4 disconnect while waiting for a permit releases the slot; a late grant is inert", async () => {
+  const driver = new CountingDriver();
+  let release: (value: boolean) => void = () => {};
+  const { session, frames } = sessionWithOptions(driver, {
+    requireExecutionPermit: true,
+    executionPermit: {
+      waitForPermit() {
+        return new Promise<boolean>((resolve) => {
+          release = resolve;
+        });
+      },
+    },
+  });
+  const inFlight = session.handleLease(leaseFrame("auth-1"));
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(session.activeRunIds, ["run-1"]);
+  session.handleDisconnect();
+  release(true);
+  await inFlight;
+  assert.equal(driver.calls, 0);
+  assert.equal(driver.spec, null);
+  assert.equal(frames.filter((f) => f.type === "run.started").length, 0);
+  assert.deepEqual(session.activeRunIds, []);
 });

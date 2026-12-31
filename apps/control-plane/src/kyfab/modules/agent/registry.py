@@ -9,9 +9,13 @@ replacing their entry).
 
 from __future__ import annotations
 
+import logging
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from fastapi import WebSocket
+
+logger = logging.getLogger(__name__)
 
 
 class GatewayConnectionRegistry:
@@ -47,3 +51,23 @@ def get_registry(app: Any) -> GatewayConnectionRegistry:
         registry = GatewayConnectionRegistry()
         app.state.agent_gateway_registry = registry
     return registry
+
+
+def build_registry_notifier(
+    app: Any,
+) -> Callable[[str, dict[str, Any]], Awaitable[None]]:
+    """Post-commit node notifier backed by the live connection registry."""
+
+    registry = get_registry(app)
+
+    async def notify(runtime_id: str, frame: dict[str, Any]) -> None:
+        try:
+            await registry.send_frame(runtime_id, frame)
+        except Exception:  # noqa: BLE001 — the node may have dropped mid-send
+            logger.warning(
+                "agent gateway: notification send failed for runtime %s",
+                runtime_id,
+                exc_info=True,
+            )
+
+    return notify

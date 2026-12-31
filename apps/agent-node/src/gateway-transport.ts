@@ -51,6 +51,8 @@ export interface GatewayTransportOptions {
 export interface BridgeSessionLike {
   handleCommand(frame: GatewayFrame): Promise<void>;
   activeRunIds: string[];
+  /** Optional disconnect hook (H-01 / B4): release pending permit waits. */
+  handleDisconnect?(): void;
 }
 
 export type GatewayTransportStatus =
@@ -94,6 +96,7 @@ export class GatewayTransport {
   stop(): void {
     this.stopped = true;
     this.clearHeartbeat();
+    this.options.session.handleDisconnect?.();
     this.socket?.close(1000, "bridge stopped");
     this.socket = null;
     this.options.onStatus?.({ kind: "disconnected", attempts: this.reconnectAttempts });
@@ -159,6 +162,7 @@ export class GatewayTransport {
       });
       socket.addEventListener("close", () => {
         this.clearHeartbeat();
+        this.options.session.handleDisconnect?.();
         if (this.stopped) return;
         // REV-01: if the welcome never arrived, connect()'s catch owns
         // the retry (its backoff ladder is already running); only

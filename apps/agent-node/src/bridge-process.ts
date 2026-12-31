@@ -78,10 +78,21 @@ export class BridgeProcess {
       return { started: false, reason: "missing_gateway_url" };
     }
     const driver = new DshProcessDriver();
-    const session = new BridgeSession(driver, {
-      sendFrame: (frame: GatewayFrame) => this.transport?.sendFrame(frame),
-      onProtocolError: (message) => this.out.emit({ notification: "protocol_error", message }),
-    });
+    // H-01 / B4: until X-01 confirms the execution-permit handshake frames,
+    // the real bridge process refuses worker leases it cannot prove are
+    // permitted (execution_permit_unavailable); scheduler leases and the
+    // rest of the frame loop are unaffected.
+    const session = new BridgeSession(
+      driver,
+      {
+        sendFrame: (frame: GatewayFrame) => this.transport?.sendFrame(frame),
+        onProtocolError: (message) =>
+          this.out.emit({ notification: "protocol_error", message }),
+      },
+      240_000,
+      undefined,
+      { requireExecutionPermit: true },
+    );
     const transport = new GatewayTransport({
       url: start.gateway_url,
       registrationToken: start.registration_token,

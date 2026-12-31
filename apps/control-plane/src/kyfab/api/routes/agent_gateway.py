@@ -34,6 +34,7 @@ from kyfab.modules.agent.gateway import (
     parse_frame,
 )
 from kyfab.modules.agent.models import Run, Runtime
+from kyfab.modules.agent.ports import WorkerAuthorizationPort
 from kyfab.modules.agent.registry import get_registry
 from kyfab.modules.iam.service import AuthPrincipal
 from kyfab.modules.iam.service_credentials import ServiceCredentialService
@@ -42,6 +43,13 @@ from kyfab.modules.messaging.service import dispatch_message_deliver, handle_mes
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["agent-gateway"])
+
+
+def _worker_authorizations(app: Any) -> WorkerAuthorizationPort | None:
+    """The app-assembled C-owned authorization port (None -> fail closed)."""
+
+    port: WorkerAuthorizationPort | None = getattr(app.state, "worker_authorization_port", None)
+    return port
 
 
 @router.websocket("/agent-gateway")
@@ -61,7 +69,11 @@ async def agent_gateway(websocket: WebSocket) -> None:
             await _refuse(websocket, "expected node.hello as the first frame")
             return
         async with database.session_factory() as session:
-            service = GatewayService(session, credentials)
+            service = GatewayService(
+                session,
+                credentials,
+                authorizations=_worker_authorizations(websocket.app),
+            )
             registration_token = _optional_str(payload.get("registration_token"))
             node_credential = _optional_str(payload.get("node_credential"))
             runtime_hint = _optional_str(payload.get("runtime_id"))
@@ -162,7 +174,11 @@ async def _frame_loop(
         if frame_type in ("node.hello", "node.welcome"):
             raise GatewayError("invalid_frame", f"{frame_type} is not valid mid-stream")
         async with database.session_factory() as session:
-            service = GatewayService(session, credentials)
+            service = GatewayService(
+                session,
+                credentials,
+                authorizations=_worker_authorizations(websocket.app),
+            )
             connection = NodeConnection(
                 runtime=runtime,
                 credential_service=credentials,
@@ -365,7 +381,11 @@ async def dispatch_run_lease_endpoint(
         if registry.get(runtime_id) is None:
             raise AppError("invalid_state", "node not connected", status_code=409)
         credentials = ServiceCredentialService(request.app.state.settings)
-        service = GatewayService(session, credentials)
+        service = GatewayService(
+            session,
+            credentials,
+            authorizations=_worker_authorizations(request.app),
+        )
         send_json = _registry_sender(request)
 
         async def sender(frame: dict[str, Any]) -> None:
@@ -376,6 +396,10 @@ async def dispatch_run_lease_endpoint(
             credential_service=credentials,
             send_json=sender,
         )
+        # H-01 / B1: stage the Run update + command, commit, and only then
+        # send the frame. A refusal or failed commit sends nothing; a send
+        # failure after commit falls to the existing lease-timeout recovery
+        # and never mints a second execution.
         frame = await service.dispatch_run_lease(
             connection,
             run_id=run_id,
@@ -384,6 +408,15 @@ async def dispatch_run_lease_endpoint(
             else None,
         )
         await session.commit()
+        try:
+            await sender(frame)
+        except Exception:  # noqa: BLE001 — post-commit delivery is best effort
+            logger.warning(
+                "gateway: run.lease frame send failed after commit (run_id=%s, command_id=%s)",
+                run_id,
+                frame.get("command_id"),
+                exc_info=True,
+            )
         return {"dispatched": True, "command_id": frame.get("command_id")}
 
 
