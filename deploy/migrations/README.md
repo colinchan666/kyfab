@@ -53,9 +53,12 @@ these are separate transactions. Direct `alembic upgrade` bypasses the gate.
 
 Do not renumber or rewrite shared migrations, stamp revisions, create a projects
 table manually, or drop data to force an upgrade. A later revision cannot repair
-a failing earlier FK. For blocked persistent data, stop and request C's reviewed
-pre-FK mapping/import procedure, validate it on a restored copy and rerun the gate.
-Recreating a disposable test DB requires the data owner's explicit approval.
+a failing earlier FK. For blocked persistent data, stop and follow C's reviewed
+pre-FK mapping/import procedure in
+[LEGACY_PROJECT_MAPPING.md](LEGACY_PROJECT_MAPPING.md): prepare a reviewed
+mapping file, validate it on a restored copy (`KYFAB_LEGACY_PROJECT_MAP=...`),
+and rerun the gate before upgrading. Recreating a disposable test DB requires
+the data owner's explicit approval.
 
 ## 3. Upgrade and verify
 

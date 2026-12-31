@@ -19,7 +19,7 @@ because role updates and removals need row-level checks.
 from collections.abc import Sequence
 
 import sqlalchemy as sa
-from alembic import op
+from alembic import context, op
 
 revision: str = "0012_work_projects_members"
 down_revision: str | Sequence[str] | None = "0011_work_tasks_state"
@@ -149,6 +149,14 @@ def upgrade() -> None:
         ["user_id"],
         schema="work",
     )
+
+    if not context.is_offline_mode():
+        # H-02 / ADR 0006: map legacy C-01 task projects from the reviewed
+        # KYFAB_LEGACY_PROJECT_MAP file before validating the new FK. Fails
+        # closed when tasks exist without complete real team/owner mappings.
+        from kyfab.modules.work.legacy_mapping import apply_legacy_project_mapping
+
+        apply_legacy_project_mapping(op.get_bind())
 
     op.create_foreign_key(
         "fk_work_tasks_project_id",

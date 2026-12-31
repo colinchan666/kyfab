@@ -5,11 +5,18 @@ are covered without a database; the service layer is covered by
 tests/integration/test_work_commands.py.
 """
 
+from datetime import UTC, datetime, timedelta
+
 import pytest
 
 from kyfab.core.errors import DomainError
 from kyfab.modules.work.models import Task, TaskAcceptance
-from kyfab.modules.work.service import TaskActor, TaskStateMachineService
+from kyfab.modules.work.service import (
+    TaskActor,
+    TaskStateMachineService,
+    _authorization_deadline_passed,
+    _is_expired,
+)
 from kyfab.modules.work.state_machine import (
     EVENT_TARGET_STATE,
     TASK_ACCEPTED,
@@ -81,8 +88,10 @@ DOCUMENTED_TRANSITIONS: dict[str, tuple[set[str], tuple[str, ...]]] = {
         {TASK_PENDING_AUTHORIZATION},
         ("task.execution_rejected",),
     ),
+    # state-machines.md §1.2 / §3.2 (ADR 0006): both pending_authorization and
+    # authorized may expire before the worker Run starts.
     "expire_authorization": (
-        {TASK_PENDING_AUTHORIZATION},
+        {TASK_PENDING_AUTHORIZATION, TASK_AUTHORIZED},
         ("task.execution_authorization_expired",),
     ),
     "run_started": ({TASK_AUTHORIZED}, ("task.started",)),
@@ -156,6 +165,22 @@ def test_apply_transitions_bumps_version_and_records_each_step() -> None:
         "to_state": TASK_PENDING_AUTHORIZATION,
         "state_version": 4,
     }
+
+
+def test_expiry_boundary_is_inclusive() -> None:
+    now = datetime(2026, 12, 2, 12, 0, tzinfo=UTC)
+    assert _is_expired(now - timedelta(microseconds=1), now) is True
+    assert _is_expired(now, now) is True  # at the deadline: expired
+    assert _is_expired(now + timedelta(microseconds=1), now) is False
+    assert _is_expired(None, now) is False
+
+
+def test_authorization_deadline_is_required_and_inclusive() -> None:
+    now = datetime(2026, 12, 2, 12, 0, tzinfo=UTC)
+    assert _authorization_deadline_passed(None, now) is True  # legacy null fails closed
+    assert _authorization_deadline_passed(now, now) is True
+    assert _authorization_deadline_passed(now - timedelta(microseconds=1), now) is True
+    assert _authorization_deadline_passed(now + timedelta(microseconds=1), now) is False
 
 
 def test_expected_version_guard_rejects_stale_commands() -> None:

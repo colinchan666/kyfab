@@ -361,7 +361,18 @@ def test_persisted_task_events_carry_real_actor_and_valid_envelopes() -> None:
                     decision="approve",
                 )
             )
-            await step(lambda s: s.run_started(task_id=t3_id))
+            await step(
+                lambda s: s.run_started(
+                    enterprise_id=data["enterprise_id"],
+                    project_id=data["project_a_id"],
+                    task_id=t3_id,
+                    authorization_id=auth_id,
+                    agent_id=agent_id,
+                    agent_version_id=new_id(),
+                    run_id=new_id(),
+                    lease_expires_at=datetime.now(UTC) + timedelta(seconds=60),
+                )
+            )
             await step(lambda s: s.fail_execution(task_id=t3_id))
             return task_ids
         finally:

@@ -13,6 +13,7 @@ from kyfab.core.infrastructure import Infrastructure
 from kyfab.modules.iam.offboarding import UserOffboardingGuard
 from kyfab.modules.iam.oidc import OIDCClient
 from kyfab.modules.iam.service import AuthPrincipal, AuthService
+from kyfab.modules.work.bindings import ManagerBindingPort
 
 
 def get_app_settings(request: Request) -> Settings:
@@ -31,6 +32,12 @@ def get_oidc_client(request: Request) -> OIDCClient:
     """Return the app's configured OIDC client (network calls are lazy)."""
 
     return cast(OIDCClient, request.app.state.oidc_client)
+
+
+def get_manager_binding_port(request: Request) -> ManagerBindingPort | None:
+    """Return B-03's manager binding port if the app lifespan attached one."""
+
+    return getattr(request.app.state, "manager_binding_port", None)
 
 
 def get_user_offboarding_guard(request: Request) -> UserOffboardingGuard | None:

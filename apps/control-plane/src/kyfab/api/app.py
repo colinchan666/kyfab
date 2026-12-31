@@ -24,6 +24,7 @@ from kyfab.core.infrastructure import create_infrastructure
 from kyfab.core.logging import configure_logging
 from kyfab.modules.iam.offboarding import UserOffboardingGuard
 from kyfab.modules.iam.oidc import OIDCClient
+from kyfab.modules.work.offboarding import ProjectUserOffboardingGuard
 
 
 def create_app(
@@ -61,7 +62,13 @@ def create_app(
         lifespan=lifespan,
     )
     application.state.settings = resolved_settings
-    application.state.user_offboarding_guard = user_offboarding_guard
+    application.state.user_offboarding_guard = (
+        user_offboarding_guard
+        if user_offboarding_guard is not None
+        else ProjectUserOffboardingGuard(
+            binding_port_getter=lambda: getattr(application.state, "manager_binding_port", None)
+        )
+    )
 
     application.middleware("http")(request_id_middleware)
     register_exception_handlers(application)

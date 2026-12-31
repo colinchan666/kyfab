@@ -91,8 +91,10 @@ TASK_COMMAND_POLICIES: dict[str, TaskCommandPolicy] = {
         frozenset({TASK_PENDING_AUTHORIZATION}),
         ("task.execution_rejected",),
     ),
+    # state-machines.md §3.2: pending and approved authorizations may expire
+    # before the worker Run starts; both return the task to open.
     "expire_authorization": TaskCommandPolicy(
-        frozenset({TASK_PENDING_AUTHORIZATION}),
+        frozenset({TASK_PENDING_AUTHORIZATION, TASK_AUTHORIZED}),
         ("task.execution_authorization_expired",),
     ),
     "run_started": TaskCommandPolicy(frozenset({TASK_AUTHORIZED}), ("task.started",)),
