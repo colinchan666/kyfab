@@ -20,6 +20,7 @@ may be created through any public surface.
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
@@ -31,6 +32,7 @@ from kyfab.api.errors import AppError
 from kyfab.core.errors import DomainError
 from kyfab.core.ids import new_id
 from kyfab.modules.agent.models import (
+    PERMIT_STATUS_GRANTED,
     RUN_STATUS_CANCELLED,
     RUN_STATUS_COMPLETED,
     RUN_STATUS_FAILED,
@@ -42,6 +44,7 @@ from kyfab.modules.agent.models import (
     GatewayCommand,
     Run,
     RunEvent,
+    RunStartPermit,
     Runtime,
 )
 from kyfab.modules.agent.ports import AuthorizationSnapshot, WorkerAuthorizationPort
@@ -59,6 +62,8 @@ _WAITING_STATUSES = {RUN_STATUS_RUNNING, RUN_STATUS_WAITING_APPROVAL}
 
 _HEARTBEAT_TIMEOUT_MULTIPLIER = 3
 
+logger = logging.getLogger(__name__)
+
 
 class GatewayError(Exception):
     """A protocol-level gateway refusal (closes the connection)."""
@@ -69,6 +74,9 @@ class GatewayError(Exception):
         self.message = message
 
 
+WORKER_START_V1 = "worker_start_v1"
+
+
 @dataclass
 class NodeConnection:
     """One authenticated gateway connection."""
@@ -76,6 +84,10 @@ class NodeConnection:
     runtime: Runtime
     credential_service: ServiceCredentialService
     send_json: Any  # callable(dict) -> Awaitable[None]
+    # H-01 rev 2: negotiated per connection in node.hello. False means the
+    # node did not declare worker_start_v1; the gateway must never dispatch a
+    # worker lease on such a connection.
+    worker_start_v1: bool = False
 
     async def send_frame(self, frame: dict[str, Any]) -> None:
         await self.send_json(frame)
@@ -215,20 +227,28 @@ class GatewayService:
         runtime.last_seen_at = _now()
         await self._session.flush()
 
-        welcome = _frame(
-            "node.welcome",
-            {
-                "runtime_id": runtime.id,
-                "heartbeat_interval_seconds": DEFAULT_HEARTBEAT_SECONDS,
-                "lease_ttl_seconds": DEFAULT_LEASE_TTL_SECONDS,
-            },
+        declared = payload.get("capabilities")
+        capabilities = (
+            [str(item) for item in declared if isinstance(item, str)]
+            if isinstance(declared, list)
+            else []
         )
+        # H-01 rev 2: every connection renegotiates. The server supports
+        # worker_start_v1 and echoes it only when the node declared it too;
+        # otherwise both sides keep the legacy path disabled for workers.
+        connection.worker_start_v1 = WORKER_START_V1 in capabilities
+
+        welcome_payload: dict[str, Any] = {
+            "runtime_id": runtime.id,
+            "heartbeat_interval_seconds": DEFAULT_HEARTBEAT_SECONDS,
+            "lease_ttl_seconds": DEFAULT_LEASE_TTL_SECONDS,
+        }
+        if connection.worker_start_v1:
+            welcome_payload["worker_start_v1"] = True
         if auth.issued_credential is not None:
             # Registration path: hand the node its durable credential.
-            welcome["payload"] = {
-                **welcome["payload"],
-                "node_credential": auth.issued_credential.token,
-            }
+            welcome_payload["node_credential"] = auth.issued_credential.token
+        welcome = _frame("node.welcome", welcome_payload)
         await connection.send_frame(welcome)
         await self._reconcile_runtime(connection, runtime)
         return welcome
@@ -406,6 +426,15 @@ class GatewayService:
         run: Run,
         dsh_session_spec: dict[str, Any] | None,
     ) -> dict[str, Any]:
+        # H-01 rev 2: a worker lease is only ever dispatched to a node that
+        # negotiated worker_start_v1 on this connection. Never fall back to
+        # "lease means execute".
+        if not connection.worker_start_v1:
+            raise AppError(
+                "state_conflict",
+                "worker_start_v1 was not negotiated on this connection; refusing worker lease",
+                status_code=409,
+            )
         # Only a queued worker may be (re)dispatched; a leased/running
         # worker already holds a lease, and terminal runs were refused.
         if run.status != RUN_STATUS_QUEUED:
@@ -481,6 +510,7 @@ class GatewayService:
         run.lease_id = _message_id("lease")
         run.lease_expires_at = lease_expires_at
         command_id = _message_id("cmd")
+        run.lease_command_id = command_id
         lease_payload: dict[str, Any] = {
             "run_id": str(run.id),
             "kind": run.kind,
@@ -544,10 +574,10 @@ class GatewayService:
             runtime_id=connection.runtime.id,
             payload=payload,
         )
-        frame = _command_frame("run.cancel", command_id, payload)
-        await connection.send_frame(frame)
         await self._session.flush()
-        return frame
+        # Staged only: the caller commits, persists a delivery attempt and
+        # then sends (same commit-then-send rule as run.lease).
+        return _command_frame("run.cancel", command_id, payload)
 
     async def _record_command(
         self,
@@ -582,6 +612,7 @@ class GatewayService:
                 payload=payload,
                 ack_status=None,
                 sent_at=_now(),
+                attempts=0,
             )
         )
         await self._session.flush()
@@ -589,8 +620,15 @@ class GatewayService:
     async def handle_command_ack(
         self,
         payload: dict[str, Any],
+        *,
+        connection: NodeConnection | None = None,
     ) -> None:
-        """Reconcile a node command.ack against the dispatched command."""
+        """Reconcile a node command.ack against the dispatched command.
+
+        H-01 rev 2: an ACK must belong to the current Runtime/connection;
+        an ACK for another runtime's command is dropped (never credited).
+        A grant ACK is recorded on both the command and its permit.
+        """
 
         command_id = payload.get("command_id")
         if not isinstance(command_id, str) or not command_id:
@@ -604,8 +642,29 @@ class GatewayService:
             # window lapse, cleanup race) is dropped, not fatal — the
             # connection carries live runs whose stream must survive.
             return
+        if (
+            connection is not None
+            and command.runtime_id is not None
+            and str(command.runtime_id) != connection.runtime.id
+        ):
+            return
+        now = _now()
         command.ack_status = status
-        command.acked_at = _now()
+        command.acked_at = now
+        if command.command_type == "run.start_granted" and command.run_id:
+            lease_id = (
+                command.payload.get("lease_id") if isinstance(command.payload, dict) else None
+            )
+            if isinstance(lease_id, str) and lease_id:
+                permit = await self._session.get(
+                    RunStartPermit,
+                    (str(command.run_id), lease_id),
+                    with_for_update=True,
+                    populate_existing=True,
+                )
+                if permit is not None and permit.status == PERMIT_STATUS_GRANTED:
+                    permit.grant_ack_status = status
+                    permit.grant_acked_at = now
         await self._session.flush()
 
     # ------------------------------------------------------------------
@@ -637,7 +696,7 @@ class GatewayService:
             raise GatewayError("wrong_runtime", "run belongs to another runtime")
 
         if frame_type == "run.started":
-            return await self._handle_run_started(connection, run=run, payload=payload)
+            return await self._handle_run_started(connection, run=run, frame=frame)
 
         # Terminal runs are immutable: a late or replayed non-start frame
         # must not rewrite the outcome or append events.
@@ -698,95 +757,106 @@ class GatewayService:
         connection: NodeConnection,
         *,
         run: Run,
-        payload: dict[str, Any],
+        frame: dict[str, Any],
     ) -> bool:
-        """Confirm worker run start and consume the authorization atomically.
+        """Record the worker's actual DSH start confirmation (H-01 rev 2).
 
-        H-01 / B2: the start is accepted only for a worker whose Run is
-        bound to this connection's Runtime, is ``leased`` under the exact
-        current ``lease_id``, and whose authorization C re-verifies and
-        consumes in this same transaction. The caller commits; any
-        refusal raises and the caller rolls back, sending no permit.
+        The logical start already happened when the run.start_requested
+        transaction committed (Run ``running``, ``started_at == consumed_at``,
+        authorization consumed, permit granted). The WebSocket run.started
+        frame is NOT a start request: it only confirms the driver actually
+        started. It must carry the grant command id as correlation_id, is
+        recorded once on the permit (``confirmed_at``) and never overwrites
+        the logical ``started_at`` or resurrects a terminal Run.
         """
 
-        if run.status in RUN_TERMINAL_STATUSES:
-            # REV-06: a replayed run.started must not resurrect a
-            # terminal run — the terminal state is authoritative.
-            return False
+        payload = frame.get("payload") or {}
         if run.kind != "worker":
+            if run.status in RUN_TERMINAL_STATUSES:
+                return False
             run.status = RUN_STATUS_RUNNING
             run.started_at = run.started_at or _now()
             await self._session.flush()
             return True
-        if run.started_at is not None:
-            # Already-processed start: replay (or any later duplicate)
-            # returns idempotently without a second consume.
-            return False
-        if run.status != RUN_STATUS_LEASED:
-            raise AppError(
-                "state_conflict",
-                "worker run is not leased; refusing to start",
-                status_code=409,
-            )
-        if run.runtime_id is None or str(run.runtime_id) != connection.runtime.id:
-            raise AppError(
-                "state_conflict",
-                "worker run is not bound to this runtime; refusing to start",
-                status_code=409,
-            )
-        if not run.task_id or not run.authorization_id:
-            raise AppError(
-                "state_conflict",
-                "worker run lacks a task or execution authorization; refusing to start",
-                status_code=409,
+        if not connection.worker_start_v1:
+            raise GatewayError(
+                "invalid_frame",
+                "worker_start_v1 was not negotiated on this connection",
             )
         lease_id = payload.get("lease_id")
-        if not isinstance(lease_id, str) or not lease_id or lease_id != str(run.lease_id):
+        if not isinstance(lease_id, str) or not lease_id:
+            raise GatewayError("invalid_frame", "run.started requires lease_id")
+        correlation_id = frame.get("correlation_id")
+        if not isinstance(correlation_id, str) or not correlation_id:
             raise AppError(
                 "state_conflict",
-                "lease_id does not match the current lease; refusing to start",
+                "worker run.started requires the grant command id as correlation_id",
                 status_code=409,
             )
-
-        # The pre-read above only rejects obvious replays; it never
-        # authorizes a first start. Lock Task -> Authorization (C-owned),
-        # then re-read the Run FOR UPDATE and re-verify everything.
-        locator = _run_locator(run)
-        lease_before = (str(run.lease_id), run.lease_expires_at)
-        snapshot = await self._assert_startable(run)
 
         locked = await self._lock_run(run.id)
         if locked is None:
             raise GatewayError("unknown_run", f"no such run {run.id}")
-        if (
-            _run_locator(locked) != locator
-            or locked.status != RUN_STATUS_LEASED
-            or locked.started_at is not None
-            or (str(locked.lease_id), locked.lease_expires_at) != lease_before
-            or locked.runtime_id is None
-            or str(locked.runtime_id) != connection.runtime.id
-        ):
+        if locked.runtime_id is None or str(locked.runtime_id) != connection.runtime.id:
             raise AppError(
                 "state_conflict",
-                "run changed while acquiring locks; refusing to start",
+                "worker run is not bound to this runtime",
                 status_code=409,
             )
-        if snapshot.authorization_id != str(locked.authorization_id):
+        permit = await self._session.get(
+            RunStartPermit,
+            (str(locked.id), lease_id),
+            with_for_update=True,
+            populate_existing=True,
+        )
+        if permit is None or permit.status != PERMIT_STATUS_GRANTED:
             raise AppError(
                 "state_conflict",
-                "worker authorization changed while acquiring locks",
+                "run.started has no granted start permit",
                 status_code=409,
             )
-
-        # C checks the authorization deadline and lease_expires_at at one
-        # control-plane instant, writes Task/Authorization/Task Outbox and
-        # returns the consumed_at it persisted. B writes the same instant
-        # onto Run.started_at in this same transaction.
-        consumed_at = await self._consume_run_started(locked)
-        locked.status = RUN_STATUS_RUNNING
-        locked.started_at = consumed_at
-        await self._session.flush()
-        return True
+        if permit.runtime_id is None or str(permit.runtime_id) != connection.runtime.id:
+            raise AppError(
+                "state_conflict",
+                "start permit belongs to another runtime",
+                status_code=409,
+            )
+        if permit.grant_command_id != correlation_id:
+            raise AppError(
+                "state_conflict",
+                "run.started correlation does not match the grant",
+                status_code=409,
+            )
+        now = _now()
+        if permit.grant_expires_at is not None and permit.grant_expires_at <= now:
+            # A late valid confirmation is evidence, never a new start
+            # permit; it is still recorded on the permit below.
+            logger.info(
+                "gateway: late worker start confirmation run_id=%s lease_id=%s",
+                locked.id,
+                lease_id,
+            )
+        if locked.status in RUN_TERMINAL_STATUSES:
+            # Never resurrect a terminal Run; a late valid confirmation is
+            # kept as evidence on the permit only.
+            if permit.confirmed_at is None:
+                permit.confirmed_at = now
+                await self._session.flush()
+            return False
+        if locked.status not in _WAITING_STATUSES:
+            raise AppError(
+                "state_conflict",
+                "worker run has not logically started; refusing confirmation",
+                status_code=409,
+            )
+        recorded = False
+        if permit.confirmed_at is None:
+            # The confirmation time is recorded once; the logical
+            # started_at on the Run is left untouched.
+            permit.confirmed_at = now
+            await self._session.flush()
+            recorded = True
+        return recorded
 
     # ------------------------------------------------------------------
     # reconnect reconciliation

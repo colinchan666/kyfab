@@ -83,6 +83,30 @@ class WorkerAuthorizationPort(Protocol):
         """
         ...
 
+    async def fail_started_run(
+        self,
+        session: AsyncSession,
+        *,
+        enterprise_id: str,
+        project_id: str,
+        task_id: str,
+        authorization_id: str,
+        agent_id: str,
+        agent_version_id: str,
+        run_id: str,
+    ) -> None:
+        """H-01 rev 2 / C3: converge a *consumed* run that never started.
+
+        C locks Task -> Authorization, verifies the current cycle is
+        ``in_progress`` with the authorization ``consumed``, stages the task
+        failure (open / acceptance superseded / assignee cleared / one
+        ``task.execution_failed`` outbox event; authorization stays
+        consumed). B then locks the Run and re-verifies before committing
+        both sides together; on any mismatch the caller rolls everything
+        back. Raises ``state_conflict`` when the cycle moved on.
+        """
+        ...
+
 
 class UnstartedRunPort(Protocol):
     """B-owned cancellation adapter called by C inside its transaction."""

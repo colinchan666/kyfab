@@ -19,14 +19,20 @@ export type {
   MappedRunEvent,
   DshRunOutcome,
 } from "./event-mapping.ts";
-export { BridgeSession } from "./bridge-session.ts";
+export { BridgeSession, WORKER_START_V1 } from "./bridge-session.ts";
+export {
+  FileExecutionJournal,
+  MemoryExecutionJournal,
+} from "./execution-journal.ts";
+export type {
+  ExecutionJournal,
+  PendingConfirmation,
+} from "./execution-journal.ts";
 export type {
   GatewayFrame,
   RunLeasePayload,
   BridgeCallbacks,
   BridgeSessionOptions,
-  ExecutionPermitContext,
-  ExecutionPermitVerifier,
   RunEventPayload,
   RunCompletedPayload,
   RunFailedPayload,

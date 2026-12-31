@@ -29,9 +29,15 @@ from kyfab.core.database import create_database
 from kyfab.core.errors import DomainError
 from kyfab.core.ids import new_id
 from kyfab.modules.agent.gateway import GatewayService, NodeConnection
-from kyfab.modules.agent.models import GatewayCommand, Run, Runtime
+from kyfab.modules.agent.models import GatewayCommand, Run, RunStartPermit, Runtime
 from kyfab.modules.agent.ports import AuthorizationSnapshot
 from kyfab.modules.agent.run_port import AUTHORIZATION_WITHDRAWN_REASON, UnstartedRunAdapter
+from kyfab.modules.agent.worker_start import (
+    FAIL_GRANT_UNDELIVERED,
+    FAIL_UNCONFIRMED,
+    WorkerStartCoordinator,
+    WorkerStartReconciler,
+)
 from kyfab.modules.iam.models import Enterprise, Team, User
 from kyfab.modules.platform.models import OutboxEvent
 from kyfab.modules.work.models import Project, Task, TaskAcceptance, TaskExecutionAuthorization
@@ -82,8 +88,17 @@ class ReferenceWorkAuthorizationPort:
     task transition and task outbox event are the production C code path.
     """
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        on_start_locked: Any = None,
+        on_after_failure_staged: Any = None,
+    ) -> None:
         self._guard = _Guard()
+        # Test hooks for barrier-controlled races (awaited inside the
+        # caller's transaction, while its locks are still held).
+        self.on_start_locked = on_start_locked
+        self.on_after_failure_staged = on_after_failure_staged
 
     async def _lock_task_and_authorization(
         self,
@@ -234,7 +249,52 @@ class ReferenceWorkAuthorizationPort:
             .execution_options(populate_existing=True)
         )
         assert consumed is not None and consumed.consumed_at is not None
+        if self.on_start_locked is not None:
+            await self.on_start_locked()
         return consumed.consumed_at
+
+    async def fail_started_run(
+        self,
+        session: AsyncSession,
+        *,
+        enterprise_id: str,
+        project_id: str,
+        task_id: str,
+        authorization_id: str,
+        agent_id: str,
+        agent_version_id: str,
+        run_id: str,
+    ) -> None:
+        """Test-local reference for C's fail_started_run (consumed cycle only)."""
+
+        task, authorization = await self._lock_task_and_authorization(
+            session,
+            enterprise_id=enterprise_id,
+            project_id=project_id,
+            task_id=task_id,
+            authorization_id=authorization_id,
+        )
+        if task.status != "in_progress":
+            raise DomainError("state_conflict", "task is not in_progress")
+        if (
+            authorization.status != "consumed"
+            or authorization.consumed_at is None
+            or str(authorization.worker_agent_id) != str(agent_id)
+            or str(authorization.agent_version_id) != str(agent_version_id)
+        ):
+            raise DomainError("state_conflict", "authorization is not this consumed cycle")
+        accepted = await session.get(
+            TaskAcceptance, authorization.acceptance_id, populate_existing=True
+        )
+        if accepted is None or accepted.status != "accepted":
+            raise DomainError("state_conflict", "current acceptance is not accepted")
+        # C's real failure transition: authorization stays consumed with
+        # unchanged version/consumed_at; task -> open; acceptance superseded;
+        # assignee cleared; one task.execution_failed outbox event.
+        await TaskStateMachineService(session, self._guard).fail_execution(task_id=str(task.id))
+        await session.flush()
+        if self.on_after_failure_staged is not None:
+            await self.on_after_failure_staged()
 
 
 class FailAfterConsumePort(ReferenceWorkAuthorizationPort):
@@ -253,6 +313,7 @@ def _connection(runtime_id: str, sent: list[dict[str, Any]]) -> NodeConnection:
         runtime=cast(Any, SimpleNamespace(id=runtime_id)),
         credential_service=cast(Any, None),
         send_json=send_json,
+        worker_start_v1=True,
     )
 
 
@@ -296,6 +357,7 @@ async def _seed_flow(
         )
     }
     ids["lease_id"] = f"lease-{new_id()}"
+    ids["lease_command_id"] = f"cmd-lease-{new_id()}"
     async with database.session_factory() as session:
         session.add(
             Enterprise(
@@ -419,6 +481,7 @@ async def _seed_flow(
                 status=run_status,
                 authorization_id=ids["auth_id"],
                 lease_id=ids["lease_id"],
+                lease_command_id=ids["lease_command_id"],
                 lease_expires_at=now + lease_expires_in,
                 started_at=started_at,
             )
@@ -536,6 +599,11 @@ async def _snapshot(settings: Settings, ids: dict[str, str]) -> dict[str, Any]:
                     select(GatewayCommand).where(GatewayCommand.run_id == ids["run_id"])
                 )
             ).all()
+            permits = (
+                await session.scalars(
+                    select(RunStartPermit).where(RunStartPermit.run_id == ids["run_id"])
+                )
+            ).all()
             assert run is not None and task is not None and auth is not None
             assert acceptance is not None
             return {
@@ -544,50 +612,115 @@ async def _snapshot(settings: Settings, ids: dict[str, str]) -> dict[str, Any]:
                 "run_lease_id": run.lease_id,
                 "run_cancel_reason": run.cancel_reason_code,
                 "run_terminal_at": run.terminal_at,
+                "run_failure_code": run.failure_code,
                 "task_status": task.status,
                 "task_assignee_id": task.assignee_id,
                 "task_state_version": task.state_version,
                 "auth_status": auth.status,
                 "auth_consumed_at": auth.consumed_at,
+                "auth_state_version": auth.state_version,
                 "acceptance_status": acceptance.status,
                 "outbox_types": list(events),
                 "command_types": [c.command_type for c in commands],
+                "command_attempts": [c.attempts for c in commands],
+                "permits": [
+                    {
+                        "status": p.status,
+                        "failure_code": p.failure_code,
+                        "confirmed_at": p.confirmed_at,
+                        "grant_attempts": p.grant_attempts,
+                        "grant_ack_status": p.grant_ack_status,
+                        "grant_command_id": p.grant_command_id,
+                        "deny_reason": p.deny_reason,
+                    }
+                    for p in permits
+                ],
             }
     finally:
         await database.dispose()
 
 
 # ----------------------------------------------------------------------
-# BC-1: start wins (B owns the start-wins direction)
+# BC-1 / BC-3 / BC-4: two-phase start on real PostgreSQL
 # ----------------------------------------------------------------------
+
+
+def _request_frame(ids: dict[str, str], *, message_id: str = "req-1") -> dict[str, Any]:
+    return {
+        "protocol_version": 1,
+        "message_id": message_id,
+        "type": "run.start_requested",
+        "command_id": None,
+        "correlation_id": ids["lease_command_id"],
+        "payload": {"run_id": ids["run_id"], "lease_id": ids["lease_id"]},
+    }
+
+
+def _confirm_frame(ids: dict[str, str], grant_command_id: str) -> dict[str, Any]:
+    return {
+        "protocol_version": 1,
+        "message_id": "m-confirm",
+        "type": "run.started",
+        "command_id": None,
+        "correlation_id": grant_command_id,
+        "payload": {"run_id": ids["run_id"], "lease_id": ids["lease_id"]},
+    }
+
+
+def _recording_sender(
+    sent: list[tuple[str, dict[str, Any]]],
+) -> Any:
+    async def sender(runtime_id: str, frame: dict[str, Any]) -> None:
+        sent.append((runtime_id, frame))
+
+    return sender
 
 
 async def test_bc1_worker_start_wins_over_expiry_and_leaves_expiry_nothing() -> None:
     settings, ids = await _seed_flow()
     database = create_database(settings)
-    port = ReferenceWorkAuthorizationPort()
-    sent: list[dict[str, Any]] = []
-    connection = _connection(ids["runtime_id"], sent)
     start_holds_locks = asyncio.Event()
     release_start = asyncio.Event()
+
+    async def on_start_locked() -> None:
+        # Called inside the start transaction after C consumed, before commit.
+        start_holds_locks.set()
+        await release_start.wait()
+
+    port = ReferenceWorkAuthorizationPort(on_start_locked=on_start_locked)
+    sent: list[tuple[str, dict[str, Any]]] = []
+    visible_at_send: dict[str, Any] = {}
+
+    async def sender(runtime_id: str, frame: dict[str, Any]) -> None:
+        sent.append((runtime_id, frame))
+        if frame["type"] == "run.start_granted":
+            # Another independent Session must already see all three states
+            # at send time (commit happened strictly before the frame).
+            async with database.session_factory() as check:
+                run = await check.get(Run, ids["run_id"])
+                task = await check.get(Task, ids["task_id"])
+                auth = await check.get(TaskExecutionAuthorization, ids["auth_id"])
+                assert run is not None and task is not None and auth is not None
+                visible_at_send.update(run=run.status, task=task.status, auth=auth.status)
+
+    coordinator = WorkerStartCoordinator(database.session_factory, port, sender)
     outcome: dict[str, Any] = {}
 
     async def start_flow() -> None:
-        async with database.session_factory() as session:
-            service = GatewayService(session, cast(Any, None), authorizations=port)
-            ok = await service.handle_run_frame(
-                connection, _started_frame(ids["run_id"], ids["lease_id"])
+        try:
+            await coordinator.handle_request(
+                ids["runtime_id"],
+                worker_start_v1=True,
+                frame=_request_frame(ids),
             )
-            outcome["start"] = ok
-            start_holds_locks.set()
-            await release_start.wait()
-            await session.commit()
+            outcome["start"] = "done"
+        except Exception as exc:  # pragma: no cover - diagnostic surface
+            outcome["start_error"] = repr(exc)
 
     async def expiry_flow() -> None:
         await start_holds_locks.wait()
         async with database.session_factory() as session:
             try:
-                # C's expiry transaction: task lock first, then authorization.
                 task = await session.scalar(
                     select(Task)
                     .where(Task.id == ids["task_id"])
@@ -619,14 +752,15 @@ async def test_bc1_worker_start_wins_over_expiry_and_leaves_expiry_nothing() -> 
     start_task = asyncio.create_task(start_flow())
     await start_holds_locks.wait()
     expiry_task = asyncio.create_task(expiry_flow())
-    # The expiry transaction must block on the Task lock held by start.
     await asyncio.sleep(0.2)
-    assert not expiry_task.done()
+    assert not expiry_task.done(), "expiry must block on the Task lock held by start"
     release_start.set()
     await asyncio.gather(start_task, expiry_task)
     await database.dispose()
 
-    assert outcome == {"start": True, "expiry_refusal": "state_conflict"}
+    assert outcome == {"start": "done", "expiry_refusal": "state_conflict"}
+    assert visible_at_send == {"run": "running", "task": "in_progress", "auth": "consumed"}
+    assert [f["type"] for _, f in sent] == ["run.start_granted"]
     snap = await _snapshot(settings, ids)
     assert snap["run_status"] == "running"
     assert snap["run_started_at"] == snap["auth_consumed_at"]
@@ -635,102 +769,344 @@ async def test_bc1_worker_start_wins_over_expiry_and_leaves_expiry_nothing() -> 
     assert snap["acceptance_status"] == "accepted"
     assert snap["task_assignee_id"] == ids["agent_id"]
     assert snap["outbox_types"].count("task.started") == 1
-    assert snap["command_types"] == []
-    assert sent == []
+    assert snap["outbox_types"].count("task.execution_failed") == 0
+    assert [p["status"] for p in snap["permits"]] == ["granted"]
+    assert snap["permits"][0]["grant_attempts"] == 1
+    assert snap["permits"][0]["confirmed_at"] is None
+    assert snap["command_types"].count("run.start_granted") == 1
 
 
-# ----------------------------------------------------------------------
-# BC-3: start rollback (C consumed, then B fails / commit never happens)
-# ----------------------------------------------------------------------
-
-
-async def test_bc3_b_failure_after_c_consume_rolls_back_everything() -> None:
+async def test_bc3_failure_after_c_consume_rolls_back_and_denies_without_grant() -> None:
     settings, ids = await _seed_flow()
     database = create_database(settings)
-    sent: list[dict[str, Any]] = []
-    connection = _connection(ids["runtime_id"], sent)
+    sent: list[tuple[str, dict[str, Any]]] = []
     before = await _snapshot(settings, ids)
+    coordinator = WorkerStartCoordinator(
+        database.session_factory,
+        FailAfterConsumePort(),
+        _recording_sender(sent),
+    )
 
-    async with database.session_factory() as session:
-        service = GatewayService(session, cast(Any, None), authorizations=FailAfterConsumePort())
-        with pytest.raises(Exception) as excinfo:
-            await service.handle_run_frame(
-                connection, _started_frame(ids["run_id"], ids["lease_id"])
-            )
-        code = getattr(excinfo.value, "code", None)
-        assert code == "dependency_unavailable"
-        # context manager exit rolls back the uncommitted transaction
+    await coordinator.handle_request(
+        ids["runtime_id"],
+        worker_start_v1=True,
+        frame=_request_frame(ids),
+    )
     await database.dispose()
 
     after = await _snapshot(settings, ids)
+    # C's consume, task transition and outbox all rolled back with B's write.
     assert after["run_status"] == "leased"
     assert after["run_started_at"] is None
     assert after["task_status"] == before["task_status"] == "authorized"
     assert after["task_state_version"] == before["task_state_version"]
     assert after["auth_status"] == "approved"
     assert after["auth_consumed_at"] is None
-    assert after["acceptance_status"] == "accepted"
-    assert after["outbox_types"] == before["outbox_types"] == []
-    assert sent == []
-
-
-async def test_bc3_commit_failure_rolls_back_run_task_authorization_and_outbox() -> None:
-    settings, ids = await _seed_flow()
-    database = create_database(settings)
-    sent: list[dict[str, Any]] = []
-    connection = _connection(ids["runtime_id"], sent)
-    before = await _snapshot(settings, ids)
-
-    async with database.session_factory() as session:
-        service = GatewayService(
-            session, cast(Any, None), authorizations=ReferenceWorkAuthorizationPort()
-        )
-        assert (
-            await service.handle_run_frame(
-                connection, _started_frame(ids["run_id"], ids["lease_id"])
-            )
-            is True
-        )
-        # Simulated commit failure: the transaction never commits.
-        await session.rollback()
-    await database.dispose()
-
-    after = await _snapshot(settings, ids)
-    assert after["run_status"] == "leased"
-    assert after["run_started_at"] is None
-    assert after["task_status"] == "authorized"
-    assert after["task_state_version"] == before["task_state_version"]
-    assert after["auth_status"] == "approved"
-    assert after["auth_consumed_at"] is None
+    assert after["auth_state_version"] == before["auth_state_version"]
     assert after["outbox_types"] == []
-    assert sent == []
+    # Only a denial is sent; no grant/permit decision was committed.
+    assert [f["type"] for _, f in sent] == ["run.start_denied"]
+    assert sent[0][1]["payload"]["reason_code"] == "dependency_unavailable"
+    assert sent[0][1]["correlation_id"] == "req-1"
+    assert after["permits"] == [
+        {
+            "status": "denied",
+            "failure_code": None,
+            "confirmed_at": None,
+            "grant_attempts": 0,
+            "grant_ack_status": None,
+            "grant_command_id": None,
+            "deny_reason": "dependency_unavailable",
+        }
+    ]
+    assert after["command_types"].count("run.start_granted") == 0
 
 
-async def test_bc3_successful_commit_persists_run_state_with_consumed_at() -> None:
+async def test_bc3_confirmation_is_recorded_once_without_overwriting_started_at() -> None:
     settings, ids = await _seed_flow()
     database = create_database(settings)
-    sent: list[dict[str, Any]] = []
-    connection = _connection(ids["runtime_id"], sent)
+    sent: list[tuple[str, dict[str, Any]]] = []
+    coordinator = WorkerStartCoordinator(
+        database.session_factory,
+        ReferenceWorkAuthorizationPort(),
+        _recording_sender(sent),
+    )
+    await coordinator.handle_request(
+        ids["runtime_id"], worker_start_v1=True, frame=_request_frame(ids)
+    )
+    grant = sent[0][1]
+    assert grant["type"] == "run.start_granted"
+    grant_command_id = grant["command_id"]
+    before = await _snapshot(settings, ids)
+    assert before["run_status"] == "running"
+    assert before["run_started_at"] == before["auth_consumed_at"]
 
+    connection = _connection(ids["runtime_id"], [])
     async with database.session_factory() as session:
-        service = GatewayService(
-            session, cast(Any, None), authorizations=ReferenceWorkAuthorizationPort()
-        )
+        service = GatewayService(session, cast(Any, None), authorizations=None)
         assert (
-            await service.handle_run_frame(
-                connection, _started_frame(ids["run_id"], ids["lease_id"])
-            )
+            await service.handle_run_frame(connection, _confirm_frame(ids, grant_command_id))
             is True
+        )
+        await session.commit()
+    async with database.session_factory() as session:
+        service = GatewayService(session, cast(Any, None), authorizations=None)
+        # Duplicate confirmation records nothing again and never re-runs C.
+        assert (
+            await service.handle_run_frame(connection, _confirm_frame(ids, grant_command_id))
+            is False
         )
         await session.commit()
     await database.dispose()
 
+    after = await _snapshot(settings, ids)
+    assert after["run_status"] == "running"
+    assert after["run_started_at"] == before["run_started_at"]
+    assert after["auth_consumed_at"] == before["auth_consumed_at"]
+    assert after["auth_state_version"] == before["auth_state_version"]
+    assert after["task_state_version"] == before["task_state_version"]
+    assert after["outbox_types"] == before["outbox_types"]
+    assert after["permits"][0]["confirmed_at"] is not None
+    assert after["permits"][0]["grant_attempts"] == 1
+
+
+async def test_bc4_grant_never_attempted_converges_to_failed() -> None:
+    settings, ids = await _seed_flow()
+    database = create_database(settings)
+    sent: list[tuple[str, dict[str, Any]]] = []
+    coordinator = WorkerStartCoordinator(
+        database.session_factory,
+        ReferenceWorkAuthorizationPort(),
+        _recording_sender(sent),
+    )
+    await coordinator.handle_request(
+        ids["runtime_id"], worker_start_v1=True, frame=_request_frame(ids)
+    )
+    started = await _snapshot(settings, ids)
+    assert started["run_status"] == "running"
+
+    # Simulate a crash after commit but before any delivery attempt: the
+    # persisted attempt counter is 0 and the deadline has passed.
+    past = datetime.now(UTC) - timedelta(seconds=5)
+    async with database.session_factory() as session:
+        permit = await session.get(RunStartPermit, (ids["run_id"], ids["lease_id"]))
+        assert permit is not None
+        permit.grant_attempts = 0
+        permit.grant_first_attempt_at = None
+        permit.grant_last_attempt_at = None
+        permit.grant_expires_at = past
+        await session.commit()
+
+    reconciler = WorkerStartReconciler(database.session_factory, ReferenceWorkAuthorizationPort())
+    report = await reconciler.reconcile_once(run_ids=[ids["run_id"]])
+    assert report.scanned == 1
+    assert report.failed == 1
+    assert report.lost == 0
+    # A fresh reconciler instance (restart) finds nothing more to do.
+    again = await WorkerStartReconciler(
+        database.session_factory, ReferenceWorkAuthorizationPort()
+    ).reconcile_once(run_ids=[ids["run_id"]])
+    assert (again.scanned, again.failed, again.lost) == (0, 0, 0)
+    await database.dispose()
+
+    snap = await _snapshot(settings, ids)
+    assert snap["run_status"] == "failed"
+    assert snap["run_failure_code"] == FAIL_GRANT_UNDELIVERED
+    assert snap["task_status"] == "open"
+    assert snap["task_assignee_id"] is None
+    assert snap["acceptance_status"] == "superseded"
+    # Consumed authorization is untouched by the failure convergence.
+    assert snap["auth_status"] == "consumed"
+    assert snap["auth_consumed_at"] == started["auth_consumed_at"]
+    assert snap["auth_state_version"] == started["auth_state_version"]
+    assert snap["outbox_types"].count("task.started") == 1
+    assert snap["outbox_types"].count("task.execution_failed") == 1
+    assert snap["permits"][0]["status"] == "failed"
+    assert snap["permits"][0]["failure_code"] == FAIL_GRANT_UNDELIVERED
+    # No new permit or grant command was created by recovery.
+    assert len(snap["permits"]) == 1
+    assert snap["command_types"].count("run.start_granted") == 1
+
+
+async def test_bc4_attempted_unconfirmed_waits_for_grace_then_converges_lost() -> None:
+    settings, ids = await _seed_flow()
+    database = create_database(settings)
+    sent: list[tuple[str, dict[str, Any]]] = []
+    coordinator = WorkerStartCoordinator(
+        database.session_factory,
+        ReferenceWorkAuthorizationPort(),
+        _recording_sender(sent),
+    )
+    await coordinator.handle_request(
+        ids["runtime_id"], worker_start_v1=True, frame=_request_frame(ids)
+    )
+    started = await _snapshot(settings, ids)
+    now = datetime.now(UTC)
+    async with database.session_factory() as session:
+        permit = await session.get(RunStartPermit, (ids["run_id"], ids["lease_id"]))
+        assert permit is not None
+        permit.grant_attempts = 1  # attempted, no ACK / no confirmation
+        permit.grant_expires_at = now - timedelta(seconds=10)
+        await session.commit()
+
+    # Still inside grant_expires_at + 2 * heartbeat (60s): nothing happens.
+    inside = await WorkerStartReconciler(
+        database.session_factory, ReferenceWorkAuthorizationPort()
+    ).reconcile_once(run_ids=[ids["run_id"]])
+    assert (inside.scanned, inside.failed, inside.lost, inside.skipped) == (
+        1,
+        0,
+        0,
+        1,
+    )
     snap = await _snapshot(settings, ids)
     assert snap["run_status"] == "running"
-    assert snap["run_started_at"] == snap["auth_consumed_at"]
     assert snap["task_status"] == "in_progress"
+    assert snap["outbox_types"].count("task.execution_failed") == 0
+
+    # Past the grace window: the side-effect state is unknown -> lost.
+    beyond = await WorkerStartReconciler(
+        database.session_factory,
+        ReferenceWorkAuthorizationPort(),
+        now=lambda: now + timedelta(seconds=61),
+    ).reconcile_once(run_ids=[ids["run_id"]])
+    assert (beyond.scanned, beyond.failed, beyond.lost) == (1, 0, 1)
+    await database.dispose()
+
+    final = await _snapshot(settings, ids)
+    assert final["run_status"] == "lost"
+    assert final["run_failure_code"] == FAIL_UNCONFIRMED
+    assert final["task_status"] == "open"
+    assert final["acceptance_status"] == "superseded"
+    assert final["task_assignee_id"] is None
+    assert final["auth_status"] == "consumed"
+    assert final["auth_consumed_at"] == started["auth_consumed_at"]
+    assert final["auth_state_version"] == started["auth_state_version"]
+    assert final["outbox_types"].count("task.started") == 1
+    assert final["outbox_types"].count("task.execution_failed") == 1
+    assert final["permits"][0]["status"] == "lost"
+    assert final["permits"][0]["failure_code"] == FAIL_UNCONFIRMED
+    assert len(final["permits"]) == 1
+    assert final["command_types"].count("run.start_granted") == 1
+
+
+async def test_bc4_confirmation_winning_rolls_back_staged_c_failure() -> None:
+    settings, ids = await _seed_flow()
+    database = create_database(settings)
+    sent: list[tuple[str, dict[str, Any]]] = []
+    coordinator = WorkerStartCoordinator(
+        database.session_factory,
+        ReferenceWorkAuthorizationPort(),
+        _recording_sender(sent),
+    )
+    await coordinator.handle_request(
+        ids["runtime_id"], worker_start_v1=True, frame=_request_frame(ids)
+    )
+    grant_command_id = sent[0][1]["command_id"]
+    now = datetime.now(UTC)
+    async with database.session_factory() as session:
+        permit = await session.get(RunStartPermit, (ids["run_id"], ids["lease_id"]))
+        assert permit is not None
+        permit.grant_attempts = 1
+        permit.grant_expires_at = now - timedelta(seconds=61)
+        await session.commit()
+
+    staged = asyncio.Event()
+    release = asyncio.Event()
+
+    async def after_failure_staged() -> None:
+        staged.set()
+        await release.wait()
+
+    port = ReferenceWorkAuthorizationPort(on_after_failure_staged=after_failure_staged)
+    reconciler = WorkerStartReconciler(database.session_factory, port)
+    report_holder: dict[str, Any] = {}
+
+    async def reconcile() -> None:
+        report_holder["report"] = await reconciler.reconcile_once(run_ids=[ids["run_id"]])
+
+    reconcile_task = asyncio.create_task(reconcile())
+    await staged.wait()
+
+    # The actual-start confirmation wins while recovery holds Task/Auth locks
+    # and has only staged C's failure (not yet locked the Run).
+    connection = _connection(ids["runtime_id"], [])
+    async with database.session_factory() as session:
+        service = GatewayService(session, cast(Any, None), authorizations=None)
+        assert (
+            await service.handle_run_frame(connection, _confirm_frame(ids, grant_command_id))
+            is True
+        )
+        await session.commit()
+    release.set()
+    await reconcile_task
+    await database.dispose()
+
+    report = report_holder["report"]
+    assert (report.scanned, report.failed, report.lost, report.skipped) == (
+        1,
+        0,
+        0,
+        1,
+    )
+    snap = await _snapshot(settings, ids)
+    assert snap["run_status"] == "running"
+    assert snap["task_status"] == "in_progress"
+    assert snap["acceptance_status"] == "accepted"
+    assert snap["task_assignee_id"] == ids["agent_id"]
     assert snap["auth_status"] == "consumed"
+    # C's staged failure and Outbox rolled back with the losing sweep.
+    assert snap["outbox_types"].count("task.execution_failed") == 0
     assert snap["outbox_types"].count("task.started") == 1
+    assert snap["permits"][0]["status"] == "granted"
+    assert snap["permits"][0]["confirmed_at"] is not None
+
+
+class FailDuringFailurePort(ReferenceWorkAuthorizationPort):
+    """C write failure during failure convergence: everything rolls back."""
+
+    async def fail_started_run(self, session: AsyncSession, **kwargs: Any) -> None:
+        await super().fail_started_run(session, **kwargs)
+        raise RuntimeError("simulated C write failure after staging")
+
+
+async def test_bc4_failure_convergence_rolls_back_when_either_side_write_fails() -> None:
+    settings, ids = await _seed_flow()
+    database = create_database(settings)
+    sent: list[tuple[str, dict[str, Any]]] = []
+    coordinator = WorkerStartCoordinator(
+        database.session_factory,
+        ReferenceWorkAuthorizationPort(),
+        _recording_sender(sent),
+    )
+    await coordinator.handle_request(
+        ids["runtime_id"], worker_start_v1=True, frame=_request_frame(ids)
+    )
+    now = datetime.now(UTC)
+    async with database.session_factory() as session:
+        permit = await session.get(RunStartPermit, (ids["run_id"], ids["lease_id"]))
+        assert permit is not None
+        permit.grant_attempts = 0
+        permit.grant_expires_at = now - timedelta(seconds=1)
+        await session.commit()
+
+    report = await WorkerStartReconciler(
+        database.session_factory, FailDuringFailurePort()
+    ).reconcile_once(run_ids=[ids["run_id"]])
+    await database.dispose()
+    assert report.scanned == 1
+    assert report.errors == 1
+
+    snap = await _snapshot(settings, ids)
+    assert snap["run_status"] == "running"
+    assert snap["task_status"] == "in_progress"
+    assert snap["acceptance_status"] == "accepted"
+    assert snap["task_assignee_id"] == ids["agent_id"]
+    assert snap["auth_status"] == "consumed"
+    assert snap["outbox_types"].count("task.execution_failed") == 0
+    assert snap["outbox_types"].count("task.started") == 1
+    assert snap["permits"][0]["status"] == "granted"
+    assert snap["permits"][0]["failure_code"] is None
 
 
 # ----------------------------------------------------------------------
@@ -926,3 +1302,47 @@ async def test_b3_adapter_unknown_locators_return_zero() -> None:
     await database.dispose()
     snap = await _snapshot(settings, ids)
     assert snap["run_status"] == "leased"
+
+
+async def test_b_t2_grant_ack_is_recorded_on_the_permit_for_current_runtime_only() -> None:
+    settings, ids = await _seed_flow()
+    database = create_database(settings)
+    sent: list[tuple[str, dict[str, Any]]] = []
+    coordinator = WorkerStartCoordinator(
+        database.session_factory,
+        ReferenceWorkAuthorizationPort(),
+        _recording_sender(sent),
+    )
+    await coordinator.handle_request(
+        ids["runtime_id"], worker_start_v1=True, frame=_request_frame(ids)
+    )
+    grant = sent[0][1]
+    assert grant["type"] == "run.start_granted"
+    grant_command_id = grant["command_id"]
+
+    # An ACK from another runtime/connection must not be credited.
+    other = _connection("another-runtime", [])
+    async with database.session_factory() as session:
+        service = GatewayService(session, cast(Any, None), authorizations=None)
+        await service.handle_command_ack(
+            {"command_id": grant_command_id, "status": "ok"}, connection=other
+        )
+        await session.commit()
+    before = await _snapshot(settings, ids)
+    assert before["permits"][0]["grant_ack_status"] is None
+
+    connection = _connection(ids["runtime_id"], [])
+    async with database.session_factory() as session:
+        service = GatewayService(session, cast(Any, None), authorizations=None)
+        await service.handle_command_ack(
+            {"command_id": grant_command_id, "status": "ok"}, connection=connection
+        )
+        await session.commit()
+    await database.dispose()
+
+    after = await _snapshot(settings, ids)
+    assert after["permits"][0]["grant_ack_status"] == "ok"
+    # The ACK is not an actual start: nothing beyond the ack changes.
+    assert after["permits"][0]["confirmed_at"] is None
+    assert after["run_status"] == "running"
+    assert after["outbox_types"].count("task.started") == 1

@@ -53,6 +53,10 @@ export interface BridgeSessionLike {
   activeRunIds: string[];
   /** Optional disconnect hook (H-01 / B4): release pending permit waits. */
   handleDisconnect?(): void;
+  /** H-01 rev 2: apply welcome negotiation + local runtime id. */
+  configureConnection?(info: { runtimeId: string; workerStartV1: boolean }): void;
+  /** H-01 rev 2: re-send persisted actual-start confirmations. */
+  replayPendingConfirmations?(): void;
 }
 
 export type GatewayTransportStatus =
@@ -65,6 +69,7 @@ export interface WelcomePayload {
   heartbeat_interval_seconds?: number;
   lease_ttl_seconds?: number;
   node_credential?: string;
+  worker_start_v1?: boolean;
 }
 
 export class GatewayTransport {
@@ -196,7 +201,7 @@ export class GatewayTransport {
       dsh_version: DSH_VERSION,
       os: process.platform,
       architecture: process.arch,
-      capabilities: ["shell", "git", "file"],
+      capabilities: ["shell", "git", "file", "worker_start_v1"],
       max_concurrent_runs: 1, // the local bridge drives one DSH run at a time
       active_run_ids: this.options.session.activeRunIds,
     };
@@ -241,6 +246,14 @@ export class GatewayTransport {
           this.nodeCredential = payload.node_credential;
           this.options.onCredentialIssued?.(payload.node_credential, this.runtimeId ?? "");
         }
+        // H-01 rev 2: every connection renegotiates worker_start_v1; the
+        // server echoes it only when both sides declared it. Pending
+        // actual-start confirmations are re-reported after (re)connect.
+        this.options.session.configureConnection?.({
+          runtimeId: this.runtimeId ?? "",
+          workerStartV1: payload.worker_start_v1 === true,
+        });
+        this.options.session.replayPendingConfirmations?.();
         this.startHeartbeat();
         this.welcomeResolve?.();
         this.welcomeResolve = null;
@@ -252,6 +265,8 @@ export class GatewayTransport {
         // the node's own acks and run.* frames flow out via sendFrame.
         return;
       case "run.lease":
+      case "run.start_granted":
+      case "run.start_denied":
       case "run.cancel":
       case "tool_approval.decision":
       case "message.deliver": {

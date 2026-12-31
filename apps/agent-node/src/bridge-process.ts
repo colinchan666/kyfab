@@ -20,8 +20,12 @@
  * credential itself; the bridge never writes credential files.
  */
 
+import { homedir } from "node:os";
+import { join } from "node:path";
+
 import { DshProcessDriver } from "./dsh-driver.ts";
 import { BridgeSession } from "./bridge-session.ts";
+import { FileExecutionJournal, type ExecutionJournal } from "./execution-journal.ts";
 import { GatewayTransport } from "./gateway-transport.ts";
 import type { GatewayFrame } from "./bridge-session.ts";
 
@@ -78,10 +82,23 @@ export class BridgeProcess {
       return { started: false, reason: "missing_gateway_url" };
     }
     const driver = new DshProcessDriver();
-    // H-01 / B4: until X-01 confirms the execution-permit handshake frames,
-    // the real bridge process refuses worker leases it cannot prove are
-    // permitted (execution_permit_unavailable); scheduler leases and the
-    // rest of the frame loop are unaffected.
+    // H-01 rev 2: worker_start_v1 is negotiated on node.welcome (the
+    // session starts unnegotiated and worker leases are refused until a
+    // welcome echoes worker_start_v1: true). Execution intent and pending
+    // confirmations are persisted; if the journal is unavailable the node
+    // refuses to execute a granted worker lease.
+    let journal: ExecutionJournal | null = null;
+    try {
+      const journalPath =
+        process.env.KYFAB_AGENT_EXECUTION_JOURNAL ||
+        join(homedir(), ".kyfab", "agent-node", "execution-journal.json");
+      journal = new FileExecutionJournal(journalPath);
+    } catch (error) {
+      this.out.emit({
+        notification: "protocol_error",
+        message: `execution journal unavailable: ${String(error)}`,
+      });
+    }
     const session = new BridgeSession(
       driver,
       {
@@ -91,7 +108,7 @@ export class BridgeProcess {
       },
       240_000,
       undefined,
-      { requireExecutionPermit: true },
+      { journal },
     );
     const transport = new GatewayTransport({
       url: start.gateway_url,

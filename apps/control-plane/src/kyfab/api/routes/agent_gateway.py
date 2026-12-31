@@ -35,7 +35,12 @@ from kyfab.modules.agent.gateway import (
 )
 from kyfab.modules.agent.models import Run, Runtime
 from kyfab.modules.agent.ports import WorkerAuthorizationPort
-from kyfab.modules.agent.registry import get_registry
+from kyfab.modules.agent.registry import build_registry_notifier, get_registry
+from kyfab.modules.agent.worker_start import (
+    WorkerStartCoordinator,
+    WorkerStartReconciler,
+    persist_attempt_and_send,
+)
 from kyfab.modules.iam.service import AuthPrincipal
 from kyfab.modules.iam.service_credentials import ServiceCredentialService
 from kyfab.modules.messaging.service import dispatch_message_deliver, handle_message_send
@@ -50,6 +55,19 @@ def _worker_authorizations(app: Any) -> WorkerAuthorizationPort | None:
 
     port: WorkerAuthorizationPort | None = getattr(app.state, "worker_authorization_port", None)
     return port
+
+
+def _start_coordinator(app: Any, database: Database) -> WorkerStartCoordinator:
+    coordinator: WorkerStartCoordinator | None = getattr(
+        app.state, "worker_start_coordinator", None
+    )
+    if coordinator is not None:
+        return coordinator
+    return WorkerStartCoordinator(
+        database.session_factory,
+        _worker_authorizations(app),
+        build_registry_notifier(app),
+    )
 
 
 @router.websocket("/agent-gateway")
@@ -116,9 +134,16 @@ async def agent_gateway(websocket: WebSocket) -> None:
             await service.handle_node_hello(connection, payload, auth=auth)
             await session.commit()
             runtime = auth.resolved_runtime
-            registry.register(str(runtime.id), websocket)
+            worker_start_v1 = connection.worker_start_v1
+            registry.register(str(runtime.id), websocket, worker_start_v1=worker_start_v1)
 
-        await _frame_loop(websocket, database, credentials, runtime)
+        await _frame_loop(
+            websocket,
+            database,
+            credentials,
+            runtime,
+            worker_start_v1=worker_start_v1,
+        )
     except WebSocketDisconnect:
         logger.info("gateway: node disconnected")
     except GatewayError as exc:
@@ -138,6 +163,8 @@ async def _frame_loop(
     database: Database,
     credentials: ServiceCredentialService,
     runtime: Any,
+    *,
+    worker_start_v1: bool = False,
 ) -> None:
     """Process node frames until disconnect.
 
@@ -173,6 +200,24 @@ async def _frame_loop(
         payload = frame.get("payload") or {}
         if frame_type in ("node.hello", "node.welcome"):
             raise GatewayError("invalid_frame", f"{frame_type} is not valid mid-stream")
+        if frame_type == "run.start_requested":
+            # H-01 rev 2: the start decision owns its own transactions
+            # (commit before send; refusal rollback + persisted denial).
+            coordinator = _start_coordinator(websocket.app, database)
+            try:
+                await coordinator.handle_request(
+                    str(runtime.id),
+                    worker_start_v1=worker_start_v1,
+                    frame=frame,
+                )
+            except GatewayError as exc:
+                logger.info(
+                    "gateway: dropping %s frame (%s): %s",
+                    frame_type,
+                    exc.code,
+                    exc.message,
+                )
+            continue
         async with database.session_factory() as session:
             service = GatewayService(
                 session,
@@ -183,12 +228,13 @@ async def _frame_loop(
                 runtime=runtime,
                 credential_service=credentials,
                 send_json=lambda f: websocket.send_json(f),
+                worker_start_v1=worker_start_v1,
             )
             try:
                 if frame_type == "node.heartbeat":
                     await service.handle_node_heartbeat(connection, payload)
                 elif frame_type == "command.ack":
-                    await service.handle_command_ack(payload)
+                    await service.handle_command_ack(payload, connection=connection)
                 elif frame_type == "message.send":
                     # B-13 minimal: persist the A2A message. message.send is
                     # a node frame, not a command (no command_id): the
@@ -395,11 +441,12 @@ async def dispatch_run_lease_endpoint(
             runtime=runtime,
             credential_service=credentials,
             send_json=sender,
+            worker_start_v1=registry.worker_start_v1(runtime_id),
         )
-        # H-01 / B1: stage the Run update + command, commit, and only then
-        # send the frame. A refusal or failed commit sends nothing; a send
-        # failure after commit falls to the existing lease-timeout recovery
-        # and never mints a second execution.
+        # H-01 rev 2: stage the Run update + command, commit, persist the
+        # delivery attempt, and only then send the frame. A refusal or failed
+        # commit sends nothing; a send failure after commit leaves an
+        # "attempted, unknown" record for the recovery sweep.
         frame = await service.dispatch_run_lease(
             connection,
             run_id=run_id,
@@ -408,15 +455,13 @@ async def dispatch_run_lease_endpoint(
             else None,
         )
         await session.commit()
-        try:
-            await sender(frame)
-        except Exception:  # noqa: BLE001 — post-commit delivery is best effort
-            logger.warning(
-                "gateway: run.lease frame send failed after commit (run_id=%s, command_id=%s)",
-                run_id,
-                frame.get("command_id"),
-                exc_info=True,
-            )
+        await persist_attempt_and_send(
+            database.session_factory,
+            build_registry_notifier(request.app),
+            command_id=str(frame.get("command_id")),
+            runtime_id=runtime_id,
+            frame=frame,
+        )
         return {"dispatched": True, "command_id": frame.get("command_id")}
 
 
@@ -472,7 +517,38 @@ async def dispatch_run_cancel_endpoint(
             detail=detail,
         )
         await session.commit()
+        await persist_attempt_and_send(
+            database.session_factory,
+            build_registry_notifier(request.app),
+            command_id=str(frame.get("command_id")),
+            runtime_id=str(run.runtime_id),
+            frame=frame,
+        )
         return {"dispatched": True, "command_id": frame.get("command_id")}
+
+
+@router.post(
+    "/agent-gateway/dispatch/worker-start-reconcile",
+    operation_id="reconcileWorkerStarts",
+)
+async def reconcile_worker_starts_endpoint(
+    request: Request,
+    _principal: PrincipalDep,
+) -> dict[str, Any]:
+    """Run one H-01 recovery sweep now (driver entry, local/test only)."""
+
+    _require_driver_environment(request)
+    reconciler: WorkerStartReconciler | None = getattr(
+        request.app.state, "worker_start_reconciler", None
+    )
+    if reconciler is None:
+        raise AppError(
+            "dependency_unavailable",
+            "worker start reconciler is not assembled",
+            status_code=503,
+        )
+    report = await reconciler.reconcile_once()
+    return report.as_dict()
 
 
 @router.post(

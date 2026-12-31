@@ -23,12 +23,29 @@ class GatewayConnectionRegistry:
 
     def __init__(self) -> None:
         self._connections: dict[str, WebSocket] = {}
+        # H-01 rev 2: worker_start_v1 is negotiated per connection; the
+        # registry remembers the current connection's result so driver
+        # entries dispatching on the live socket honour it.
+        self._worker_start_v1: dict[str, bool] = {}
 
-    def register(self, runtime_id: str, websocket: WebSocket) -> None:
+    def register(
+        self,
+        runtime_id: str,
+        websocket: WebSocket,
+        *,
+        worker_start_v1: bool = False,
+    ) -> None:
         self._connections[runtime_id] = websocket
+        self._worker_start_v1[runtime_id] = worker_start_v1
+
+    def worker_start_v1(self, runtime_id: str) -> bool:
+        """Whether the live connection for runtime_id negotiated worker_start_v1."""
+
+        return self._worker_start_v1.get(runtime_id, False)
 
     def unregister(self, runtime_id: str) -> None:
         self._connections.pop(runtime_id, None)
+        self._worker_start_v1.pop(runtime_id, None)
 
     def get(self, runtime_id: str) -> WebSocket | None:
         return self._connections.get(runtime_id)

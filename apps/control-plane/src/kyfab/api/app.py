@@ -1,7 +1,11 @@
 """FastAPI application factory for the Kyfab control plane."""
 
+import asyncio
+import contextlib
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import Any
 
 from fastapi import FastAPI
 
@@ -25,9 +29,16 @@ from kyfab.core.logging import configure_logging
 from kyfab.modules.agent.ports import WorkerAuthorizationPort
 from kyfab.modules.agent.registry import build_registry_notifier
 from kyfab.modules.agent.run_port import UnstartedRunAdapter
+from kyfab.modules.agent.worker_start import (
+    WorkerStartCoordinator,
+    WorkerStartReconciler,
+    persist_attempt_and_send,
+)
 from kyfab.modules.iam.offboarding import UserOffboardingGuard
 from kyfab.modules.iam.oidc import OIDCClient
 from kyfab.modules.work.offboarding import ProjectUserOffboardingGuard
+
+logger = logging.getLogger(__name__)
 
 
 def create_app(
@@ -57,9 +68,49 @@ def create_app(
             infrastructure,
             resolved_settings.infrastructure_timeout_seconds,
         )
+        notifier = build_registry_notifier(app)
+        app.state.worker_start_coordinator = WorkerStartCoordinator(
+            infrastructure.database.session_factory,
+            worker_authorization_port,
+            notifier,
+        )
+        reconciler = WorkerStartReconciler(
+            infrastructure.database.session_factory,
+            worker_authorization_port,
+        )
+        app.state.worker_start_reconciler = reconciler
+
+        async def _deliver_withdrawn(runtime_id: str, frame: dict[str, Any]) -> None:
+            await persist_attempt_and_send(
+                infrastructure.database.session_factory,
+                notifier,
+                command_id=str(frame.get("command_id")),
+                runtime_id=runtime_id,
+                frame=frame,
+            )
+
+        app.state.unstarted_run_port = UnstartedRunAdapter(notify=_deliver_withdrawn)
+
+        recovery_task: asyncio.Task[None] | None = None
+        interval = resolved_settings.worker_start_reconcile_interval_seconds
+        if worker_authorization_port is not None and interval > 0:
+
+            async def _recovery_loop() -> None:
+                while True:
+                    await asyncio.sleep(interval)
+                    try:
+                        await reconciler.reconcile_once()
+                    except Exception:  # noqa: BLE001 — keep the sweep alive
+                        logger.exception("worker start recovery sweep failed")
+
+            recovery_task = asyncio.create_task(_recovery_loop())
         try:
             yield
         finally:
+            if recovery_task is not None:
+                recovery_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await recovery_task
             await infrastructure.aclose()
 
     application = FastAPI(
@@ -99,7 +150,5 @@ def create_app(
     # UnstartedRunPort adapter is exposed for C's expiry/revoke transaction
     # and notifies the node only after the caller commits.
     application.state.worker_authorization_port = worker_authorization_port
-    application.state.unstarted_run_port = UnstartedRunAdapter(
-        notify=build_registry_notifier(application)
-    )
+    application.state.unstarted_run_port = None
     return application

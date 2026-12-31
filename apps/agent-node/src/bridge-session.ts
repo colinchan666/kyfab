@@ -26,6 +26,7 @@ import {
 } from "./event-mapping.ts";
 import type { DshRunSpec, DshRunResult, DriverCallbacks } from "./dsh-driver.ts";
 import { DSH_SIGINT_EXIT_CODE } from "./dsh-driver.ts";
+import type { ExecutionJournal } from "./execution-journal.ts";
 
 /** The driver surface the bridge session depends on. */
 export interface RunDriver {
@@ -75,37 +76,32 @@ export interface BridgeCallbacks {
   onProtocolError?(message: string): void;
 }
 
-/**
- * H-01 / B4: the control-plane execution-permit verifier. The existing
- * protocol cannot prove a worker is permitted to execute before the
- * driver starts (run.started is a "started" notification and
- * command.ack is not a permit); X-01 must confirm the handshake frames
- * before this verifier is backed by the wire. Until then production
- * wiring leaves it unset and `requireExecutionPermit` rejects worker
- * leases with `execution_permit_unavailable`.
- */
-export interface ExecutionPermitContext {
-  runId: string;
-  leaseId: string;
-  /** Lease deadline in epoch milliseconds (already validated). */
-  expiresAtMs: number;
-  signal: AbortSignal;
-}
+/** H-01 rev 2 handshake constants (A/X-01 revision 2). */
+export const WORKER_START_V1 = "worker_start_v1";
 
-export interface ExecutionPermitVerifier {
-  /** Resolve true only when a permit bound to run/lease arrived in time. */
-  waitForPermit(context: ExecutionPermitContext): Promise<boolean>;
-}
+const START_REQUEST_RETRY_INTERVAL_MS = 1_000;
+const START_REQUEST_MAX_RETRIES = 3; // initial send + at most 3 resends
+const START_DENY_REASONS = new Set([
+  "authorization_invalid",
+  "lease_invalid",
+  "run_not_startable",
+  "dependency_unavailable",
+  "request_conflict",
+]);
 
 export interface BridgeSessionOptions {
   /** Injectable clock (epoch ms); defaults to Date.now. */
   now?: () => number;
-  /**
-   * When true, a worker lease is not executed until an execution permit
-   * is granted (H-01 / B4). Scheduler leases are unaffected.
-   */
-  requireExecutionPermit?: boolean;
-  executionPermit?: ExecutionPermitVerifier | null;
+  /** Result of the per-connection worker_start_v1 negotiation. */
+  workerStartNegotiated?: boolean;
+  /** Local runtime id learned from node.welcome (validates grant runtime_id). */
+  runtimeId?: string;
+  /** Durable execution-intent / confirmation journal (required for workers). */
+  journal?: ExecutionJournal | null;
+  /** Retry cadence for run.start_requested (default 1000ms). */
+  startRequestRetryIntervalMs?: number;
+  /** Maximum resends after the initial run.start_requested (default 3). */
+  maxStartRequestRetries?: number;
 }
 
 export interface RunEventPayload {
@@ -158,6 +154,26 @@ export interface A2AMessage {
 /** Contract GatewayMessageDeliver payload. */
 export interface MessageDeliverPayload {
   message: A2AMessage;
+}
+
+interface PendingPreparation {
+  runId: string;
+  leaseId: string;
+  leaseCommandId: string;
+  requestMessageId: string;
+  expiresAtMs: number;
+  runSpec: DshRunSpec;
+  granted: boolean;
+  settled: boolean;
+  retryCount: number;
+  timers: Set<ReturnType<typeof setTimeout>>;
+  resolveDone: () => void;
+  done: Promise<void>;
+}
+
+function hasExactKeys(obj: Record<string, unknown>, keys: string[]): boolean {
+  const actual = Object.keys(obj);
+  return actual.length === keys.length && keys.every((k) => Object.hasOwn(obj, k));
 }
 
 let messageCounter = 0;
@@ -255,11 +271,18 @@ export class BridgeSession {
    */
   private readonly withdrawnRuns = new Set<string>();
   private readonly latestLeaseByRun = new Map<string, string>();
-  /** run_id -> abort handle while waiting for an execution permit. */
-  private readonly pendingPermits = new Map<string, AbortController>();
+  /**
+   * run_id -> pending worker preparation (H-01 rev 2). A preparation
+   * exists from accepted run.lease until denied, cancelled, expired,
+   * disconnected, or the granted run reaches terminal.
+   */
+  private readonly preparations = new Map<string, PendingPreparation>();
   private readonly now: () => number;
-  private readonly requireExecutionPermit: boolean;
-  private readonly executionPermit: ExecutionPermitVerifier | null;
+  private workerStartNegotiated: boolean;
+  private runtimeId: string | null;
+  private readonly journal: ExecutionJournal | null;
+  private readonly requestRetryIntervalMs: number;
+  private readonly maxStartRequestRetries: number;
 
   constructor(
     driver: RunDriver,
@@ -273,8 +296,13 @@ export class BridgeSession {
     this.runTimeoutMs = runTimeoutMs;
     this.commandRetentionMs = commandRetentionMs;
     this.now = options.now ?? (() => Date.now());
-    this.requireExecutionPermit = options.requireExecutionPermit ?? false;
-    this.executionPermit = options.executionPermit ?? null;
+    this.workerStartNegotiated = options.workerStartNegotiated ?? false;
+    this.runtimeId = options.runtimeId ?? null;
+    this.journal = options.journal ?? null;
+    this.requestRetryIntervalMs =
+      options.startRequestRetryIntervalMs ?? START_REQUEST_RETRY_INTERVAL_MS;
+    this.maxStartRequestRetries =
+      options.maxStartRequestRetries ?? START_REQUEST_MAX_RETRIES;
   }
 
   get activeRunIds(): string[] {
@@ -282,13 +310,56 @@ export class BridgeSession {
   }
 
   /**
-   * Transport-notified disconnect: abort every pending execution-permit
-   * wait so its slot is released and the driver is never invoked. A later
-   * permit answer (or replay of the same command) stays inert.
+   * Apply the per-connection handshake result from node.welcome. Any
+   * stale preparation from a previous connection is abandoned; the old
+   * connection's grant would no longer correlate with a pending request.
+   */
+  configureConnection(info: { runtimeId: string; workerStartV1: boolean }): void {
+    for (const prep of [...this.preparations.values()]) {
+      if (!prep.granted) this.settlePreparation(prep);
+    }
+    this.runtimeId = info.runtimeId || null;
+    this.workerStartNegotiated = info.workerStartV1;
+  }
+
+  /**
+   * Transport-notified disconnect: abandon every pending preparation
+   * (release its slot, stop retries, never invoke the driver). Runs whose
+   * driver is already executing keep running; their pending confirmation
+   * is replayed on the next welcome. A late grant becomes inert.
    */
   handleDisconnect(): void {
-    for (const abort of this.pendingPermits.values()) {
-      abort.abort();
+    for (const prep of [...this.preparations.values()]) {
+      if (!prep.granted) this.settlePreparation(prep);
+    }
+    this.workerStartNegotiated = false;
+  }
+
+  /** Re-send persisted actual-start confirmations after a reconnect. */
+  replayPendingConfirmations(): void {
+    const journal = this.journal;
+    if (journal === null) return;
+    let pending;
+    try {
+      pending = journal.listPendingConfirmations();
+    } catch (error) {
+      this.reportProtocolError(`failed to read pending confirmations: ${String(error)}`);
+      return;
+    }
+    for (const item of pending) {
+      this.callbacks.sendFrame({
+        protocol_version: 1,
+        message_id: nextMessageId(),
+        type: "run.started",
+        command_id: null,
+        correlation_id: item.permitId,
+        payload: { run_id: item.runId, lease_id: item.leaseId },
+      });
+      try {
+        journal.markConfirmationSent(item.runId, item.leaseId);
+      } catch (error) {
+        this.reportProtocolError(`failed to clear pending confirmation: ${String(error)}`);
+      }
     }
   }
 
@@ -348,8 +419,16 @@ export class BridgeSession {
       return this.ackCommand(commandId, "rejected", "invalid_payload");
     }
     if (payload.kind !== "worker") return null;
+    // H-01 rev 2: never fall back to "lease means execute". A worker lease
+    // is only accepted on a connection that negotiated worker_start_v1.
+    if (!this.workerStartNegotiated) {
+      return this.ackCommand(commandId, "rejected", "worker_start_unsupported");
+    }
     if (!payload.authorization_id) {
       return this.ackCommand(commandId, "rejected", "missing_authorization");
+    }
+    if (typeof payload.task_id !== "string" || payload.task_id.length === 0) {
+      return this.ackCommand(commandId, "rejected", "invalid_payload");
     }
     // H-01 / B4: a worker must carry a valid, unexpired lease deadline.
     const expiresAtMs = parseLeaseExpiry(payload.lease_expires_at);
@@ -529,93 +608,273 @@ export class BridgeSession {
       return;
     }
     const isWorker = payload.kind === "worker";
-    if (isWorker && this.requireExecutionPermit && this.executionPermit === null) {
-      // H-01 / B4: no handshake-defined permit mechanism is wired, so an
-      // unpermitted real worker is not released to the driver.
-      this.callbacks.sendFrame(
-        this.ackCommand(commandId, "rejected", "execution_permit_unavailable"),
-      );
-      return;
-    }
     this.callbacks.sendFrame(this.ackCommand(commandId, "ok"));
     this.executedLeases.add(commandId);
     this.rememberCommand(commandId);
-    if (isWorker && this.requireExecutionPermit) {
-      await this.runWithExecutionPermit(
-        this.executionPermit as ExecutionPermitVerifier,
-        payload,
-        runSpec,
-      );
+    this.latestLeaseByRun.set(payload.run_id, payload.lease_id);
+    if (isWorker) {
+      await this.prepareWorkerRun(payload, commandId, runSpec);
       return;
     }
-    this.latestLeaseByRun.set(payload.run_id, payload.lease_id);
+    // Scheduler runs are unchanged by H-01: legacy direct start.
     await this.startRun(payload.run_id, payload.lease_id, runSpec);
   }
 
   /**
-   * H-01 / B4: hold the run slot while waiting for the execution permit.
-   * Cancel, disconnect/timeout or lease expiry releases the slot without
-   * ever sending run.started or invoking the driver; a permit that
-   * arrives late (after cancel/expiry) is ignored.
+   * H-01 rev 2 worker Prepare phase: `command.ack(ok)` above only means
+   * the preparation was accepted. The run holds its slot, sends
+   * run.start_requested (retrying the same message_id every interval, up
+   * to maxStartRequestRetries) and waits for run.start_granted or
+   * run.start_denied. The driver is never started here.
    */
-  private async runWithExecutionPermit(
-    verifier: ExecutionPermitVerifier,
+  private async prepareWorkerRun(
     payload: RunLeasePayload,
+    leaseCommandId: string,
     runSpec: DshRunSpec,
   ): Promise<void> {
     const expiresAtMs = parseLeaseExpiry(payload.lease_expires_at);
     if (expiresAtMs === null) return;
-    this.activeRuns.add(payload.run_id);
-    const abort = new AbortController();
-    this.pendingPermits.set(payload.run_id, abort);
-    let started = false;
-    try {
-      const granted = await this.waitForExecutionPermit(verifier, {
-        runId: payload.run_id,
-        leaseId: payload.lease_id,
-        expiresAtMs,
-        signal: abort.signal,
-      });
-      if (!granted || abort.signal.aborted || this.now() >= expiresAtMs) {
-        return;
-      }
-      if (this.withdrawnRuns.has(payload.run_id)) return;
-      this.latestLeaseByRun.set(payload.run_id, payload.lease_id);
-      started = true;
-      await this.startRun(payload.run_id, payload.lease_id, runSpec);
-    } finally {
-      this.pendingPermits.delete(payload.run_id);
-      if (!started) this.activeRuns.delete(payload.run_id);
-    }
+    const runId = payload.run_id;
+    let resolveDone: () => void = () => {};
+    const done = new Promise<void>((resolve) => {
+      resolveDone = resolve;
+    });
+    const prep: PendingPreparation = {
+      runId,
+      leaseId: payload.lease_id,
+      leaseCommandId,
+      requestMessageId: `req-${nextMessageId()}`,
+      expiresAtMs,
+      runSpec,
+      granted: false,
+      settled: false,
+      retryCount: 0,
+      timers: new Set(),
+      resolveDone,
+      done,
+    };
+    this.activeRuns.add(runId);
+    this.preparations.set(runId, prep);
+
+    const expiryTimer = setTimeout(() => {
+      if (!prep.granted) this.settlePreparation(prep);
+    }, Math.max(0, expiresAtMs - this.now()));
+    prep.timers.add(expiryTimer);
+
+    this.sendStartRequest(prep);
+    this.scheduleStartRequestRetry(prep);
+    await prep.done;
   }
 
-  private waitForExecutionPermit(
-    verifier: ExecutionPermitVerifier,
-    context: ExecutionPermitContext,
-  ): Promise<boolean> {
-    return new Promise<boolean>((resolve) => {
-      let settled = false;
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const onAbort = () => finish(false);
-      const finish = (value: boolean) => {
-        if (settled) return;
-        settled = true;
-        if (timer !== undefined) clearTimeout(timer);
-        context.signal.removeEventListener("abort", onAbort);
-        resolve(value);
-      };
-      const remaining = Math.max(0, context.expiresAtMs - this.now());
-      timer = setTimeout(() => finish(false), remaining);
-      if (context.signal.aborted) {
-        finish(false);
+  private sendStartRequest(prep: PendingPreparation): void {
+    this.callbacks.sendFrame({
+      protocol_version: 1,
+      message_id: prep.requestMessageId,
+      type: "run.start_requested",
+      command_id: null,
+      correlation_id: prep.leaseCommandId,
+      payload: { run_id: prep.runId, lease_id: prep.leaseId },
+    });
+  }
+
+  private scheduleStartRequestRetry(prep: PendingPreparation): void {
+    if (prep.retryCount >= this.maxStartRequestRetries) return;
+    const timer = setTimeout(() => {
+      prep.timers.delete(timer);
+      if (prep.settled || prep.granted) return;
+      if (this.now() >= prep.expiresAtMs) {
+        this.settlePreparation(prep);
         return;
       }
-      context.signal.addEventListener("abort", onAbort, { once: true });
-      verifier.waitForPermit(context).then(
-        (granted) => finish(granted === true && this.now() < context.expiresAtMs),
-        () => finish(false),
+      prep.retryCount += 1;
+      // Same request id on every retry: never extend the deadline.
+      this.sendStartRequest(prep);
+      this.scheduleStartRequestRetry(prep);
+    }, this.requestRetryIntervalMs);
+    prep.timers.add(timer);
+  }
+
+  private clearPreparationTimers(prep: PendingPreparation): void {
+    for (const timer of prep.timers) clearTimeout(timer);
+    prep.timers.clear();
+  }
+
+  /** End a preparation without executing; releases the slot and resolves handleLease. */
+  private settlePreparation(prep: PendingPreparation): void {
+    if (prep.settled) return;
+    prep.settled = true;
+    this.clearPreparationTimers(prep);
+    if (this.preparations.get(prep.runId) === prep) {
+      this.preparations.delete(prep.runId);
+    }
+    if (!prep.granted) {
+      this.activeRuns.delete(prep.runId);
+    }
+    prep.resolveDone();
+  }
+
+  /**
+   * H-01 rev 2 Grant: a server command frame carrying the sole permit for
+   * this (run_id, lease_id). It is accepted only for the current pending
+   * request on this connection with the exact run/lease/runtime and an
+   * unexpired grant_expires_at equal to the original lease deadline.
+   * ACK means received; the driver still starts only after local checks.
+   */
+  async handleStartGranted(frame: GatewayFrame): Promise<void> {
+    const commandId = commandIdOf(frame);
+    if (commandId === null) {
+      this.reportProtocolError(
+        "run.start_granted without command_id: refused (GatewayCommandAck requires a non-empty command_id)",
       );
+      return;
+    }
+    const fingerprint = JSON.stringify([frame.type, frame.payload ?? null]);
+    const conflict = this.commandGuard(commandId, fingerprint);
+    if (conflict !== null) {
+      this.callbacks.sendFrame(this.conflictAck(commandId));
+      return;
+    }
+    if (this.ackedCommands.has(commandId)) {
+      const cached = this.ackedCommands.get(commandId) as GatewayFrame;
+      this.callbacks.sendFrame(cached);
+      return;
+    }
+    const raw = frame.payload;
+    if (
+      typeof raw !== "object" ||
+      raw === null ||
+      !hasExactKeys(raw as Record<string, unknown>, [
+        "run_id",
+        "lease_id",
+        "runtime_id",
+        "grant_expires_at",
+      ])
+    ) {
+      this.callbacks.sendFrame(this.ackCommand(commandId, "rejected", "invalid_payload"));
+      return;
+    }
+    const payload = raw as Record<string, unknown>;
+    const runId = payload.run_id;
+    const leaseId = payload.lease_id;
+    const prep = typeof runId === "string" ? this.preparations.get(runId) : undefined;
+    if (prep === undefined || prep.granted) {
+      this.callbacks.sendFrame(this.ackCommand(commandId, "rejected", "no_pending_request"));
+      return;
+    }
+    if (typeof leaseId !== "string" || leaseId !== prep.leaseId) {
+      this.callbacks.sendFrame(this.ackCommand(commandId, "rejected", "permit_mismatch"));
+      return;
+    }
+    if (
+      typeof frame.correlation_id !== "string" ||
+      frame.correlation_id !== prep.requestMessageId
+    ) {
+      this.callbacks.sendFrame(this.ackCommand(commandId, "rejected", "permit_mismatch"));
+      return;
+    }
+    if (
+      typeof payload.runtime_id !== "string" ||
+      this.runtimeId === null ||
+      payload.runtime_id !== this.runtimeId
+    ) {
+      this.callbacks.sendFrame(this.ackCommand(commandId, "rejected", "permit_mismatch"));
+      return;
+    }
+    const grantExpiresAtMs = parseLeaseExpiry(payload.grant_expires_at);
+    if (grantExpiresAtMs === null) {
+      this.callbacks.sendFrame(this.ackCommand(commandId, "rejected", "invalid_payload"));
+      return;
+    }
+    // The permit cannot extend the original lease deadline.
+    if (grantExpiresAtMs !== prep.expiresAtMs) {
+      this.callbacks.sendFrame(this.ackCommand(commandId, "rejected", "permit_mismatch"));
+      return;
+    }
+    const now = this.now();
+    if (
+      now >= prep.expiresAtMs ||
+      now >= grantExpiresAtMs ||
+      prep.settled ||
+      this.withdrawnRuns.has(prep.runId)
+    ) {
+      this.callbacks.sendFrame(this.ackCommand(commandId, "rejected", "permit_expired"));
+      this.settlePreparation(prep);
+      return;
+    }
+    // Durable single-execution intent BEFORE invoking the driver. If the
+    // journal is unavailable or already holds this lease, refuse.
+    const journal = this.journal;
+    if (journal === null) {
+      this.callbacks.sendFrame(
+        this.ackCommand(commandId, "rejected", "execution_journal_unavailable"),
+      );
+      this.settlePreparation(prep);
+      return;
+    }
+    let claimed = false;
+    try {
+      claimed = journal.claimExecution(prep.runId, prep.leaseId, commandId);
+    } catch (error) {
+      this.reportProtocolError(`execution journal unavailable: ${String(error)}`);
+      this.callbacks.sendFrame(
+        this.ackCommand(commandId, "rejected", "execution_journal_unavailable"),
+      );
+      this.settlePreparation(prep);
+      return;
+    }
+    if (!claimed) {
+      this.callbacks.sendFrame(this.ackCommand(commandId, "rejected", "already_started"));
+      this.settlePreparation(prep);
+      return;
+    }
+    // Re-check after journal I/O: cancel/expiry may have raced in.
+    if (
+      prep.settled ||
+      this.withdrawnRuns.has(prep.runId) ||
+      this.now() >= prep.expiresAtMs
+    ) {
+      this.callbacks.sendFrame(this.ackCommand(commandId, "rejected", "permit_expired"));
+      this.settlePreparation(prep);
+      return;
+    }
+    this.callbacks.sendFrame(this.ackCommand(commandId, "ok"));
+    prep.granted = true;
+    this.clearPreparationTimers(prep);
+    await this.startRun(prep.runId, prep.leaseId, prep.runSpec, {
+      permitId: commandId,
+      prep,
     });
+  }
+
+  /** H-01 rev 2: run.start_denied ends the preparation; no ack is sent. */
+  handleStartDenied(frame: GatewayFrame): void {
+    if (frame.command_id !== null && frame.command_id !== undefined) {
+      this.reportProtocolError("run.start_denied carries no command_id");
+      return;
+    }
+    const raw = frame.payload;
+    if (
+      typeof raw !== "object" ||
+      raw === null ||
+      !hasExactKeys(raw as Record<string, unknown>, ["run_id", "lease_id", "reason_code"])
+    ) {
+      this.reportProtocolError("run.start_denied has an invalid payload");
+      return;
+    }
+    const payload = raw as Record<string, unknown>;
+    const prep = typeof payload.run_id === "string" ? this.preparations.get(payload.run_id) : undefined;
+    if (
+      prep === undefined ||
+      prep.granted ||
+      payload.lease_id !== prep.leaseId ||
+      frame.correlation_id !== prep.requestMessageId ||
+      typeof payload.reason_code !== "string" ||
+      !START_DENY_REASONS.has(payload.reason_code)
+    ) {
+      this.reportProtocolError("run.start_denied does not match a pending start request");
+      return;
+    }
+    this.settlePreparation(prep);
   }
 
   /**
@@ -675,13 +934,12 @@ export class BridgeSession {
     const reasonCode = typeof payload.reason_code === "string" ? payload.reason_code : null;
     const detail = typeof payload.detail === "string" ? payload.detail : null;
     this.cancelReasons.set(runId, detail !== null && reasonCode !== null ? `${reasonCode}: ${detail}` : (reasonCode ?? "unspecified"));
-    // While waiting for an execution permit the driver has not started:
-    // abort the wait (and withdraw the run) instead of cancelling a
-    // process that does not exist.
-    const pendingPermit = this.pendingPermits.get(runId);
-    if (pendingPermit !== undefined) {
+    // A preparation waiting for its grant has no driver process: cancel
+    // takes priority, withdraws the run and settles the preparation.
+    const prep = this.preparations.get(runId);
+    if (prep !== undefined && !prep.granted) {
       this.withdrawnRuns.add(runId);
-      pendingPermit.abort();
+      this.settlePreparation(prep);
       return;
     }
     await this.driver.cancel();
@@ -746,6 +1004,12 @@ export class BridgeSession {
       case "run.lease":
         await this.handleLease(frame);
         return;
+      case "run.start_granted":
+        await this.handleStartGranted(frame);
+        return;
+      case "run.start_denied":
+        this.handleStartDenied(frame);
+        return;
       case "run.cancel":
         await this.handleCancel(frame);
         return;
@@ -765,25 +1029,53 @@ export class BridgeSession {
     }
   }
 
-  /** Start a run and drive it to a terminal result frame. */
-  async startRun(runId: string, leaseId: string, spec: DshRunSpec): Promise<void> {
+  /**
+   * Start a run and drive it to a terminal result frame.
+   *
+   * H-01 rev 2: for a granted worker run (permitId given) `run.started`
+   * is sent ONLY from the driver's explicit onStarted callback, with
+   * correlation_id = permit id, after a pending-confirmation journal
+   * record is persisted. The call entry, synthesized status events and
+   * completion are never treated as the start signal. Scheduler runs
+   * keep the legacy start behaviour.
+   */
+  async startRun(
+    runId: string,
+    leaseId: string,
+    spec: DshRunSpec,
+    options: { permitId?: string; prep?: PendingPreparation } = {},
+  ): Promise<void> {
+    const prep = options.prep;
+    const permitId = options.permitId;
+    const workerStart = permitId !== undefined;
     this.activeRuns.add(runId);
-    this.callbacks.sendFrame({
-      protocol_version: 1,
-      message_id: nextMessageId(),
-      type: "run.started",
-      command_id: null,
-      correlation_id: null,
-      payload: { run_id: runId, lease_id: leaseId },
-    });
-    // The real DSH stream has no run-status event (B05-11): the bridge
-    // synthesizes the running status at the lifecycle node so the run
-    // event stream carries a legal RunStatus record.
-    this.emitMapped(runId, { type: "run_status", status: "running" });
+    let startedReported = !workerStart;
+    const reportStarted = (): void => {
+      if (startedReported) return;
+      startedReported = true;
+      this.onDriverStarted(runId, leaseId, permitId as string);
+    };
+    if (!workerStart) {
+      this.callbacks.sendFrame({
+        protocol_version: 1,
+        message_id: nextMessageId(),
+        type: "run.started",
+        command_id: null,
+        correlation_id: null,
+        payload: { run_id: runId, lease_id: leaseId },
+      });
+      // The real DSH stream has no run-status event (B05-11): the bridge
+      // synthesizes the running status at the lifecycle node so the run
+      // event stream carries a legal RunStatus record.
+      this.emitMapped(runId, { type: "run_status", status: "running" });
+    }
     try {
       const result = await this.driver.run(
         spec,
-        { onEvent: (event) => this.emitMapped(runId, event) },
+        {
+          onEvent: (event) => this.emitMapped(runId, event),
+          ...(workerStart ? { onStarted: reportStarted } : {}),
+        },
         this.runTimeoutMs,
       );
       this.sendResultFrame(runId, leaseId, result);
@@ -808,7 +1100,53 @@ export class BridgeSession {
       // a terminal run.
       this.eventSeqs.delete(runId);
       this.cancelReasons.delete(runId);
+      if (prep !== undefined) {
+        prep.settled = true;
+        this.clearPreparationTimers(prep);
+        if (this.preparations.get(prep.runId) === prep) {
+          this.preparations.delete(prep.runId);
+        }
+        prep.resolveDone();
+      }
     }
+  }
+
+  /**
+   * Driver reported DSH actually started: persist the pending
+   * confirmation, send run.started (correlation_id = permit id), clear
+   * the pending record and emit the synthesized running status event.
+   */
+  private onDriverStarted(runId: string, leaseId: string, permitId: string): void {
+    const journal = this.journal;
+    if (journal !== null) {
+      try {
+        journal.recordConfirmationPending(runId, leaseId, permitId);
+      } catch (error) {
+        // The driver already started; still report the confirmation, the
+        // failed journal write is surfaced as a protocol error.
+        this.reportProtocolError(
+          `failed to persist start confirmation before send: ${String(error)}`,
+        );
+      }
+    }
+    this.callbacks.sendFrame({
+      protocol_version: 1,
+      message_id: nextMessageId(),
+      type: "run.started",
+      command_id: null,
+      correlation_id: permitId,
+      payload: { run_id: runId, lease_id: leaseId },
+    });
+    if (journal !== null) {
+      try {
+        journal.markConfirmationSent(runId, leaseId);
+      } catch (error) {
+        this.reportProtocolError(
+          `failed to clear sent start confirmation: ${String(error)}`,
+        );
+      }
+    }
+    this.emitMapped(runId, { type: "run_status", status: "running" });
   }
 
   /** Map and forward one DSH event with the next contract seq. */
