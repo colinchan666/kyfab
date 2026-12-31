@@ -23,6 +23,7 @@ from kyfab.core.errors import DomainError
 from kyfab.core.ids import new_id
 from kyfab.modules.iam.authorization import project_role_allows
 from kyfab.modules.iam.models import Team, TeamMembership, User
+from kyfab.modules.iam.offboarding import lock_active_project_users
 from kyfab.modules.iam.service import AuthPrincipal
 from kyfab.modules.platform.audit import append_audit_event
 from kyfab.modules.work.bindings import ManagerBindingInfo, ManagerBindingPort
@@ -148,6 +149,13 @@ class ProjectService:
 
         port = self._require_binding_port()
         clean_settings = validate_project_settings(settings)
+        # ADR 0006 lock order: user rows before team/project rows. The creator
+        # becomes project owner, so serialize with IAM user disable.
+        await lock_active_project_users(
+            self._session,
+            enterprise_id=principal.enterprise_id,
+            user_ids=(principal.user_id,),
+        )
         team = await self._session.scalar(
             select(Team)
             .where(Team.id == team_id, Team.enterprise_id == principal.enterprise_id)
@@ -252,8 +260,11 @@ class ProjectService:
             changed.append("description")
         if settings is not None:
             clean_settings = validate_project_settings(settings)
-            if clean_settings != project.settings:
-                project.settings = clean_settings
+            # ADR 0006 / contract ProjectSettings: PATCH merges provided
+            # properties into the stored object; omitted properties remain.
+            merged_settings = {**project.settings, **clean_settings}
+            if merged_settings != project.settings:
+                project.settings = merged_settings
                 changed.append("settings")
         archiving = status == "archived" and not archived
         if status is not None and status != project.status and not archiving:
@@ -357,6 +368,12 @@ class ProjectService:
 
         if role not in PROJECT_ROLES:
             raise DomainError("validation_failed", f"Unknown project role: {role}")
+        # ADR 0006 lock order: lock the prospective member before the project.
+        await lock_active_project_users(
+            self._session,
+            enterprise_id=principal.enterprise_id,
+            user_ids=(user_id,),
+        )
         project = await self._require_project(project_id, principal)
         await self._require_project_action(project, principal, "project.member.manage")
         self._ensure_project_active(project)
@@ -405,6 +422,13 @@ class ProjectService:
 
         if role not in PROJECT_ROLES:
             raise DomainError("validation_failed", f"Unknown project role: {role}")
+        if role in MANAGER_ROLES:
+            # ADR 0006: lock the user receiving admin duties before project rows.
+            await lock_active_project_users(
+                self._session,
+                enterprise_id=principal.enterprise_id,
+                user_ids=(user_id,),
+            )
         project = await self._require_project(project_id, principal)
         await self._require_project_action(project, principal, "project.member.manage")
         self._ensure_project_active(project)
@@ -518,27 +542,32 @@ class ProjectService:
                     Task.status.in_(TASK_ACTIVE_STATUSES),
                 )
                 .with_for_update()
+                .execution_options(populate_existing=True)
             )
         )
         now = _utcnow()
         reason = "project archived"
         for task in active:
             acceptance = await self._session.scalar(
-                select(TaskAcceptance).where(
+                select(TaskAcceptance)
+                .where(
                     TaskAcceptance.task_id == task.id,
                     TaskAcceptance.status.in_((ACCEPTANCE_OFFERED, ACCEPTANCE_ACCEPTED)),
                 )
+                .execution_options(populate_existing=True)
             )
             superseded_id = None
             if acceptance is not None and supersede_acceptance(acceptance):
                 superseded_id = acceptance.id
             authorization = await self._session.scalar(
-                select(TaskExecutionAuthorization).where(
+                select(TaskExecutionAuthorization)
+                .where(
                     TaskExecutionAuthorization.task_id == task.id,
                     TaskExecutionAuthorization.status.in_(
                         (AUTHORIZATION_PENDING, AUTHORIZATION_APPROVED)
                     ),
                 )
+                .execution_options(populate_existing=True)
             )
             revoked_id = None
             if authorization is not None:
@@ -571,12 +600,14 @@ class ProjectService:
         # an archived project even if it sat on an already-terminal task.
         leftover = list(
             await self._session.scalars(
-                select(TaskExecutionAuthorization).where(
+                select(TaskExecutionAuthorization)
+                .where(
                     TaskExecutionAuthorization.project_id == project.id,
                     TaskExecutionAuthorization.status.in_(
                         (AUTHORIZATION_PENDING, AUTHORIZATION_APPROVED)
                     ),
                 )
+                .execution_options(populate_existing=True)
             )
         )
         for authorization in leftover:
@@ -597,7 +628,10 @@ class ProjectService:
             Project.enterprise_id == principal.enterprise_id,
         )
         if for_update:
-            query = query.with_for_update()
+            # The session uses expire_on_commit=False; refresh any cached
+            # identity-map instance so stale state/status can never bypass
+            # expected_version or archived-project checks.
+            query = query.with_for_update().execution_options(populate_existing=True)
         project = await self._session.scalar(query)
         if project is None:
             raise _not_found()
@@ -611,10 +645,12 @@ class ProjectService:
 
     async def _get_membership(self, project_id: str, user_id: str) -> ProjectMember | None:
         return await self._session.scalar(
-            select(ProjectMember).where(
+            select(ProjectMember)
+            .where(
                 ProjectMember.project_id == project_id,
                 ProjectMember.user_id == user_id,
             )
+            .execution_options(populate_existing=True)
         )
 
     async def _require_project_action(
@@ -639,28 +675,64 @@ class ProjectService:
         return self._binding_port
 
     async def _ensure_not_manager_owner(self, project: Project, user_id: str) -> None:
-        """Active manager binding owners must remain project admins (OI-2)."""
+        """Active manager binding owners must remain project admins (OI-2).
 
-        if self._binding_port is None:
-            return
-        active = await self._binding_port.get_active_manager(
-            self._session,
-            enterprise_id=project.enterprise_id,
-            project_id=project.id,
-        )
-        if active is not None and active.owner_user_id == user_id:
+        Fail closed when the binding cannot be verified: a missing or failing
+        dependency must never be interpreted as "this project has no manager".
+        A missing/inconsistent active binding is a data conflict (409) that an
+        admin can resolve by replacing the manager Agent first.
+        """
+
+        port = self._require_binding_port()
+        try:
+            active = await port.get_active_manager(
+                self._session,
+                enterprise_id=project.enterprise_id,
+                project_id=project.id,
+            )
+        except DomainError as exc:
+            if exc.code == "dependency_unavailable":
+                raise
+            raise DomainError(
+                "dependency_unavailable",
+                "Unable to verify the active project manager binding",
+            ) from exc
+        except Exception as exc:
+            raise DomainError(
+                "dependency_unavailable",
+                "Unable to verify the active project manager binding",
+            ) from exc
+        if (
+            active is None
+            or active.status != "active"
+            or active.role != "manager"
+            or active.id != project.manager_binding_id
+            or active.enterprise_id != project.enterprise_id
+            or active.project_id != project.id
+        ):
+            raise DomainError(
+                "state_conflict",
+                "Project manager binding is missing or inconsistent; "
+                "replace the manager Agent before changing admin roles",
+            )
+        if active.owner_user_id == user_id:
             raise DomainError(
                 "state_conflict",
                 "Manager binding owner must remain a project admin; replace manager first",
             )
 
     async def _ensure_manager_remains(self, project: Project, *, excluding_user_id: str) -> None:
+        """Require another active owner/admin (same enterprise, active IAM user)."""
+
         remaining = await self._session.scalar(
             select(ProjectMember.id)
+            .join(User, User.id == ProjectMember.user_id)
             .where(
                 ProjectMember.project_id == project.id,
                 ProjectMember.user_id != excluding_user_id,
                 ProjectMember.role.in_(MANAGER_ROLES),
+                User.enterprise_id == project.enterprise_id,
+                User.status == "active",
             )
             .limit(1)
         )
@@ -715,16 +787,20 @@ class ProjectService:
         released = 0
         reason = "released on project membership removal"
         for task_id in offered_ids:
-            task = await self._session.get(Task, task_id, with_for_update=True)
+            task = await self._session.get(
+                Task, task_id, with_for_update=True, populate_existing=True
+            )
             if task is None:
                 continue
             if task.status != "offered" or task.assignee_id != user_id:
                 continue
             acceptance = await self._session.scalar(
-                select(TaskAcceptance).where(
+                select(TaskAcceptance)
+                .where(
                     TaskAcceptance.task_id == task.id,
                     TaskAcceptance.status == ACCEPTANCE_OFFERED,
                 )
+                .execution_options(populate_existing=True)
             )
             if acceptance is None:
                 raise DomainError(

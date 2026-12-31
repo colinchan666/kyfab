@@ -5,7 +5,7 @@ from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Response, status
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -25,6 +25,7 @@ from kyfab.modules.platform.models import AuditEvent
 from kyfab.modules.work.bindings import ManagerBindingInfo, ManagerBindingPort
 from kyfab.modules.work.models import Project, ProjectMember
 from kyfab.modules.work.projects import ProjectService
+from kyfab.modules.work.settings import MAX_PROJECT_TTL_SECONDS
 
 router = APIRouter(tags=["projects"])
 
@@ -36,11 +37,24 @@ IdempotencyHeader = Annotated[str, Header(alias="Idempotency-Key", min_length=1,
 class ProjectSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    offer_ttl_seconds: int | None = Field(default=None, ge=1)
-    execution_authorization_ttl_seconds: int | None = Field(default=None, ge=1)
-    max_active_worker_runs: int | None = Field(default=None, ge=1)
-    auto_accept_allowed: bool | None = None
-    tool_approval_ttl_seconds: int | None = Field(default=None, ge=1)
+    offer_ttl_seconds: StrictInt | None = Field(default=None, ge=1, le=MAX_PROJECT_TTL_SECONDS)
+    execution_authorization_ttl_seconds: StrictInt | None = Field(
+        default=None, ge=1, le=MAX_PROJECT_TTL_SECONDS
+    )
+    max_active_worker_runs: StrictInt | None = Field(default=None, ge=1)
+    auto_accept_allowed: StrictBool | None = None
+    tool_approval_ttl_seconds: StrictInt | None = Field(
+        default=None, ge=1, le=MAX_PROJECT_TTL_SECONDS
+    )
+
+    @model_validator(mode="after")
+    def reject_explicit_nulls(self) -> "ProjectSettings":
+        # Contract properties are non-null integer/boolean; an explicit null is
+        # invalid, not equivalent to omitting the key.
+        for field in self.model_fields_set:
+            if getattr(self, field) is None:
+                raise ValueError(f"{field} must not be null")
+        return self
 
 
 class ProjectResponse(BaseModel):
@@ -256,7 +270,9 @@ async def create_project(
         team_id=str(team_id),
         name=payload.name,
         description=payload.description,
-        settings=(payload.settings.model_dump(exclude_none=True) if payload.settings else {}),
+        settings=(
+            payload.settings.model_dump(exclude_unset=True) if payload.settings is not None else {}
+        ),
         manager_agent_id=str(payload.manager_agent_id),
         manager_agent_version_id=str(payload.manager_agent_version_id),
     )
@@ -343,7 +359,11 @@ async def update_project(
             "description" in payload.model_fields_set and payload.description is None
         ),
         status=payload.status,
-        settings=(payload.settings.model_dump(exclude_none=True) if payload.settings else None),
+        settings=(
+            payload.settings.model_dump(exclude_unset=True)
+            if payload.settings is not None
+            else None
+        ),
     )
     body = _project_response(project).model_dump(mode="json")
     return await complete_idempotent_write(claim, status_code=200, body=body)

@@ -244,9 +244,11 @@ class TaskStateMachineService:
         acceptance = await self._load_current_acceptance(task)
         if acceptance is None or acceptance.status != ACCEPTANCE_OFFERED:
             raise DomainError("state_conflict", "No current offer to accept")
+        now = _utcnow()
+        if _is_expired(acceptance.expires_at, now) or _is_expired(task.offer_expires_at, now):
+            raise DomainError("state_conflict", "The current offer has expired")
         if not await self._guard.may_accept(task=task, actor=actor):
             raise DomainError("forbidden", "Only the current assignee may accept")
-        now = _utcnow()
         acceptance.status = ACCEPTANCE_ACCEPTED
         acceptance.accepted_at = now
         acceptance.mode = "auto" if auto_accept else "manual"
@@ -350,7 +352,9 @@ class TaskStateMachineService:
             raise DomainError("forbidden", "Only the current assignee may submit")
         assert_command_allowed(task, "submit")
         transitions = apply_transitions(task, ("task.submitted",))
-        self._emit(task, transitions, actor=actor, reason=summary)
+        # ADR 0006 / TaskEventData: submission summary uses dedicated data.summary,
+        # never data.reason (which is reserved for decline/cancel/return reasons).
+        self._emit(task, transitions, actor=actor, summary=summary)
         return task
 
     async def review_task(
@@ -450,7 +454,7 @@ class TaskStateMachineService:
                 f"The authorization is already {authorization.status}",
             )
         now = _utcnow()
-        if authorization.expires_at is not None and authorization.expires_at <= now:
+        if _authorization_deadline_passed(authorization.expires_at, now):
             raise DomainError(
                 "state_conflict",
                 "Authorization request has expired",
@@ -483,19 +487,27 @@ class TaskStateMachineService:
         return task
 
     async def expire_authorization(self, *, authorization_id: str) -> Task:
-        """System transition: a pending authorization passed its TTL."""
+        """System transition: a pending or approved authorization passed its TTL.
+
+        state-machines.md §3.2 requires both pending and approved (not yet
+        consumed) authorizations to expire before the worker Run starts,
+        returning the task to open with a superseded acceptance.
+        """
 
         # Same task-first lock order as decide_authorization (see above).
         task_id = await self._peek_authorization_task_id(authorization_id)
         task = await self._require_task(task_id)
         authorization = await self._load_authorization(authorization_id)
-        if authorization.status != AUTHORIZATION_PENDING:
+        if authorization.status not in (AUTHORIZATION_PENDING, AUTHORIZATION_APPROVED):
             raise DomainError(
                 "state_conflict",
                 f"The authorization is already {authorization.status}",
             )
-        if authorization.expires_at is None or authorization.expires_at > _utcnow():
+        if not _authorization_deadline_passed(authorization.expires_at, _utcnow()):
             raise DomainError("state_conflict", "The authorization has not expired yet")
+        # Validate the task transition before mutating any state so a failed
+        # expiry leaves authorization, acceptance and task untouched.
+        assert_command_allowed(task, "expire_authorization")
         authorization.status = AUTHORIZATION_EXPIRED
         authorization.state_version += 1
         acceptance = await self._load_current_acceptance(task)
@@ -506,7 +518,6 @@ class TaskStateMachineService:
         if acceptance is not None and supersede_acceptance(acceptance):
             data["acceptance_id"] = acceptance.id
         self._clear_assignee(task)
-        assert_command_allowed(task, "expire_authorization")
         transitions = apply_transitions(task, ("task.execution_authorization_expired",))
         self._emit(task, transitions, **data)
         return task
@@ -514,7 +525,12 @@ class TaskStateMachineService:
     # --- system transitions driven by worker Run outcomes (B consumes them) --
 
     async def run_started(self, *, task_id: str) -> Task:
-        """System transition: the authorized worker Run started (consumes the approval)."""
+        """System transition: the authorized worker Run started (consumes the approval).
+
+        Rejects expired approvals at/after ``expires_at`` before mutating the
+        authorization or task; the authorization can then be expired by the
+        system sweep (``expire_authorization``).
+        """
 
         task = await self._require_task(task_id)
         await self._ensure_project_active(task.project_id)
@@ -524,10 +540,14 @@ class TaskStateMachineService:
                 "state_conflict",
                 "A worker Run can only start against an approved authorization",
             )
-        authorization.status = AUTHORIZATION_CONSUMED
-        authorization.consumed_at = _utcnow()
-        authorization.state_version += 1
+        now = _utcnow()
+        if _authorization_deadline_passed(authorization.expires_at, now):
+            raise DomainError("state_conflict", "The authorization has expired")
+        # Validate the task transition before mutating authorization/task state.
         assert_command_allowed(task, "run_started")
+        authorization.status = AUTHORIZATION_CONSUMED
+        authorization.consumed_at = now
+        authorization.state_version += 1
         transitions = apply_transitions(task, ("task.started",))
         self._emit(task, transitions, authorization_id=authorization.id)
         return task
@@ -597,7 +617,12 @@ class TaskStateMachineService:
     # --- internals -----------------------------------------------------------
 
     async def _require_task(self, task_id: str) -> Task:
-        task = await self._session.scalar(select(Task).where(Task.id == task_id).with_for_update())
+        task = await self._session.scalar(
+            select(Task)
+            .where(Task.id == task_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
         if task is None:
             raise DomainError("not_found", "Task not found")
         return task
@@ -629,7 +654,10 @@ class TaskStateMachineService:
         if project_id is None:
             raise DomainError("not_found", "Task not found")
         project = await self._session.scalar(
-            select(Project).where(Project.id == project_id).with_for_update()
+            select(Project)
+            .where(Project.id == project_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
         if project is None:
             raise DomainError("not_found", "Project not found")
@@ -640,33 +668,39 @@ class TaskStateMachineService:
 
     async def _load_current_acceptance(self, task: Task) -> TaskAcceptance | None:
         return await self._session.scalar(
-            select(TaskAcceptance).where(
+            select(TaskAcceptance)
+            .where(
                 TaskAcceptance.task_id == task.id,
                 TaskAcceptance.status.in_((ACCEPTANCE_OFFERED, ACCEPTANCE_ACCEPTED)),
             )
+            .execution_options(populate_existing=True)
         )
 
     async def _load_current_authorization(self, task: Task) -> TaskExecutionAuthorization | None:
         return await self._session.scalar(
-            select(TaskExecutionAuthorization).where(
+            select(TaskExecutionAuthorization)
+            .where(
                 TaskExecutionAuthorization.task_id == task.id,
                 TaskExecutionAuthorization.status.in_(
                     (AUTHORIZATION_PENDING, AUTHORIZATION_APPROVED)
                 ),
             )
+            .execution_options(populate_existing=True)
         )
 
     async def _load_authorization_for_acceptance(
         self, acceptance: TaskAcceptance
     ) -> TaskExecutionAuthorization | None:
         return await self._session.scalar(
-            select(TaskExecutionAuthorization).where(
+            select(TaskExecutionAuthorization)
+            .where(
                 TaskExecutionAuthorization.task_id == acceptance.task_id,
                 TaskExecutionAuthorization.acceptance_id == acceptance.id,
                 TaskExecutionAuthorization.status.in_(
                     (AUTHORIZATION_PENDING, AUTHORIZATION_APPROVED, AUTHORIZATION_CONSUMED)
                 ),
             )
+            .execution_options(populate_existing=True)
         )
 
     async def _load_authorization(self, authorization_id: str) -> TaskExecutionAuthorization:
@@ -674,6 +708,7 @@ class TaskStateMachineService:
             select(TaskExecutionAuthorization)
             .where(TaskExecutionAuthorization.id == authorization_id)
             .with_for_update()
+            .execution_options(populate_existing=True)
         )
         if authorization is None:
             raise DomainError("not_found", "Authorization not found")
@@ -730,3 +765,20 @@ class TaskStateMachineService:
 
 def _utcnow() -> datetime:
     return datetime.now(UTC)
+
+
+def _is_expired(expires_at: datetime | None, now: datetime) -> bool:
+    """An expiry timestamp is enforced at and after the boundary."""
+
+    return expires_at is not None and expires_at <= now
+
+
+def _authorization_deadline_passed(expires_at: datetime | None, now: datetime) -> bool:
+    """Authorization deadlines are required; a legacy NULL is never open-ended.
+
+    ADR 0006 / state-machines.md §3.2: an unresolved NULL deadline must block
+    decisions and run start (treated as expired), and the system sweep may
+    expire it.
+    """
+
+    return expires_at is None or expires_at <= now

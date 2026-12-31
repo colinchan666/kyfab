@@ -9,6 +9,7 @@ from kyfab.modules.work.bindings import ManagerBindingInfo, ManagerBindingPort
 from kyfab.modules.work.settings import (
     DEFAULT_EXECUTION_AUTHORIZATION_TTL_SECONDS,
     DEFAULT_OFFER_TTL_SECONDS,
+    MAX_PROJECT_TTL_SECONDS,
     resolve_execution_authorization_ttl,
     resolve_offer_ttl,
     validate_project_settings,
@@ -34,8 +35,14 @@ def test_validate_project_settings_accepts_contract_fields() -> None:
         {"offer_ttl_seconds": 0},
         {"offer_ttl_seconds": -5},
         {"offer_ttl_seconds": True},
+        {"offer_ttl_seconds": None},
+        {"offer_ttl_seconds": MAX_PROJECT_TTL_SECONDS + 1},
         {"execution_authorization_ttl_seconds": "60"},
+        {"execution_authorization_ttl_seconds": None},
+        {"tool_approval_ttl_seconds": MAX_PROJECT_TTL_SECONDS + 1},
+        {"max_active_worker_runs": None},
         {"auto_accept_allowed": 1},
+        {"auto_accept_allowed": None},
     ],
 )
 def test_validate_project_settings_rejects_invalid_values(bad: dict[str, Any]) -> None:
@@ -45,11 +52,27 @@ def test_validate_project_settings_rejects_invalid_values(bad: dict[str, Any]) -
 
 
 def test_resolve_ttl_defaults_and_overrides() -> None:
+    assert MAX_PROJECT_TTL_SECONDS == 2_592_000
     assert resolve_offer_ttl({}) == DEFAULT_OFFER_TTL_SECONDS
     assert resolve_offer_ttl({"offer_ttl_seconds": 90}) == 90
     assert resolve_offer_ttl({"offer_ttl_seconds": 90}, override=45) == 45
+    assert resolve_offer_ttl({}, override=MAX_PROJECT_TTL_SECONDS) == MAX_PROJECT_TTL_SECONDS
     assert resolve_execution_authorization_ttl({}) == DEFAULT_EXECUTION_AUTHORIZATION_TTL_SECONDS
     assert resolve_execution_authorization_ttl({"execution_authorization_ttl_seconds": 30}) == 30
+    assert (
+        resolve_execution_authorization_ttl(
+            {"execution_authorization_ttl_seconds": MAX_PROJECT_TTL_SECONDS}
+        )
+        == MAX_PROJECT_TTL_SECONDS
+    )
+    with pytest.raises(DomainError) as err:
+        resolve_offer_ttl({}, override=MAX_PROJECT_TTL_SECONDS + 1)
+    assert err.value.code == "validation_failed"
+    with pytest.raises(DomainError) as err:
+        resolve_execution_authorization_ttl(
+            {"execution_authorization_ttl_seconds": MAX_PROJECT_TTL_SECONDS + 1}
+        )
+    assert err.value.code == "validation_failed"
 
 
 def test_fake_port_satisfies_protocol_and_binding_invariants() -> None:

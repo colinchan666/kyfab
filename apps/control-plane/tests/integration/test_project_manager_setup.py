@@ -12,6 +12,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
+from unittest.mock import patch
 
 import jsonschema
 import pytest
@@ -36,8 +37,10 @@ from kyfab.modules.work.models import (
     TaskAcceptance,
     TaskExecutionAuthorization,
 )
+from kyfab.modules.work.offboarding import ProjectUserOffboardingGuard
 from kyfab.modules.work.projects import ProjectService
 from kyfab.modules.work.service import TaskActor, TaskStateMachineService
+from kyfab.modules.work.settings import MAX_PROJECT_TTL_SECONDS
 
 pytestmark = [
     pytest.mark.integration,
@@ -825,6 +828,1543 @@ def test_expired_pending_authorization_cannot_be_decided_until_expired() -> None
                     task_row = await session.get(Task, task_id)
                     assert auth_row is not None and auth_row.status == "expired"
                     assert task_row is not None and task_row.status == "open"
+            finally:
+                await db.dispose()
+
+        asyncio.run(run())
+    finally:
+        _cleanup(settings, data)
+
+
+def test_expired_approved_authorization_cannot_run_and_expires_cleanly() -> None:
+    """H-01: approved-but-expired authorizations cannot be consumed and expire cleanly."""
+
+    settings, data = _seed()
+    fake, agents = _fake_with_agents(data, ("mgr", "admin1"))
+    admin1 = _principal(data, "admin1")
+    admin_actor = TaskActor("user", data["admin1_id"])
+    worker_agent = new_id()
+    try:
+
+        async def run() -> None:
+            db = create_database(settings)
+            try:
+                async with db.session_factory() as session:
+                    project, _ = await ProjectService(session, binding_port=fake).create_project(
+                        principal=admin1,
+                        team_id=data["team_id"],
+                        name="Approved expiry",
+                        description=None,
+                        settings={"execution_authorization_ttl_seconds": 300},
+                        manager_agent_id=agents["mgr"][0],
+                        manager_agent_version_id=agents["mgr"][1],
+                    )
+                    svc = TaskStateMachineService(session, PermissiveGuard())
+                    exp_task = await svc.create_task(
+                        enterprise_id=data["enterprise_id"],
+                        project_id=project.id,
+                        title="Expire approved",
+                        human_owner_id=data["admin1_id"],
+                        created_by=admin_actor,
+                    )
+                    ok_task = await svc.create_task(
+                        enterprise_id=data["enterprise_id"],
+                        project_id=project.id,
+                        title="Valid approved",
+                        human_owner_id=data["admin1_id"],
+                        created_by=admin_actor,
+                    )
+                    await session.commit()
+                    project_id, exp_task_id, ok_task_id = project.id, exp_task.id, ok_task.id
+
+                async def approve_agent_task(task_id: str) -> str:
+                    async with db.session_factory() as session:
+                        svc = TaskStateMachineService(session, PermissiveGuard())
+                        task = await session.get(Task, task_id)
+                        assert task is not None
+                        task = await svc.offer_task(
+                            task_id=task_id,
+                            expected_version=task.state_version,
+                            actor=admin_actor,
+                            assignee_type="agent",
+                            assignee_id=worker_agent,
+                        )
+                        task = await svc.accept_task(
+                            task_id=task_id,
+                            expected_version=task.state_version,
+                            actor=TaskActor("agent", worker_agent),
+                        )
+                        auth = await session.scalar(
+                            select(TaskExecutionAuthorization).where(
+                                TaskExecutionAuthorization.task_id == task_id
+                            )
+                        )
+                        assert auth is not None and auth.expires_at is not None
+                        task = await svc.decide_authorization(
+                            authorization_id=auth.id,
+                            expected_version=task.state_version,
+                            actor=admin_actor,
+                            decision="approve",
+                        )
+                        assert task.status == "authorized"
+                        assert auth.status == "approved"
+                        await session.commit()
+                        return auth.id
+
+                auth_exp_id = await approve_agent_task(exp_task_id)
+                auth_ok_id = await approve_agent_task(ok_task_id)
+
+                # Before expiry, expire_authorization is rejected and mutates nothing.
+                async with db.session_factory() as session:
+                    with pytest.raises(DomainError) as err:
+                        await TaskStateMachineService(
+                            session, PermissiveGuard()
+                        ).expire_authorization(authorization_id=auth_exp_id)
+                    assert err.value.code == "state_conflict"
+                    await session.rollback()
+
+                async with db.session_factory() as session:
+                    auth = await session.get(TaskExecutionAuthorization, auth_exp_id)
+                    task = await session.get(Task, exp_task_id)
+                    assert auth is not None and auth.status == "approved"
+                    assert task is not None and task.status == "authorized"
+
+                # Move approved authorization past expires_at.
+                async with db.session_factory() as session:
+                    auth = await session.get(TaskExecutionAuthorization, auth_exp_id)
+                    assert auth is not None
+                    auth.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+                    await session.commit()
+
+                # run_started must reject the expired approval without side effects.
+                async with db.session_factory() as session:
+                    with pytest.raises(DomainError) as err:
+                        await TaskStateMachineService(session, PermissiveGuard()).run_started(
+                            task_id=exp_task_id
+                        )
+                    assert err.value.code == "state_conflict"
+                    assert "expired" in err.value.message.lower()
+                    await session.rollback()
+
+                async with db.session_factory() as session:
+                    auth = await session.get(TaskExecutionAuthorization, auth_exp_id)
+                    task = await session.get(Task, exp_task_id)
+                    assert auth is not None and auth.status == "approved"
+                    assert auth.consumed_at is None
+                    assert task is not None and task.status == "authorized"
+                    assert task.assignee_id == worker_agent
+                    started_events = await session.scalar(
+                        select(func.count())
+                        .select_from(OutboxEvent)
+                        .where(
+                            OutboxEvent.aggregate_id == exp_task_id,
+                            OutboxEvent.type == "task.started",
+                        )
+                    )
+                    assert started_events == 0
+
+                # System sweep expires approved authorization; task returns to open.
+                async with db.session_factory() as session:
+                    task = await TaskStateMachineService(
+                        session, PermissiveGuard()
+                    ).expire_authorization(authorization_id=auth_exp_id)
+                    assert task.status == "open"
+                    await session.commit()
+
+                async with db.session_factory() as session:
+                    auth = await session.get(TaskExecutionAuthorization, auth_exp_id)
+                    task = await session.get(Task, exp_task_id)
+                    acceptance = await session.scalar(
+                        select(TaskAcceptance).where(TaskAcceptance.task_id == exp_task_id)
+                    )
+                    assert auth is not None and auth.status == "expired"
+                    assert task is not None and task.status == "open"
+                    assert task.assignee_type is None and task.assignee_id is None
+                    assert task.offer_expires_at is None
+                    assert acceptance is not None and acceptance.status == "superseded"
+                    events = list(
+                        await session.scalars(
+                            select(OutboxEvent).where(
+                                OutboxEvent.aggregate_id == exp_task_id,
+                                OutboxEvent.type == "task.execution_authorization_expired",
+                            )
+                        )
+                    )
+                    assert len(events) == 1
+                    assert events[0].actor_type == "system"
+                    assert events[0].actor_id == "control-plane"
+
+                # Expiring an already-expired authorization is a conflict with no new event.
+                async with db.session_factory() as session:
+                    with pytest.raises(DomainError) as err:
+                        await TaskStateMachineService(
+                            session, PermissiveGuard()
+                        ).expire_authorization(authorization_id=auth_exp_id)
+                    assert err.value.code == "state_conflict"
+                    await session.rollback()
+                async with db.session_factory() as session:
+                    count = await session.scalar(
+                        select(func.count())
+                        .select_from(OutboxEvent)
+                        .where(
+                            OutboxEvent.aggregate_id == exp_task_id,
+                            OutboxEvent.type == "task.execution_authorization_expired",
+                        )
+                    )
+                    assert count == 1
+
+                # A still-valid approval consumes exactly once; the consumed authorization
+                # can never be rewritten by the expiry sweep.
+                async with db.session_factory() as session:
+                    task = await TaskStateMachineService(session, PermissiveGuard()).run_started(
+                        task_id=ok_task_id
+                    )
+                    assert task.status == "in_progress"
+                    await session.commit()
+                async with db.session_factory() as session:
+                    auth = await session.get(TaskExecutionAuthorization, auth_ok_id)
+                    assert auth is not None and auth.status == "consumed"
+                    assert auth.consumed_at is not None
+                async with db.session_factory() as session:
+                    with pytest.raises(DomainError) as err:
+                        await TaskStateMachineService(
+                            session, PermissiveGuard()
+                        ).expire_authorization(authorization_id=auth_ok_id)
+                    assert err.value.code == "state_conflict"
+                    await session.rollback()
+                async with db.session_factory() as session:
+                    auth = await session.get(TaskExecutionAuthorization, auth_ok_id)
+                    assert auth is not None and auth.status == "consumed"
+
+                # Concurrent expiry and run-start on an expired approval:
+                # expiry wins and no task.started event is written.
+                async with db.session_factory() as session:
+                    race_task = await TaskStateMachineService(
+                        session, PermissiveGuard()
+                    ).create_task(
+                        enterprise_id=data["enterprise_id"],
+                        project_id=project_id,
+                        title="Race expired",
+                        human_owner_id=data["admin1_id"],
+                        created_by=admin_actor,
+                    )
+                    await session.commit()
+                    race_task_id = race_task.id
+                race_auth_id = await approve_agent_task(race_task_id)
+                async with db.session_factory() as session:
+                    auth = await session.get(TaskExecutionAuthorization, race_auth_id)
+                    assert auth is not None
+                    auth.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+                    await session.commit()
+
+                async def _expire() -> str:
+                    async with db.session_factory() as session:
+                        try:
+                            await TaskStateMachineService(
+                                session, PermissiveGuard()
+                            ).expire_authorization(authorization_id=race_auth_id)
+                            await session.commit()
+                            return "expired"
+                        except DomainError as exc:
+                            await session.rollback()
+                            return f"error:{exc.code}"
+
+                async def _start() -> str:
+                    async with db.session_factory() as session:
+                        try:
+                            await TaskStateMachineService(session, PermissiveGuard()).run_started(
+                                task_id=race_task_id
+                            )
+                            await session.commit()
+                            return "started"
+                        except DomainError as exc:
+                            await session.rollback()
+                            return f"error:{exc.code}"
+
+                results = await asyncio.wait_for(asyncio.gather(_expire(), _start()), timeout=15)
+                assert results.count("expired") == 1
+                assert sum(1 for result in results if result.startswith("error:")) == 1
+                async with db.session_factory() as session:
+                    auth = await session.get(TaskExecutionAuthorization, race_auth_id)
+                    task = await session.get(Task, race_task_id)
+                    assert auth is not None and auth.status == "expired"
+                    assert task is not None and task.status == "open"
+                    started = await session.scalar(
+                        select(func.count())
+                        .select_from(OutboxEvent)
+                        .where(
+                            OutboxEvent.aggregate_id == race_task_id,
+                            OutboxEvent.type == "task.started",
+                        )
+                    )
+                    assert started == 0
+            finally:
+                await db.dispose()
+
+        asyncio.run(run())
+    finally:
+        _cleanup(settings, data)
+
+
+def test_accept_task_rejects_expired_offer_for_human_and_agent() -> None:
+    """M-01: expired offers cannot be accepted before the expiry sweep runs."""
+
+    settings, data = _seed()
+    fake, agents = _fake_with_agents(data, ("mgr", "admin1"))
+    admin1 = _principal(data, "admin1")
+    admin_actor = TaskActor("user", data["admin1_id"])
+    human_id = data["member_id"]
+    worker_agent = new_id()
+    try:
+        project_id = asyncio.run(
+            _create_svc_project(settings, data, fake, admin1, "Offer expiry", agents["mgr"])
+        )
+
+        async def run() -> None:
+            db = create_database(settings)
+            try:
+                async with db.session_factory() as session:
+                    svc = TaskStateMachineService(session, PermissiveGuard())
+                    human_task = await svc.create_task(
+                        enterprise_id=data["enterprise_id"],
+                        project_id=project_id,
+                        title="Human expired offer",
+                        human_owner_id=data["admin1_id"],
+                        created_by=admin_actor,
+                    )
+                    agent_task = await svc.create_task(
+                        enterprise_id=data["enterprise_id"],
+                        project_id=project_id,
+                        title="Agent expired offer",
+                        human_owner_id=data["admin1_id"],
+                        created_by=admin_actor,
+                    )
+                    valid_task = await svc.create_task(
+                        enterprise_id=data["enterprise_id"],
+                        project_id=project_id,
+                        title="Valid future offer",
+                        human_owner_id=data["admin1_id"],
+                        created_by=admin_actor,
+                    )
+                    await session.commit()
+                    human_task_id = human_task.id
+                    agent_task_id = agent_task.id
+                    valid_task_id = valid_task.id
+
+                async def offer_and_expire(
+                    task_id: str, assignee_type: Literal["user", "agent"], assignee_id: str
+                ) -> None:
+                    async with db.session_factory() as session:
+                        svc = TaskStateMachineService(session, PermissiveGuard())
+                        task = await session.get(Task, task_id)
+                        assert task is not None
+                        task = await svc.offer_task(
+                            task_id=task_id,
+                            expected_version=task.state_version,
+                            actor=admin_actor,
+                            assignee_type=assignee_type,
+                            assignee_id=assignee_id,
+                        )
+                        acceptance = await session.scalar(
+                            select(TaskAcceptance).where(TaskAcceptance.task_id == task_id)
+                        )
+                        assert acceptance is not None
+                        past = datetime.now(UTC) - timedelta(seconds=1)
+                        acceptance.expires_at = past
+                        task.offer_expires_at = past
+                        await session.commit()
+
+                await offer_and_expire(human_task_id, "user", human_id)
+                await offer_and_expire(agent_task_id, "agent", worker_agent)
+
+                human_actor = TaskActor("user", human_id)
+                for auto_accept in (False, True):
+                    async with db.session_factory() as session:
+                        with pytest.raises(DomainError) as err:
+                            await TaskStateMachineService(session, PermissiveGuard()).accept_task(
+                                task_id=human_task_id,
+                                expected_version=2,
+                                actor=human_actor,
+                                auto_accept=auto_accept,
+                            )
+                        assert err.value.code == "state_conflict"
+                        assert "expired" in err.value.message.lower()
+                        await session.rollback()
+
+                async with db.session_factory() as session:
+                    with pytest.raises(DomainError) as err:
+                        await TaskStateMachineService(session, PermissiveGuard()).accept_task(
+                            task_id=agent_task_id,
+                            expected_version=2,
+                            actor=TaskActor("agent", worker_agent),
+                        )
+                    assert err.value.code == "state_conflict"
+                    await session.rollback()
+
+                async with db.session_factory() as session:
+                    for task_id, expected_assignee in (
+                        (human_task_id, human_id),
+                        (agent_task_id, worker_agent),
+                    ):
+                        task = await session.get(Task, task_id)
+                        acceptance = await session.scalar(
+                            select(TaskAcceptance).where(TaskAcceptance.task_id == task_id)
+                        )
+                        assert task is not None and task.status == "offered"
+                        assert task.assignee_id == expected_assignee
+                        assert acceptance is not None and acceptance.status == "offered"
+                    agent_auth = await session.scalar(
+                        select(func.count())
+                        .select_from(TaskExecutionAuthorization)
+                        .where(TaskExecutionAuthorization.task_id == agent_task_id)
+                    )
+                    assert agent_auth == 0
+
+                # The expiry sweep can still release the expired offers cleanly.
+                for task_id in (human_task_id, agent_task_id):
+                    async with db.session_factory() as session:
+                        task = await TaskStateMachineService(
+                            session, PermissiveGuard()
+                        ).expire_offer(task_id=task_id)
+                        assert task.status == "open"
+                        assert task.assignee_id is None
+                        await session.commit()
+                async with db.session_factory() as session:
+                    for task_id in (human_task_id, agent_task_id):
+                        acceptance = await session.scalar(
+                            select(TaskAcceptance).where(TaskAcceptance.task_id == task_id)
+                        )
+                        assert acceptance is not None and acceptance.status == "expired"
+
+                # An unexpired offer is still accepted normally.
+                async with db.session_factory() as session:
+                    svc = TaskStateMachineService(session, PermissiveGuard())
+                    task = await session.get(Task, valid_task_id)
+                    assert task is not None
+                    task = await svc.offer_task(
+                        task_id=valid_task_id,
+                        expected_version=task.state_version,
+                        actor=admin_actor,
+                        assignee_type="user",
+                        assignee_id=human_id,
+                    )
+                    task = await svc.accept_task(
+                        task_id=valid_task_id,
+                        expected_version=task.state_version,
+                        actor=human_actor,
+                    )
+                    assert task.status == "accepted"
+                    await session.commit()
+            finally:
+                await db.dispose()
+
+        asyncio.run(run())
+    finally:
+        _cleanup(settings, data)
+
+
+def test_stale_session_cannot_bypass_version_or_archive_checks() -> None:
+    """H-03: reusing a session's cached Project cannot bypass version/archive guards."""
+
+    settings, data = _seed()
+    fake, agents = _fake_with_agents(data, ("mgr", "admin1"))
+    admin1 = _principal(data, "admin1")
+    try:
+
+        async def run() -> None:
+            db = create_database(settings)
+            try:
+                async with db.session_factory() as session_a:
+                    project, _ = await ProjectService(session_a, binding_port=fake).create_project(
+                        principal=admin1,
+                        team_id=data["team_id"],
+                        name="H-03 stale session",
+                        description="keep",
+                        settings={"offer_ttl_seconds": 60},
+                        manager_agent_id=agents["mgr"][0],
+                        manager_agent_version_id=agents["mgr"][1],
+                    )
+                    pid = project.id
+                    await session_a.commit()
+
+                async with db.session_factory() as session_a:
+                    stale = await ProjectService(session_a).get_project(pid, admin1)
+                    assert stale.status == "active" and stale.state_version == 1
+                    await session_a.commit()
+
+                    # Session B archives the project (version 1 -> 2) while A keeps
+                    # the cached active/version=1 Project instance.
+                    async with db.session_factory() as session_b:
+                        await ProjectService(session_b, binding_port=fake).update_project(
+                            principal=admin1,
+                            project_id=pid,
+                            expected_version=1,
+                            status="archived",
+                        )
+                        await session_b.commit()
+
+                    with pytest.raises(DomainError) as err:
+                        await ProjectService(session_a, binding_port=fake).update_project(
+                            principal=admin1,
+                            project_id=pid,
+                            expected_version=1,
+                            settings={"offer_ttl_seconds": 111},
+                        )
+                    assert err.value.code == "state_conflict"
+                    await session_a.rollback()
+
+                async with db.session_factory() as session:
+                    current = await session.get(Project, pid)
+                    assert current is not None
+                    assert current.status == "archived"
+                    assert current.state_version == 2
+                    assert current.settings["offer_ttl_seconds"] == 60
+
+                async with db.session_factory() as session:
+                    # Even with the latest version, an archived project rejects settings edits.
+                    with pytest.raises(DomainError) as err:
+                        await ProjectService(session, binding_port=fake).update_project(
+                            principal=admin1,
+                            project_id=pid,
+                            expected_version=2,
+                            settings={"offer_ttl_seconds": 111},
+                        )
+                    assert err.value.code == "state_conflict"
+                    await session.rollback()
+
+                async with db.session_factory() as session:
+                    renamed = await ProjectService(session, binding_port=fake).update_project(
+                        principal=admin1,
+                        project_id=pid,
+                        expected_version=2,
+                        name="Archived rename",
+                    )
+                    assert renamed.status == "archived"
+                    assert renamed.state_version == 3
+                    await session.commit()
+            finally:
+                await db.dispose()
+
+        asyncio.run(run())
+    finally:
+        _cleanup(settings, data)
+
+
+def test_manager_owner_guard_fails_closed_when_binding_cannot_be_verified() -> None:
+    """H-04: admin demotion/removal is fail-closed without a verified active binding."""
+
+    settings, data = _seed()
+    fake, agents = _fake_with_agents(data, ("a1", "admin1"), ("a2", "admin2"))
+    admin1 = _principal(data, "admin1")
+    admin2 = _principal(data, "admin2")
+    try:
+        pid = asyncio.run(
+            _create_svc_project(settings, data, fake, admin1, "H-04 guard", agents["a1"])
+        )
+        asyncio.run(
+            _add_project_member(settings, pid, data["admin2_id"], "admin", data["admin1_id"])
+        )
+
+        async def expect_guard_error(port: Any, operation: str, code: str) -> None:
+            db = create_database(settings)
+            try:
+                async with db.session_factory() as session:
+                    svc = ProjectService(session, binding_port=port)
+                    with pytest.raises(DomainError) as err:
+                        if operation == "demote":
+                            await svc.update_member_role(
+                                principal=admin2,
+                                project_id=pid,
+                                user_id=data["admin1_id"],
+                                role="member",
+                            )
+                        else:
+                            await svc.remove_member(
+                                principal=admin2,
+                                project_id=pid,
+                                user_id=data["admin1_id"],
+                            )
+                    assert err.value.code == code
+                    await session.rollback()
+            finally:
+                await db.dispose()
+
+            check = create_database(settings)
+            try:
+                async with check.session_factory() as session:
+                    owner_membership = await session.scalar(
+                        select(ProjectMember).where(
+                            ProjectMember.project_id == pid,
+                            ProjectMember.user_id == data["admin1_id"],
+                        )
+                    )
+                    admin_membership = await session.scalar(
+                        select(ProjectMember).where(
+                            ProjectMember.project_id == pid,
+                            ProjectMember.user_id == data["admin2_id"],
+                        )
+                    )
+                    assert owner_membership is not None and owner_membership.role == "owner"
+                    assert admin_membership is not None and admin_membership.role == "admin"
+            finally:
+                await check.dispose()
+
+        # 1. No binding port: dependency unavailable (503), never "no manager".
+        for operation in ("demote", "remove"):
+            asyncio.run(expect_guard_error(None, operation, "dependency_unavailable"))
+
+        # 2. Port call failure: dependency unavailable, state untouched.
+        with patch.object(fake, "get_active_manager", side_effect=RuntimeError("binding down")):
+            for operation in ("demote", "remove"):
+                asyncio.run(expect_guard_error(fake, operation, "dependency_unavailable"))
+        with patch.object(
+            fake,
+            "get_active_manager",
+            side_effect=DomainError("dependency_unavailable", "binding service down"),
+        ):
+            for operation in ("demote", "remove"):
+                asyncio.run(expect_guard_error(fake, operation, "dependency_unavailable"))
+
+        # 3. Missing active binding: inconsistent state (409), state untouched.
+        empty_fake = FakeManagerBindingPort(allow_unregistered_agents=True)
+        for operation in ("demote", "remove"):
+            asyncio.run(expect_guard_error(empty_fake, operation, "state_conflict"))
+
+        # 4. Target is the current manager owner: 409, state untouched.
+        for operation in ("demote", "remove"):
+            asyncio.run(expect_guard_error(fake, operation, "state_conflict"))
+
+        # 5. HTTP app without a mounted binding port: both routes return 503 and
+        #    leave membership unchanged.
+        bare_app = create_app(settings)
+        holder: dict[str, AuthPrincipal] = {"principal": admin2}
+        bare_app.dependency_overrides[get_current_principal] = lambda: holder["principal"]
+        with TestClient(bare_app) as client:
+            for operation in ("demote", "remove"):
+                if operation == "demote":
+                    resp = client.patch(
+                        f"/api/v1/projects/{pid}/members/{data['admin1_id']}",
+                        headers={"Idempotency-Key": f"h04-http-demote-{pid}"},
+                        json={"role": "member"},
+                    )
+                else:
+                    resp = client.delete(
+                        f"/api/v1/projects/{pid}/members/{data['admin1_id']}",
+                        headers={"Idempotency-Key": f"h04-http-remove-{pid}"},
+                    )
+                assert resp.status_code == 503, resp.text
+                assert resp.json()["error"]["code"] == "dependency_unavailable"
+
+        # 6. Inconsistent project reference vs active binding: 409, state untouched.
+        async def break_project_reference() -> None:
+            db = create_database(settings)
+            try:
+                async with db.session_factory() as session:
+                    project = await session.get(Project, pid)
+                    assert project is not None
+                    project.manager_binding_id = new_id()
+                    await session.commit()
+            finally:
+                await db.dispose()
+
+        asyncio.run(break_project_reference())
+        for operation in ("demote", "remove"):
+            asyncio.run(expect_guard_error(fake, operation, "state_conflict"))
+    finally:
+        _cleanup(settings, data)
+
+
+def test_manager_remains_requires_active_iam_users() -> None:
+    """H-05: disabled users do not count as remaining active project admins."""
+
+    settings, data = _seed()
+    fake, agents = _fake_with_agents(data, ("a1", "admin1"), ("a2", "admin2"))
+    admin1 = _principal(data, "admin1")
+    admin2 = _principal(data, "admin2")
+    try:
+        pid = asyncio.run(
+            _create_svc_project(settings, data, fake, admin1, "H-05 active admin", agents["a1"])
+        )
+        asyncio.run(
+            _add_project_member(settings, pid, data["admin2_id"], "admin", data["admin1_id"])
+        )
+
+        async def set_user_status(user_id: str, status: str) -> None:
+            db = create_database(settings)
+            try:
+                async with db.session_factory() as session:
+                    user = await session.get(User, user_id)
+                    assert user is not None
+                    user.status = status
+                    await session.commit()
+            finally:
+                await db.dispose()
+
+        asyncio.run(set_user_status(data["admin1_id"], "disabled"))
+
+        async def expect_last_active_admin_error(operation: str) -> None:
+            db = create_database(settings)
+            try:
+                async with db.session_factory() as session:
+                    svc = ProjectService(session, binding_port=fake)
+                    with pytest.raises(DomainError) as err:
+                        if operation == "demote":
+                            await svc.update_member_role(
+                                principal=admin2,
+                                project_id=pid,
+                                user_id=data["admin2_id"],
+                                role="member",
+                            )
+                        else:
+                            await svc.remove_member(
+                                principal=admin2,
+                                project_id=pid,
+                                user_id=data["admin2_id"],
+                            )
+                    assert err.value.code == "state_conflict"
+                    assert "active owner/admin" in err.value.message
+                    await session.rollback()
+            finally:
+                await db.dispose()
+
+        for operation in ("demote", "remove"):
+            asyncio.run(expect_last_active_admin_error(operation))
+
+        async def check_membership() -> None:
+            db = create_database(settings)
+            try:
+                async with db.session_factory() as session:
+                    admin2_membership = await session.scalar(
+                        select(ProjectMember).where(
+                            ProjectMember.project_id == pid,
+                            ProjectMember.user_id == data["admin2_id"],
+                        )
+                    )
+                    assert admin2_membership is not None
+                    assert admin2_membership.role == "admin"
+            finally:
+                await db.dispose()
+
+        asyncio.run(check_membership())
+
+        # Re-activate owner: admin2 can now be demoted because an active admin remains.
+        asyncio.run(set_user_status(data["admin1_id"], "active"))
+
+        async def demote_admin2() -> None:
+            db = create_database(settings)
+            try:
+                async with db.session_factory() as session:
+                    await ProjectService(session, binding_port=fake).update_member_role(
+                        principal=admin1,
+                        project_id=pid,
+                        user_id=data["admin2_id"],
+                        role="member",
+                    )
+                    await session.commit()
+            finally:
+                await db.dispose()
+
+        asyncio.run(demote_admin2())
+    finally:
+        _cleanup(settings, data)
+
+
+def test_project_settings_http_strict_validation_and_ttl_bounds() -> None:
+    """M-03: HTTP settings are strict, reject explicit nulls and bound TTLs."""
+
+    settings, data = _seed()
+    fake, agents = _fake_with_agents(data, ("mgr", "admin1"))
+    admin1 = _principal(data, "admin1")
+    app = create_app(settings)
+    app.state.manager_binding_port = fake
+    holder: dict[str, AuthPrincipal] = {"principal": admin1}
+    app.dependency_overrides[get_current_principal] = lambda: holder["principal"]
+    try:
+        with TestClient(app) as client:
+            created = client.post(
+                f"/api/v1/teams/{data['team_id']}/projects",
+                headers={"Idempotency-Key": f"m03-create-{data['enterprise_id']}"},
+                json={
+                    "name": "M-03 strict settings",
+                    "description": "settings validation",
+                    "manager_agent_id": agents["mgr"][0],
+                    "manager_agent_version_id": agents["mgr"][1],
+                    "settings": {"offer_ttl_seconds": 60, "auto_accept_allowed": False},
+                },
+            )
+            assert created.status_code == 201, created.text
+            pid = created.json()["project"]["id"]
+
+            invalid_settings: list[dict[str, Any]] = [
+                {"offer_ttl_seconds": True},
+                {"offer_ttl_seconds": "60"},
+                {"offer_ttl_seconds": 60.0},
+                {"auto_accept_allowed": 1},
+                {"auto_accept_allowed": "true"},
+                {"offer_ttl_seconds": 0},
+                {"offer_ttl_seconds": -1},
+                {"offer_ttl_seconds": None},
+                {"execution_authorization_ttl_seconds": None},
+                {"auto_accept_allowed": None},
+                {"offer_ttl_seconds": MAX_PROJECT_TTL_SECONDS + 1},
+                {"tool_approval_ttl_seconds": 10**15},
+            ]
+            for idx, bad in enumerate(invalid_settings):
+                resp = client.post(
+                    f"/api/v1/teams/{data['team_id']}/projects",
+                    headers={"Idempotency-Key": f"m03-create-bad-{idx}-{data['enterprise_id']}"},
+                    json={
+                        "name": f"M-03 bad project {idx}",
+                        "description": "invalid",
+                        "manager_agent_id": agents["mgr"][0],
+                        "manager_agent_version_id": agents["mgr"][1],
+                        "settings": bad,
+                    },
+                )
+                assert resp.status_code == 400, (bad, resp.text)
+                assert resp.json()["error"]["code"] == "validation_failed"
+
+                resp = client.patch(
+                    f"/api/v1/projects/{pid}",
+                    headers={"Idempotency-Key": f"m03-patch-bad-{idx}-{pid}"},
+                    json={"settings": bad, "expected_version": 1},
+                )
+                assert resp.status_code == 400, (bad, resp.text)
+                assert resp.json()["error"]["code"] == "validation_failed"
+
+            detail = client.get(f"/api/v1/projects/{pid}")
+            assert detail.status_code == 200
+            assert detail.json()["settings"] == {
+                "offer_ttl_seconds": 60,
+                "auto_accept_allowed": False,
+            }
+            assert detail.json()["state_version"] == 1
+
+            updated = client.patch(
+                f"/api/v1/projects/{pid}",
+                headers={"Idempotency-Key": f"m03-valid-{pid}"},
+                json={
+                    "settings": {
+                        "offer_ttl_seconds": 120,
+                        "execution_authorization_ttl_seconds": MAX_PROJECT_TTL_SECONDS,
+                        "auto_accept_allowed": True,
+                    },
+                    "expected_version": 1,
+                },
+            )
+            assert updated.status_code == 200, updated.text
+            assert updated.json()["settings"] == {
+                "offer_ttl_seconds": 120,
+                "execution_authorization_ttl_seconds": MAX_PROJECT_TTL_SECONDS,
+                "auto_accept_allowed": True,
+            }
+            assert updated.json()["state_version"] == 2
+
+            # ADR 0006: PATCH settings merge provided properties; omitted ones remain.
+            merged = client.patch(
+                f"/api/v1/projects/{pid}",
+                headers={"Idempotency-Key": f"m03-merge-{pid}"},
+                json={
+                    "settings": {"tool_approval_ttl_seconds": 30},
+                    "expected_version": 2,
+                },
+            )
+            assert merged.status_code == 200, merged.text
+            assert merged.json()["settings"] == {
+                "offer_ttl_seconds": 120,
+                "execution_authorization_ttl_seconds": MAX_PROJECT_TTL_SECONDS,
+                "auto_accept_allowed": True,
+                "tool_approval_ttl_seconds": 30,
+            }
+            assert merged.json()["state_version"] == 3
+    finally:
+        _cleanup(settings, data)
+
+
+def test_binding_transaction_rolls_back_with_session() -> None:
+    """M-05: session-bound binding store rolls back atomically with the DB transaction."""
+
+    from tests.db_manager_binding_port import (
+        DbManagerBindingPort,
+        drop_test_binding_table,
+        ensure_test_binding_table,
+    )
+
+    settings, data = _seed()
+    port = DbManagerBindingPort()
+    agent_a, ver_a = new_id(), new_id()
+    agent_b, ver_b = new_id(), new_id()
+    port.add_agent(agent_a, owner_user_id=data["admin1_id"], active_version_id=ver_a)
+    port.add_agent(agent_b, owner_user_id=data["admin1_id"], active_version_id=ver_b)
+    admin1 = _principal(data, "admin1")
+    try:
+        asyncio.run(ensure_test_binding_table(settings))
+
+        async def run() -> None:
+            db = create_database(settings)
+            try:
+                # 1. Create succeeds, then audit write fails: project, membership,
+                #    audit, and binding rows all roll back together.
+                with patch(
+                    "kyfab.modules.work.projects.append_audit_event",
+                    side_effect=RuntimeError("audit write failed"),
+                ):
+                    async with db.session_factory() as session:
+                        with pytest.raises(RuntimeError, match="audit write failed"):
+                            await ProjectService(session, binding_port=port).create_project(
+                                principal=admin1,
+                                team_id=data["team_id"],
+                                name="M-05 audit fail",
+                                description=None,
+                                settings={},
+                                manager_agent_id=agent_a,
+                                manager_agent_version_id=ver_a,
+                            )
+                        await session.rollback()
+
+                async with db.session_factory() as session:
+                    projects = await session.scalar(
+                        select(func.count())
+                        .select_from(Project)
+                        .where(Project.name == "M-05 audit fail")
+                    )
+                    assert projects == 0
+                    bindings = await session.scalar(
+                        text(
+                            "SELECT count(*) FROM work.c03_test_manager_bindings "
+                            "WHERE enterprise_id = CAST(:e AS uuid)"
+                        ),
+                        {"e": data["enterprise_id"]},
+                    )
+                    assert bindings == 0
+
+                # 2. Successful create commits project + binding + audit atomically.
+                async with db.session_factory() as session:
+                    project, _ = await ProjectService(session, binding_port=port).create_project(
+                        principal=admin1,
+                        team_id=data["team_id"],
+                        name="M-05 bound project",
+                        description=None,
+                        settings={},
+                        manager_agent_id=agent_a,
+                        manager_agent_version_id=ver_a,
+                    )
+                    pid = project.id
+                    await session.commit()
+
+                async with db.session_factory() as session:
+                    project = await session.get(Project, pid)
+                    assert project is not None
+                    active = await port.get_active_manager(
+                        session,
+                        enterprise_id=data["enterprise_id"],
+                        project_id=pid,
+                    )
+                    assert active is not None and active.id == project.manager_binding_id
+                    assert active.agent_id == agent_a and active.status == "active"
+                    version_after_create = project.state_version
+                    binding_after_create = project.manager_binding_id
+                    assert version_after_create >= 1 and binding_after_create
+
+                # 3. Successful replace commits; old binding removed, new active.
+                async with db.session_factory() as session:
+                    await ProjectService(session, binding_port=port).replace_manager_agent(
+                        principal=admin1,
+                        project_id=pid,
+                        agent_id=agent_b,
+                        agent_version_id=ver_b,
+                    )
+                    await session.commit()
+
+                async with db.session_factory() as session:
+                    project = await session.get(Project, pid)
+                    assert project is not None
+                    active = await port.get_active_manager(
+                        session,
+                        enterprise_id=data["enterprise_id"],
+                        project_id=pid,
+                    )
+                    assert active is not None and active.id == project.manager_binding_id
+                    assert active.agent_id == agent_b
+                    assert project.manager_agent_id == agent_b
+                    version_after_replace = project.state_version
+                    binding_after_replace = project.manager_binding_id
+                    active_count = await session.scalar(
+                        text(
+                            "SELECT count(*) FROM work.c03_test_manager_bindings "
+                            "WHERE project_id = CAST(:p AS uuid) AND status = 'active'"
+                        ),
+                        {"p": pid},
+                    )
+                    assert active_count == 1
+
+                async def verify_state(agent_id: str, version: int, binding_id: str) -> None:
+                    async with db.session_factory() as session:
+                        project = await session.get(Project, pid)
+                        assert project is not None
+                        assert project.manager_agent_id == agent_id
+                        assert project.state_version == version
+                        assert project.manager_binding_id == binding_id
+                        active = await port.get_active_manager(
+                            session,
+                            enterprise_id=data["enterprise_id"],
+                            project_id=pid,
+                        )
+                        assert active is not None
+                        assert active.id == binding_id and active.agent_id == agent_id
+                        rows = list(
+                            await session.execute(
+                                text(
+                                    "SELECT status, agent_id "
+                                    "FROM work.c03_test_manager_bindings "
+                                    "WHERE project_id = CAST(:p AS uuid)"
+                                ),
+                                {"p": pid},
+                            )
+                        )
+                        active_rows = [row for row in rows if row.status == "active"]
+                        assert len(active_rows) == 1
+                        assert str(active_rows[0].agent_id) == agent_id
+
+                # 4. Replace succeeds then audit write fails: rollback restores the old
+                #    active binding, project references, and version.
+                with patch(
+                    "kyfab.modules.work.projects.append_audit_event",
+                    side_effect=RuntimeError("audit write failed"),
+                ):
+                    async with db.session_factory() as session:
+                        with pytest.raises(RuntimeError, match="audit write failed"):
+                            await ProjectService(session, binding_port=port).replace_manager_agent(
+                                principal=admin1,
+                                project_id=pid,
+                                agent_id=agent_a,
+                                agent_version_id=ver_a,
+                            )
+                        await session.rollback()
+
+                await verify_state(agent_b, version_after_replace, binding_after_replace)
+
+                # 5. Explicit rollback after a successful replace restores the same state.
+                async with db.session_factory() as session:
+                    await ProjectService(session, binding_port=port).replace_manager_agent(
+                        principal=admin1,
+                        project_id=pid,
+                        agent_id=agent_a,
+                        agent_version_id=ver_a,
+                    )
+                    await session.rollback()
+
+                await verify_state(agent_b, version_after_replace, binding_after_replace)
+            finally:
+                await db.dispose()
+
+        asyncio.run(run())
+    finally:
+        try:
+            asyncio.run(drop_test_binding_table(settings))
+        finally:
+            _cleanup(settings, data)
+
+
+def test_stale_session_task_cannot_be_reoffered() -> None:
+    """H-03: task decision reads refresh identity-map objects under row locks too."""
+
+    settings, data = _seed()
+    fake, agents = _fake_with_agents(data, ("mgr", "admin1"))
+    admin1 = _principal(data, "admin1")
+    admin_actor = TaskActor("user", data["admin1_id"])
+    human_id = data["member_id"]
+    try:
+        pid = asyncio.run(
+            _create_svc_project(settings, data, fake, admin1, "H-03 task stale", agents["mgr"])
+        )
+
+        async def run() -> None:
+            db = create_database(settings)
+            try:
+                async with db.session_factory() as session_a:
+                    task = await TaskStateMachineService(session_a, PermissiveGuard()).create_task(
+                        enterprise_id=data["enterprise_id"],
+                        project_id=pid,
+                        title="Stale task",
+                        human_owner_id=data["admin1_id"],
+                        created_by=admin_actor,
+                    )
+                    task_id = task.id
+                    await session_a.commit()
+
+                async with db.session_factory() as session_a:
+                    stale = await TaskStateMachineService(session_a, PermissiveGuard()).get_task(
+                        task_id
+                    )
+                    assert stale.status == "open" and stale.state_version == 1
+                    await session_a.commit()
+
+                    async with db.session_factory() as session_b:
+                        await TaskStateMachineService(session_b, PermissiveGuard()).offer_task(
+                            task_id=task_id,
+                            expected_version=1,
+                            actor=admin_actor,
+                            assignee_type="user",
+                            assignee_id=human_id,
+                        )
+                        await session_b.commit()
+
+                    with pytest.raises(DomainError) as err:
+                        await TaskStateMachineService(session_a, PermissiveGuard()).offer_task(
+                            task_id=task_id,
+                            expected_version=1,
+                            actor=admin_actor,
+                            assignee_type="user",
+                            assignee_id=human_id,
+                        )
+                    assert err.value.code == "state_conflict"
+                    await session_a.rollback()
+
+                async with db.session_factory() as session:
+                    final = await session.get(Task, task_id)
+                    assert final is not None
+                    assert final.status == "offered" and final.state_version == 2
+                    acc_count = await session.scalar(
+                        select(func.count())
+                        .select_from(TaskAcceptance)
+                        .where(TaskAcceptance.task_id == task_id)
+                    )
+                    assert acc_count == 1
+            finally:
+                await db.dispose()
+
+        asyncio.run(run())
+    finally:
+        _cleanup(settings, data)
+
+
+def test_legacy_null_authorization_deadline_fails_closed() -> None:
+    """H-01 / ADR 0006: legacy NULL authorization deadlines block and can expire."""
+
+    settings, data = _seed()
+    fake, agents = _fake_with_agents(data, ("mgr", "admin1"))
+    admin1 = _principal(data, "admin1")
+    admin_actor = TaskActor("user", data["admin1_id"])
+    worker_agent = new_id()
+    try:
+        project_id = asyncio.run(
+            _create_svc_project(settings, data, fake, admin1, "H-01 null deadline", agents["mgr"])
+        )
+
+        async def run() -> None:
+            db = create_database(settings)
+            try:
+
+                async def make_auth(task_id: str, *, approve: bool) -> str:
+                    async with db.session_factory() as session:
+                        svc = TaskStateMachineService(session, PermissiveGuard())
+                        task = await session.get(Task, task_id)
+                        assert task is not None
+                        task = await svc.offer_task(
+                            task_id=task_id,
+                            expected_version=task.state_version,
+                            actor=admin_actor,
+                            assignee_type="agent",
+                            assignee_id=worker_agent,
+                        )
+                        task = await svc.accept_task(
+                            task_id=task_id,
+                            expected_version=task.state_version,
+                            actor=TaskActor("agent", worker_agent),
+                        )
+                        auth = await session.scalar(
+                            select(TaskExecutionAuthorization).where(
+                                TaskExecutionAuthorization.task_id == task_id
+                            )
+                        )
+                        assert auth is not None
+                        if approve:
+                            task = await svc.decide_authorization(
+                                authorization_id=auth.id,
+                                expected_version=task.state_version,
+                                actor=admin_actor,
+                                decision="approve",
+                            )
+                            assert task.status == "authorized"
+                        await session.commit()
+                        return auth.id
+
+                async with db.session_factory() as session:
+                    svc = TaskStateMachineService(session, PermissiveGuard())
+                    pending_task = await svc.create_task(
+                        enterprise_id=data["enterprise_id"],
+                        project_id=project_id,
+                        title="Null deadline pending",
+                        human_owner_id=data["admin1_id"],
+                        created_by=admin_actor,
+                    )
+                    approved_task = await svc.create_task(
+                        enterprise_id=data["enterprise_id"],
+                        project_id=project_id,
+                        title="Null deadline approved",
+                        human_owner_id=data["admin1_id"],
+                        created_by=admin_actor,
+                    )
+                    await session.commit()
+                    pending_task_id, approved_task_id = pending_task.id, approved_task.id
+
+                pending_auth_id = await make_auth(pending_task_id, approve=False)
+                approved_auth_id = await make_auth(approved_task_id, approve=True)
+
+                async with db.session_factory() as session:
+                    for auth_id in (pending_auth_id, approved_auth_id):
+                        auth = await session.get(TaskExecutionAuthorization, auth_id)
+                        assert auth is not None
+                        auth.expires_at = None
+                    await session.commit()
+
+                # Legacy NULL pending authorization cannot be decided.
+                for decision in ("approve", "reject"):
+                    async with db.session_factory() as session:
+                        with pytest.raises(DomainError) as err:
+                            await TaskStateMachineService(
+                                session, PermissiveGuard()
+                            ).decide_authorization(
+                                authorization_id=pending_auth_id,
+                                expected_version=4,
+                                actor=admin_actor,
+                                decision=decision,
+                            )
+                        assert err.value.code == "state_conflict"
+                        await session.rollback()
+
+                # Legacy NULL approved authorization cannot be consumed by run start.
+                async with db.session_factory() as session:
+                    with pytest.raises(DomainError) as err:
+                        await TaskStateMachineService(session, PermissiveGuard()).run_started(
+                            task_id=approved_task_id
+                        )
+                    assert err.value.code == "state_conflict"
+                    assert "expired" in err.value.message.lower()
+                    await session.rollback()
+
+                # System expiry sweeps both legacy NULL active authorizations.
+                for auth_id, task_id in (
+                    (pending_auth_id, pending_task_id),
+                    (approved_auth_id, approved_task_id),
+                ):
+                    async with db.session_factory() as session:
+                        task = await TaskStateMachineService(
+                            session, PermissiveGuard()
+                        ).expire_authorization(authorization_id=auth_id)
+                        assert task.status == "open"
+                        await session.commit()
+                    async with db.session_factory() as session:
+                        auth = await session.get(TaskExecutionAuthorization, auth_id)
+                        task = await session.get(Task, task_id)
+                        assert auth is not None and auth.status == "expired"
+                        assert task is not None and task.status == "open"
+            finally:
+                await db.dispose()
+
+        asyncio.run(run())
+    finally:
+        _cleanup(settings, data)
+
+
+def test_submit_summary_maps_to_event_summary_field() -> None:
+    """M-04 / ADR 0006: summary uses TaskEventData.summary (1000), never reason."""
+
+    settings, data = _seed()
+    fake, agents = _fake_with_agents(data, ("mgr", "admin1"))
+    admin1 = _principal(data, "admin1")
+    admin_actor = TaskActor("user", data["admin1_id"])
+    human = TaskActor("user", data["member_id"])
+    summary = "S" * 1000
+    try:
+        project_id = asyncio.run(
+            _create_svc_project(settings, data, fake, admin1, "M-04 summary event", agents["mgr"])
+        )
+
+        async def run() -> None:
+            db = create_database(settings)
+            try:
+                async with db.session_factory() as session:
+                    svc = TaskStateMachineService(session, PermissiveGuard())
+                    task = await svc.create_task(
+                        enterprise_id=data["enterprise_id"],
+                        project_id=project_id,
+                        title="Summary 1000",
+                        human_owner_id=data["member_id"],
+                        created_by=admin_actor,
+                    )
+                    task = await svc.offer_task(
+                        task_id=task.id,
+                        expected_version=task.state_version,
+                        actor=admin_actor,
+                        assignee_type="user",
+                        assignee_id=data["member_id"],
+                    )
+                    task = await svc.accept_task(
+                        task_id=task.id,
+                        expected_version=task.state_version,
+                        actor=human,
+                    )
+                    task = await svc.start_task(
+                        task_id=task.id,
+                        expected_version=task.state_version,
+                        actor=human,
+                    )
+                    task = await svc.submit_task(
+                        task_id=task.id,
+                        expected_version=task.state_version,
+                        actor=human,
+                        summary=summary,
+                    )
+                    await session.commit()
+                    task_id = task.id
+
+                async with db.session_factory() as session:
+                    event = await session.scalar(
+                        select(OutboxEvent).where(
+                            OutboxEvent.aggregate_id == task_id,
+                            OutboxEvent.type == "task.submitted",
+                        )
+                    )
+                    assert event is not None
+                    assert event.payload["summary"] == summary
+                    assert "reason" not in event.payload
+                    _assert_schema("TaskEventData", event.payload)
+            finally:
+                await db.dispose()
+
+        asyncio.run(run())
+    finally:
+        _cleanup(settings, data)
+
+
+def test_project_patch_idempotency_distinguishes_omitted_and_explicit_null() -> None:
+    """M-02 / ADR 0006: shared v2 fingerprint prevents ambiguous PATCH replay."""
+
+    settings, data = _seed()
+    fake, agents = _fake_with_agents(data, ("mgr", "admin1"))
+    admin1 = _principal(data, "admin1")
+    try:
+        pid = asyncio.run(
+            _create_svc_project(settings, data, fake, admin1, "M-02 fingerprint", agents["mgr"])
+        )
+        app = create_app(settings)
+        holder: dict[str, AuthPrincipal] = {"principal": admin1}
+        app.dependency_overrides[get_current_principal] = lambda: holder["principal"]
+        url = f"/api/v1/projects/{pid}"
+        with TestClient(app) as client:
+            # 1. Omitted description: first call 200, identical replay 200.
+            omitted_headers = {"Idempotency-Key": f"m02-omit-{pid}"}
+            omitted_payload = {"name": "M-02 omitted", "expected_version": 1}
+            first = client.patch(url, headers=omitted_headers, json=omitted_payload)
+            assert first.status_code == 200, first.text
+            first_body = first.json()
+            assert first_body["description"] is None
+            assert first_body["state_version"] == 2
+            replay = client.patch(url, headers=omitted_headers, json=omitted_payload)
+            assert replay.status_code == 200
+            assert replay.json() == first_body
+
+            # 2. Same key + explicit null is a different fingerprint -> 409.
+            conflict = client.patch(
+                url,
+                headers=omitted_headers,
+                json={**omitted_payload, "description": None},
+            )
+            assert conflict.status_code == 409, conflict.text
+            assert conflict.json()["error"]["code"] == "idempotency_conflict"
+
+            # 3. Reverse direction: explicit null first, then omitted -> 409.
+            null_headers = {"Idempotency-Key": f"m02-null-{pid}"}
+            null_payload = {
+                "name": "M-02 explicit null",
+                "description": None,
+                "expected_version": 2,
+            }
+            second = client.patch(url, headers=null_headers, json=null_payload)
+            assert second.status_code == 200, second.text
+            assert second.json()["description"] is None
+            assert second.json()["state_version"] == 3
+            reverse_conflict = client.patch(
+                url,
+                headers=null_headers,
+                json={"name": "M-02 explicit null", "expected_version": 2},
+            )
+            assert reverse_conflict.status_code == 409, reverse_conflict.text
+            assert reverse_conflict.json()["error"]["code"] == "idempotency_conflict"
+
+            # 4. Explicit null with a fresh key clears a non-null description.
+            set_desc = client.patch(
+                url,
+                headers={"Idempotency-Key": f"m02-set-desc-{pid}"},
+                json={
+                    "description": "keep",
+                    "expected_version": second.json()["state_version"],
+                },
+            )
+            assert set_desc.status_code == 200, set_desc.text
+            assert set_desc.json()["description"] == "keep"
+            cleared = client.patch(
+                url,
+                headers={"Idempotency-Key": f"m02-clear-desc-{pid}"},
+                json={
+                    "description": None,
+                    "expected_version": set_desc.json()["state_version"],
+                },
+            )
+            assert cleared.status_code == 200, cleared.text
+            assert cleared.json()["description"] is None
+            assert cleared.json()["state_version"] == set_desc.json()["state_version"] + 1
+    finally:
+        _cleanup(settings, data)
+
+
+def test_project_user_offboarding_guard_blocks_last_admin_and_manager_owner() -> None:
+    """H-05 / ADR 0006: C adapter reports project-domain disable blockers."""
+
+    settings, data = _seed()
+    fake, agents = _fake_with_agents(data, ("a1", "admin1"))
+    admin1 = _principal(data, "admin1")
+    try:
+        pid = asyncio.run(
+            _create_svc_project(settings, data, fake, admin1, "H-05 offboarding", agents["a1"])
+        )
+        asyncio.run(
+            _add_project_member(settings, pid, data["admin2_id"], "admin", data["admin1_id"])
+        )
+        guard = ProjectUserOffboardingGuard(binding_port=fake)
+
+        async def run() -> None:
+            db = create_database(settings)
+            try:
+                # admin2 is an active admin, but admin1 remains: no blocker.
+                async with db.session_factory() as session:
+                    blockers = await guard.find_disable_blockers(
+                        session,
+                        enterprise_id=data["enterprise_id"],
+                        user_id=data["admin2_id"],
+                    )
+                    assert list(blockers) == []
+                    await session.rollback()
+
+                # admin1 is the active manager owner; admin2 still active admin.
+                async with db.session_factory() as session:
+                    blockers = await guard.find_disable_blockers(
+                        session,
+                        enterprise_id=data["enterprise_id"],
+                        user_id=data["admin1_id"],
+                    )
+                    assert [(b.project_id, b.reason) for b in blockers] == [
+                        (pid, "active_manager_owner")
+                    ]
+                    await session.rollback()
+
+                # With admin2 demoted, disabling admin1 would also lose the last active admin.
+                async def demote_admin2() -> None:
+                    db2 = create_database(settings)
+                    try:
+                        async with db2.session_factory() as session:
+                            await ProjectService(session, binding_port=fake).update_member_role(
+                                principal=admin1,
+                                project_id=pid,
+                                user_id=data["admin2_id"],
+                                role="member",
+                            )
+                            await session.commit()
+                    finally:
+                        await db2.dispose()
+
+                await demote_admin2()
+                async with db.session_factory() as session:
+                    blockers = await guard.find_disable_blockers(
+                        session,
+                        enterprise_id=data["enterprise_id"],
+                        user_id=data["admin1_id"],
+                    )
+                    reasons = {(b.project_id, b.reason) for b in blockers}
+                    assert reasons == {
+                        (pid, "last_active_project_admin"),
+                        (pid, "active_manager_owner"),
+                    }
+                    await session.rollback()
+
+                # IAM disable gate consumes the adapter and returns blocker details.
+                from kyfab.modules.iam.offboarding import ensure_user_can_be_disabled
+
+                async with db.session_factory() as session:
+                    with pytest.raises(DomainError) as err:
+                        await ensure_user_can_be_disabled(
+                            session=session,
+                            guard=guard,
+                            enterprise_id=data["enterprise_id"],
+                            user_id=data["admin1_id"],
+                            current_status="active",
+                            new_status="disabled",
+                        )
+                    assert err.value.code == "state_conflict"
+                    assert err.value.details is not None
+                    blocker_rows = err.value.details["blockers"]
+                    assert {row["reason"] for row in blocker_rows} == {
+                        "last_active_project_admin",
+                        "active_manager_owner",
+                    }
+                    assert {row["project_id"] for row in blocker_rows} == {pid}
+                    await session.rollback()
+
+                # Missing binding port fails closed with dependency_unavailable.
+                async with db.session_factory() as session:
+                    with pytest.raises(DomainError) as err:
+                        await ProjectUserOffboardingGuard().find_disable_blockers(
+                            session,
+                            enterprise_id=data["enterprise_id"],
+                            user_id=data["admin1_id"],
+                        )
+                    assert err.value.code == "dependency_unavailable"
+                    await session.rollback()
+
+                # Port failure fails closed too.
+                async with db.session_factory() as session:
+                    with patch.object(
+                        fake,
+                        "get_active_manager",
+                        side_effect=RuntimeError("binding down"),
+                    ):
+                        with pytest.raises(DomainError) as err:
+                            await guard.find_disable_blockers(
+                                session,
+                                enterprise_id=data["enterprise_id"],
+                                user_id=data["admin1_id"],
+                            )
+                        assert err.value.code == "dependency_unavailable"
+                    await session.rollback()
+
+                # Archived projects do not block disabling.
+                async def archive() -> None:
+                    db2 = create_database(settings)
+                    try:
+                        async with db2.session_factory() as session:
+                            project = await session.get(Project, pid)
+                            assert project is not None
+                            await ProjectService(session, binding_port=fake).update_project(
+                                principal=admin1,
+                                project_id=pid,
+                                expected_version=project.state_version,
+                                status="archived",
+                            )
+                            await session.commit()
+                    finally:
+                        await db2.dispose()
+
+                await archive()
+                async with db.session_factory() as session:
+                    blockers = await guard.find_disable_blockers(
+                        session,
+                        enterprise_id=data["enterprise_id"],
+                        user_id=data["admin1_id"],
+                    )
+                    assert list(blockers) == []
+                    await session.rollback()
             finally:
                 await db.dispose()
 
