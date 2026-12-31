@@ -4050,8 +4050,11 @@ components:
       - scheduler
     RunStatus:
       type: string
-      description: Terminal statuses never return to non-terminal; retries create
-        new runs.
+      description: |
+        A worker is leased while preparing without side effects. Running means
+        the start grant and authorization consumption committed atomically, not
+        that the node has already confirmed DSH execution. Terminal statuses
+        never return to non-terminal; retries create new runs.
       enum:
       - queued
       - leased
@@ -4162,6 +4165,7 @@ components:
           type: string
           format: date-time
         started_at:
+          description: Worker logical start time equals authorization consumed_at; a later node confirmation never replaces it.
           type:
           - string
           - 'null'
@@ -4831,6 +4835,9 @@ components:
       - node.hello
       - node.welcome
       - node.heartbeat
+      - run.start_requested
+      - run.start_granted
+      - run.start_denied
       - run.started
       - run.event
       - run.completed
@@ -4855,7 +4862,7 @@ components:
         from the Gateway*Payload schemas — machine-checked by the
         per-type carriers (GatewayFrame*Carrier), the same allOf
         pattern RunEvent uses for (type, data); commands (run.lease,
-        run.cancel, tool_approval.decision, message.deliver)
+        run.start_granted, run.cancel, tool_approval.decision, message.deliver)
         additionally carry command_id (non-empty, minLength 1) and the
         node must ack each command exactly once. Duplicate command_ids
         are treated idempotently within the node's command dedup
@@ -4863,9 +4870,9 @@ components:
         (per node process) within the window — replays within the
         window re-deliver the original ack and never re-execute side
         effects. The control plane must keep command ids unique across
-        the window and treat a replay beyond the window or capacity
-        bound as it would a first delivery (reconcile via the node's
-        run_already_active guard).
+        the window. Worker start grants additionally require durable deduplication
+        by (run_id, lease_id) across restarts. Never treat a replay as a new
+        execution, renew a grant, or reissue it on a different connection.
       properties:
         protocol_version:
           type: integer
@@ -4901,6 +4908,9 @@ components:
         - $ref: '#/components/schemas/GatewayFrameNodeHelloCarrier'
         - $ref: '#/components/schemas/GatewayFrameNodeWelcomeCarrier'
         - $ref: '#/components/schemas/GatewayFrameNodeHeartbeatCarrier'
+        - $ref: '#/components/schemas/GatewayFrameRunStartRequestedCarrier'
+        - $ref: '#/components/schemas/GatewayFrameRunStartGrantedCarrier'
+        - $ref: '#/components/schemas/GatewayFrameRunStartDeniedCarrier'
         - $ref: '#/components/schemas/GatewayFrameRunStartedCarrier'
         - $ref: '#/components/schemas/GatewayFrameRunEventCarrier'
         - $ref: '#/components/schemas/GatewayFrameRunCompletedCarrier'
@@ -4950,16 +4960,74 @@ components:
           - node.heartbeat
         payload:
           $ref: '#/components/schemas/GatewayNodeHeartbeat'
+    GatewayStartReference:
+      type: string
+      minLength: 1
+      maxLength: 128
+    GatewayFrameRunStartRequestedCarrier:
+      type: object
+      required: [type, correlation_id, payload]
+      description: Node request. Correlate to the lease command_id and reuse the original message_id on retry.
+      properties:
+        type:
+          type: string
+          enum: [run.start_requested]
+        protocol_version:
+          const: 1
+        command_id:
+          type: 'null'
+        correlation_id:
+          $ref: '#/components/schemas/GatewayStartReference'
+        payload:
+          $ref: '#/components/schemas/GatewayRunStartRequested'
+    GatewayFrameRunStartGrantedCarrier:
+      type: object
+      required: [type, command_id, correlation_id, payload]
+      description: Server command. Its stable command_id identifies the grant; correlation_id is the request message_id.
+      properties:
+        type:
+          type: string
+          enum: [run.start_granted]
+        protocol_version:
+          const: 1
+        command_id:
+          $ref: '#/components/schemas/GatewayStartReference'
+        correlation_id:
+          $ref: '#/components/schemas/GatewayStartReference'
+        payload:
+          $ref: '#/components/schemas/GatewayRunStartGranted'
+    GatewayFrameRunStartDeniedCarrier:
+      type: object
+      required: [type, correlation_id, payload]
+      description: Server response correlated to the request message_id; not a command, no ACK.
+      properties:
+        type:
+          type: string
+          enum: [run.start_denied]
+        protocol_version:
+          const: 1
+        command_id:
+          type: 'null'
+        correlation_id:
+          $ref: '#/components/schemas/GatewayStartReference'
+        payload:
+          $ref: '#/components/schemas/GatewayRunStartDenied'
     GatewayFrameRunStartedCarrier:
       type: object
       required:
       - type
-      description: Carrier binding frame type=run.started to its payload schema.
+      description: Worker confirmation requires the grant command_id as correlation_id. Scheduler starts have no grant.
       properties:
         type:
           type: string
           enum:
           - run.started
+        command_id:
+          type: 'null'
+        correlation_id:
+          type: [string, 'null']
+          minLength: 1
+          maxLength: 128
         payload:
           $ref: '#/components/schemas/GatewayRunStarted'
     GatewayFrameRunEventCarrier:
@@ -5024,10 +5092,11 @@ components:
           $ref: '#/components/schemas/GatewayMessageSend'
     GatewayFrameRunLeaseCarrier:
       type: object
-      required:
-      - type
-      description: Carrier binding frame type=run.lease to its payload schema.
+      required: [type, command_id]
+      description: The worker start request must reference this lease command_id.
       properties:
+        command_id:
+          $ref: '#/components/schemas/GatewayStartReference'
         type:
           type: string
           enum:
@@ -5117,6 +5186,7 @@ components:
           maxLength: 32
         capabilities:
           type: array
+          description: Advertise worker_start_v1 on every connection to support Prepare → Grant. Advertisement alone does not enable worker leases.
           items:
             type: string
             minLength: 1
@@ -5171,6 +5241,10 @@ components:
           type: string
           description: Issued on first registration only; the node persists it
             and uses it for reconnects.
+        worker_start_v1:
+          type: boolean
+          const: true
+          description: Echo only when negotiated for this connection. If absent neither side may dispatch or accept worker leases; scheduler is unaffected.
     GatewayNodeHeartbeat:
       type: object
       additionalProperties: false
@@ -5204,9 +5278,25 @@ components:
       - agent_version_id
       - project_id
       description: |
-        run.lease payload; the only run start entry point. Worker leases
-        must carry a valid authorization_id; nodes reject leases without
-        one.
+        Worker leases require negotiated worker_start_v1 and authorize only
+        side-effect-free preparation. The lease deadline is capped by the
+        authorization deadline. A scheduler does not use the worker handshake.
+      oneOf:
+      - properties:
+          kind:
+            const: worker
+          task_id:
+            type: string
+          authorization_id:
+            type: string
+          lease_expires_at:
+            type: string
+            pattern: '(Z|\+00:00)$'
+        required: [kind, task_id, authorization_id]
+      - required: [kind]
+        properties:
+          kind:
+            const: scheduler
       properties:
         run_id:
           type: string
@@ -5249,13 +5339,60 @@ components:
           additionalProperties: true
           description: Control-plane-assembled DSH session inputs (instructions, scope
             snapshot, tool policy).
+    GatewayRunStartRequested:
+      type: object
+      additionalProperties: false
+      required: [run_id, lease_id]
+      description: Prepared worker requests a decision. The authenticated connection and stored Run determine the runtime, task, agent and authorization.
+      properties:
+        run_id:
+          type: string
+          format: uuid
+        lease_id:
+          $ref: '#/components/schemas/GatewayStartReference'
+    GatewayRunStartGranted:
+      type: object
+      additionalProperties: false
+      required: [run_id, lease_id, runtime_id, grant_expires_at]
+      description: |
+        Send only after committing the unique grant, logical Run start, task
+        transition and authorization consumption. ACK means receipt, not DSH
+        execution. Reject mismatched, withdrawn or expired grants before launch.
+      properties:
+        run_id:
+          type: string
+          format: uuid
+        lease_id:
+          $ref: '#/components/schemas/GatewayStartReference'
+        runtime_id:
+          type: string
+          format: uuid
+        grant_expires_at:
+          type: string
+          format: date-time
+          pattern: '(Z|\+00:00)$'
+          description: Equal to the original lease_expires_at. Launch requires now strictly before this instant; retries never extend it.
+    GatewayRunStartDenied:
+      type: object
+      additionalProperties: false
+      required: [run_id, lease_id, reason_code]
+      description: A definitive refusal releases preparation without execution. Never deny an uncertain commit or reverse a committed grant.
+      properties:
+        run_id:
+          type: string
+          format: uuid
+        lease_id:
+          $ref: '#/components/schemas/GatewayStartReference'
+        reason_code:
+          type: string
+          enum: [authorization_invalid, lease_invalid, run_not_startable, dependency_unavailable, request_conflict]
     GatewayRunStarted:
       type: object
       additionalProperties: false
       required:
       - run_id
       - lease_id
-      description: run.started payload; the node confirms the DSH session began.
+      description: Node confirms actual DSH startup. For workers this is evidence only, never permission to execute or consume an authorization.
       properties:
         run_id:
           type: string
@@ -5466,8 +5603,18 @@ components:
       - command_id
       - status
       description: |
-        command.ack payload; the node acks each server command exactly
-        once. Duplicate command_ids must not re-execute side effects.
+        command.ack acknowledges receipt, not actual execution. Match the
+        original command_id and replay the same result without side effects.
+      if:
+        properties:
+          status:
+            const: rejected
+      then:
+        required: [error_code]
+        properties:
+          error_code:
+            type: string
+            minLength: 1
       properties:
         command_id:
           type: string
@@ -6319,9 +6466,10 @@ components:
           description: |
             Fixed end-to-end deadline for this authorization, set when the
             request is created from execution_authorization_ttl_seconds (default 86400).
-            Pending must be decided and approved must be consumed by worker Run
-            start before this instant; approval never extends it. Expiry cancels
-            any matching queued or leased worker Run that has not started.
+            Pending must be decided and approved must be consumed in the worker
+            start grant transaction before this instant; approval never extends it.
+            Expiry cancels matching queued or leased workers. A missing node
+            confirmation never restores or expires a consumed authorization.
         decided_by_user_id:
           type:
           - string

@@ -57,6 +57,7 @@
         },
         "capabilities": {
           "type": "array",
+          "description": "Advertise worker_start_v1 on every connection to support Prepare → Grant. Advertisement alone does not enable worker leases.",
           "items": {
             "type": "string",
             "minLength": 1,

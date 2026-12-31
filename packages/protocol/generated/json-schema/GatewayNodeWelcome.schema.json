@@ -30,6 +30,11 @@
         "node_credential": {
           "type": "string",
           "description": "Issued on first registration only; the node persists it and uses it for reconnects."
+        },
+        "worker_start_v1": {
+          "type": "boolean",
+          "const": true,
+          "description": "Echo only when negotiated for this connection. If absent neither side may dispatch or accept worker leases; scheduler is unaffected."
         }
       }
     }

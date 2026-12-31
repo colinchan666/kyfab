@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/x/0.1.0-w2-draft/GatewayFrameRunStartDeniedCarrier.schema.json",
+  "title": "GatewayFrameRunStartDeniedCarrier",
+  "$defs": {
+    "GatewayFrameRunStartDeniedCarrier": {
+      "type": "object",
+      "required": [
+        "type",
+        "correlation_id",
+        "payload"
+      ],
+      "description": "Server response correlated to the request message_id; not a command, no ACK.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "run.start_denied"
+          ]
+        },
+        "protocol_version": {
+          "const": 1
+        },
+        "command_id": {
+          "type": "null"
+        },
+        "correlation_id": {
+          "$ref": "#/$defs/GatewayStartReference"
+        },
+        "payload": {
+          "$ref": "#/$defs/GatewayRunStartDenied"
+        }
+      }
+    },
+    "GatewayRunStartDenied": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "run_id",
+        "lease_id",
+        "reason_code"
+      ],
+      "description": "A definitive refusal releases preparation without execution. Never deny an uncertain commit or reverse a committed grant.",
+      "properties": {
+        "run_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "lease_id": {
+          "$ref": "#/$defs/GatewayStartReference"
+        },
+        "reason_code": {
+          "type": "string",
+          "enum": [
+            "authorization_invalid",
+            "lease_invalid",
+            "run_not_startable",
+            "dependency_unavailable",
+            "request_conflict"
+          ]
+        }
+      }
+    },
+    "GatewayStartReference": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    }
+  },
+  "$ref": "#/$defs/GatewayFrameRunStartDeniedCarrier"
+}

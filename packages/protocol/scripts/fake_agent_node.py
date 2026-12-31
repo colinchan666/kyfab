@@ -17,6 +17,7 @@ from __future__ import annotations
 import copy
 import secrets
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 
 PROTOCOL_VERSION = 1
 
@@ -60,7 +61,7 @@ def run_lease_frame(
         "run_id": run_id,
         "kind": kind,
         "lease_id": lease_id or _message_id("lease"),
-        "lease_expires_at": "2026-12-18T08:50:00Z",
+        "lease_expires_at": (datetime.now(UTC) + timedelta(minutes=10)).isoformat(),
         "project_id": project_id,
         "task_id": task_id,
         "authorization_id": authorization_id,
@@ -69,9 +70,7 @@ def run_lease_frame(
         "agent_version_id": agent_version_id,
         "dsh_session_spec": dsh_session_spec or {},
     }
-    return _frame(
-        "run.lease", payload, command_id=_message_id("cmd"), correlation_id=None
-    )
+    return _frame("run.lease", payload, command_id=_message_id("cmd"), correlation_id=None)
 
 
 @dataclass
@@ -91,6 +90,11 @@ class FakeAgentNode:
     acked_commands: dict[str, dict] = field(default_factory=dict)
 
     commands_executed: int = 0
+    worker_start_v1: bool = False
+    preparations: dict[str, tuple[dict, dict]] = field(default_factory=dict)
+    closed_leases: set[tuple[str, str]] = field(default_factory=set)
+    grants: dict[str, dict] = field(default_factory=dict)
+    confirmations: dict[str, dict] = field(default_factory=dict)
 
     def hello(self) -> dict:
         return _frame(
@@ -106,16 +110,26 @@ class FakeAgentNode:
             },
         )
 
-    def welcome(self, runtime_id: str, heartbeat_interval_seconds: int = 30, lease_ttl_seconds: int = 600) -> dict:
+    def welcome(
+        self,
+        runtime_id: str,
+        heartbeat_interval_seconds: int = 30,
+        lease_ttl_seconds: int = 600,
+        *,
+        worker_start_v1: bool = False,
+    ) -> dict:
+        for run_id in list(self.preparations):
+            self.cancel_preparation(run_id)
         self.runtime_id = runtime_id
-        return _frame(
-            "node.welcome",
-            {
-                "runtime_id": runtime_id,
-                "heartbeat_interval_seconds": heartbeat_interval_seconds,
-                "lease_ttl_seconds": lease_ttl_seconds,
-            },
-        )
+        self.worker_start_v1 = worker_start_v1 and "worker_start_v1" in self.capabilities
+        payload = {
+            "runtime_id": runtime_id,
+            "heartbeat_interval_seconds": heartbeat_interval_seconds,
+            "lease_ttl_seconds": lease_ttl_seconds,
+        }
+        if self.worker_start_v1:
+            payload["worker_start_v1"] = True
+        return _frame("node.welcome", payload)
 
     def heartbeat(self, runtime_id: str, load: float = 0.0) -> dict:
         return _frame(
@@ -127,9 +141,94 @@ class FakeAgentNode:
             },
         )
 
-    def run_started(self, run_id: str, lease_id: str) -> dict:
-        self.event_seqs.setdefault(run_id, 0)
-        return _frame("run.started", {"run_id": run_id, "lease_id": lease_id})
+    def cancel_preparation(self, run_id: str) -> None:
+        pending = self.preparations.pop(run_id, None)
+        if pending:
+            self.closed_leases.add((run_id, pending[0]["payload"]["lease_id"]))
+
+    def request_start(self, lease: dict, *, now: datetime) -> dict:
+        payload = lease["payload"]
+        if not self.worker_start_v1 or lease["type"] != "run.lease" or payload["kind"] != "worker":
+            raise ValueError("worker_start_v1 not negotiated for this lease")
+        run_id = payload["run_id"]
+        if not lease.get("command_id") or self.check_lease(lease):
+            raise ValueError("invalid worker lease")
+        if (
+            now >= datetime.fromisoformat(payload["lease_expires_at"])
+            or run_id in self.grants
+            or (run_id, payload["lease_id"]) in self.closed_leases
+        ):
+            raise ValueError("lease no longer startable")
+        if run_id in self.preparations:
+            original, request = self.preparations[run_id]
+            if lease != original:
+                raise ValueError("conflicting lease")
+            return copy.deepcopy(request)
+        request = _frame(
+            "run.start_requested",
+            {"run_id": run_id, "lease_id": payload["lease_id"]},
+            correlation_id=lease["command_id"],
+        )
+        self.preparations[run_id] = (copy.deepcopy(lease), request)
+        return copy.deepcopy(request)
+
+    def receive_start_decision(self, frame: dict, *, now: datetime) -> dict | None:
+        payload = frame["payload"]
+        run_id = payload["run_id"]
+        if run_id in self.grants:
+            if self.grants[run_id] != frame:
+                raise ValueError("conflicting start decision")
+            return self.ack(frame["command_id"])
+        if run_id not in self.preparations:
+            raise ValueError("no pending start request")
+        lease, request = self.preparations[run_id]
+        if (
+            frame.get("correlation_id") != request["message_id"]
+            or payload["lease_id"] != request["payload"]["lease_id"]
+        ):
+            raise ValueError("unrelated start decision")
+        if frame["type"] == "run.start_denied":
+            self.cancel_preparation(run_id)
+            return None
+        if (
+            frame["type"] != "run.start_granted"
+            or not frame.get("command_id")
+            or frame["command_id"] in self.acked_commands
+            or payload["runtime_id"] != self.runtime_id
+        ):
+            raise ValueError("invalid grant")
+        deadline = datetime.fromisoformat(payload["grant_expires_at"])
+        if (
+            deadline != datetime.fromisoformat(lease["payload"]["lease_expires_at"])
+            or now >= deadline
+        ):
+            raise ValueError("invalid grant deadline")
+        self.grants[run_id] = copy.deepcopy(frame)
+        return self.ack(frame["command_id"])
+
+    def run_started(self, lease: dict, *, now: datetime) -> dict:
+        run_id = lease["payload"]["run_id"]
+        lease_id = lease["payload"]["lease_id"]
+        if lease["payload"]["kind"] == "scheduler":
+            self.event_seqs.setdefault(run_id, 0)
+            return _frame("run.started", {"run_id": run_id, "lease_id": lease_id})
+        grant = self.grants.get(run_id)
+        if not grant or grant["payload"]["lease_id"] != lease_id:
+            raise ValueError("no matching grant")
+        if run_id in self.confirmations:
+            return copy.deepcopy(self.confirmations[run_id])
+        if run_id not in self.preparations or now >= datetime.fromisoformat(
+            grant["payload"]["grant_expires_at"]
+        ):
+            raise ValueError("start no longer allowed")
+        del self.preparations[run_id]
+        self.event_seqs[run_id] = 0
+        self.confirmations[run_id] = _frame(
+            "run.started",
+            {"run_id": run_id, "lease_id": lease_id},
+            correlation_id=grant["command_id"],
+        )
+        return copy.deepcopy(self.confirmations[run_id])
 
     def run_event(
         self,
@@ -222,22 +321,21 @@ class FakeAgentNode:
 
     @staticmethod
     def check_lease(lease_frame: dict) -> dict | None:
-        """Apply the worker-lease guard from contract section 7.3.
-
-        A worker lease without a valid authorization id must be rejected by
-        the node; returns the rejection ack frame, or None when accepted.
-        """
-        if lease_frame.get("type") != "run.lease":
+        if lease_frame.get("type") != "run.lease" or lease_frame["payload"]["kind"] != "worker":
             return None
         payload = lease_frame["payload"]
-        if payload.get("kind") == "worker" and not payload.get("authorization_id"):
-            return _frame(
-                "command.ack",
-                {
-                    "command_id": lease_frame["command_id"],
-                    "status": "rejected",
-                    "error_code": "missing_authorization",
-                },
-                command_id=lease_frame["command_id"],
-            )
-        return None
+        if not payload.get("authorization_id"):
+            error_code = "missing_authorization"
+        elif not payload.get("task_id"):
+            error_code = "missing_task"
+        else:
+            return None
+        return _frame(
+            "command.ack",
+            {
+                "command_id": lease_frame["command_id"],
+                "status": "rejected",
+                "error_code": error_code,
+            },
+            command_id=lease_frame["command_id"],
+        )

@@ -1,0 +1,11 @@
+{
+  "protocol_version": 1,
+  "message_id": "frame-deny-01",
+  "type": "run.start_denied",
+  "correlation_id": "request-worker-01",
+  "payload": {
+    "run_id": "0193f60f-0600-7800-8000-000000000002",
+    "lease_id": "lease-0193f60f-0600-7802",
+    "reason_code": "authorization_invalid"
+  }
+}

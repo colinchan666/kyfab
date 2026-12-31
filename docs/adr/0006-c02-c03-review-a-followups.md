@@ -58,6 +58,26 @@ The deadline is required and non-null. Never grant access on a legacy null;
 reconstruct it from original TTL evidence or expire unresolved active records
 before rollout, as specified in `state-machines.md`.
 
+#### Worker start decision (2026-12-31)
+
+A lease only reserves capacity. Checking at dispatch alone leaves a race with
+expiry; rejecting a notification after DSH starts cannot undo side effects.
+Negotiate `worker_start_v1` on each connection. On `run.start_requested`,
+lock Task, the exact authorization, then Run. Commit the unique grant,
+logical Run start, task transition, authorization consumption and events in
+one transaction. Send `run.start_granted` only after commit. The node must
+verify the original lease deadline and binding immediately before execution.
+The WebSocket `run.started` is evidence of actual DSH startup, not a second
+transition. Scheduler behavior is unchanged.
+
+This costs one round trip and may consume an approval without a successful
+launch. Prefer that outcome to executing twice: reconcile an uncertain commit
+by `(run_id, lease_id)`, never renew a grant, and never restore a consumed
+approval. A proven non-start becomes `failed`; an unresolved launch becomes
+`lost` after reconciliation. Both require a fresh authorization to retry.
+See [Gateway §7.3](../architecture/interface-contracts.md#73-租约和结果规则)
+and [Run §4](../architecture/state-machines.md) for recovery and rollout.
+
 ### 4. Project TTL bounds and strict settings (M-03)
 
 `ProjectSettings` keeps strict `integer`/`boolean` types without `null`, and

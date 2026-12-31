@@ -490,16 +490,23 @@ A2A 消息是项目内 Agent 收件箱协议，不提供 Agent 直连网络。�
 - 节点使用一次性 runtime registration token 或节点凭据完成 `node.hello` 握手；`node.hello` 携带 `protocol_version`、节点信息、DSH `v0.3.0-rc.4` 版本和 Runtime 能力。
 - 控制面创建/恢复 Runtime，返回 `runtime_id`、心跳间隔和租约 TTL。节点凭据只保存哈希；日志不记录 token。
 - 断线重连后，节点必须重新声明正在执行的 Run；控制面按租约、RunEvent 序号和幂等键核对，不执行重复副作用。
+- 每条连接单独协商：维持 `protocol_version=1`，节点在 `node.hello.payload.capabilities` 声明 `worker_start_v1`，控制面仅在双方支持时在 `node.welcome.payload` 回显 `worker_start_v1: true`，否则省略。未协商时控制面不得派发、节点不得接受 worker 租约；scheduler 保持原语义。
+- 发布前先停派旧 worker，排空或隔离旧租约与旧网关，再启用已协商的新组合。旧网关与旧节点之间没有此保护；回滚也先停派，禁止降级到收租约即执行。
 
 ### 7.2 消息类型
 
-所有帧是 JSON object：`{"protocol_version":1,"message_id":"...","type":"...","payload":{...}}`。Commands 具有非空 `command_id`（minLength 1）并要求 ACK；重复 Command 在节点进程内的去重窗口——24 小时且最多 4096 条 distinct command——内按 ID 幂等，超过窗口或容量上限的重放由控制面按首次投递重新协调（配合节点的 run-already-active 守卫）。
+所有帧是 JSON object：`{"protocol_version":1,"message_id":"...","type":"...","payload":{...}}`。Commands 具有非空 `command_id` 并要求 ACK；普通命令在节点进程内按 ID 去重（24 小时且最多 4096 条），窗口外由控制面重新核对。worker 启动许可必须跨进程防重，不能按首次投递重新执行。
 
 | 方向 | type | 作用 |
 |---|---|---|
 | Node → Server | `node.hello` | 注册/重连 Runtime，声明 DSH 版本、能力、并发 |
+| Server → Node | `node.welcome` | 返回 Runtime、心跳、租约 TTL 与本连接协商结果 |
 | Node → Server | `node.heartbeat` | 心跳、当前 lease 和负载 |
-| Node → Server | `run.started` | 开始执行已租约的 Run，带 run_id/lease_id |
+| Node → Server | `command.ack` | 命令回执，`ok` 或 `rejected`，拒绝需带 `error_code`；回执不是执行确认 |
+| Node → Server | `run.start_requested` | worker 准备完成，请求启动；仅 `run_id`、`lease_id` |
+| Server → Node | `run.start_granted` | 许可命令；仅 `run_id`、`lease_id`、`runtime_id`、`grant_expires_at` |
+| Server → Node | `run.start_denied` | 确定拒绝的响应；仅 `run_id`、`lease_id`、`reason_code`；不是命令，不 ACK |
+| Node → Server | `run.started` | DSH 实际启动确认，仅 `run_id`、`lease_id`；worker 不再触发状态迁移 |
 | Node → Server | `run.event` | 回传带 seq 的 DSH 运行事件（消息、工具、审批请求） |
 | Node → Server | `run.completed` | 成功的 Run 结果和产物引用 |
 | Node → Server | `run.cancelled` | 取消终态（run.cancel 命令、超时或信号退出）：终态不重排；与 `run.failed` 分开，避免被当作可重试失败 |
@@ -512,8 +519,18 @@ A2A 消息是项目内 Agent 收件箱协议，不提供 Agent 直连网络。�
 
 ### 7.3 租约和结果规则
 
-- `run.lease` 是唯一启动入口；节点不能自行创建 Run。worker Run 没有有效授权 ID 时，节点必须拒绝执行并回报错误。
-- 租约包含过期时间，节点持续心跳；心跳失效后控制面可将未开始的 Run 重新排队或将已开始的 Run 标记 `lost`。
+**Worker Prepare → Grant**（控制面为 Server；只在协商成功的连接上执行）：
+
+1. **准备**：控制面复验授权，提交租约后发 `run.lease`（命令 L）。worker 必须有 `task_id`、`authorization_id`。节点 ACK 后只校验、占位和准备，不启动 DSH、不调用工具、不写业务数据。无租约不得自行创建 Run。
+2. **请求**：节点发 `run.start_requested`，`message_id=R`，`correlation_id=L`，无 `command_id`。以认证连接确定 Runtime，从持久化 Run 获取企业、项目、任务、授权和 Agent 版本，不接受节点自报。控制面按[状态机 §4](state-machines.md)决定并持久化唯一结果，提交前不得发送许可。
+3. **许可或拒绝**：两者 `correlation_id=R`。许可命令的 `command_id=G` 为稳定许可 ID。仅确定未提交许可时才可拒绝，拒绝帧无命令 ID，原因限 `authorization_invalid`、`lease_invalid`、`run_not_startable`、`dependency_unavailable`、`request_conflict`；节点释放准备上下文。相同 ID 不同内容拒绝并记录冲突，不得覆盖已提交的决定。
+4. **实际启动**：节点只接受当前连接、待处理请求、Run、租约代次、Runtime 和原截止均匹配的许可。持久化 `(run_id, lease_id)` 的单次执行意图，ACK 只表示接收结果。驱动真正启动会话后才发 `run.started`，`correlation_id=G`；控制面验证关联并幂等记录实际确认时间。ACK、心跳、进度和终态帧都不能代替许可。
+
+Run/Runtime ID 为 UUID；消息、命令、租约及上述关联 ID 为 1–128 字符非空字符串。`lease_expires_at = min(分发时刻 + 普通租约 TTL, 授权 expires_at)`；`grant_expires_at = lease_expires_at`，均为 UTC RFC 3339。授权创建后不延长。持锁决策、提交后发许可、节点调用驱动前都要求 `now < 截止`。时间不可可靠判断、已撤回或到达截止时拒绝启动；已实际执行的 Run 不因启动期限到达而停止。
+
+**重试与断线**：同一连接、原准备上下文、截止前，未收到决定的请求和未收到回执的许可各自最多每秒重发一次、最多重发 3 次，保持 ID、内容、截止不变；命令重放只重送原 ACK，不重做副作用。拒绝、取消、断线或到期停止重试。重连只核对旧执行、补报原确认，不跨连接重授许可或恢复旧准备。许可防重不受通用命令缓存窗口限制。对账与回收见[状态机 §4](state-machines.md)。
+
+通用规则：
 - 节点只能执行当前凭证所绑定 Runtime 的 Run；运行目录/Git worktree 必须按 Run 隔离。
 - RunEvent 以 `seq` 单调递增；节点重放时保持幂等，控制面存储到数据库后 ACK。事件丢失时节点按未 ACK 的序号重传。
 - 工具审批由控制面/人类决策；节点只应用决定，不自行批准。DSH 的本地工具审批不能绕过控制面的高风险策略。

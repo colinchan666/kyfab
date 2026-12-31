@@ -8,13 +8,24 @@
       "required": [
         "type"
       ],
-      "description": "Carrier binding frame type=run.started to its payload schema.",
+      "description": "Worker confirmation requires the grant command_id as correlation_id. Scheduler starts have no grant.",
       "properties": {
         "type": {
           "type": "string",
           "enum": [
             "run.started"
           ]
+        },
+        "command_id": {
+          "type": "null"
+        },
+        "correlation_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 128
         },
         "payload": {
           "$ref": "#/$defs/GatewayRunStarted"
@@ -28,7 +39,7 @@
         "run_id",
         "lease_id"
       ],
-      "description": "run.started payload; the node confirms the DSH session began.",
+      "description": "Node confirms actual DSH startup. For workers this is evidence only, never permission to execute or consume an authorization.",
       "properties": {
         "run_id": {
           "type": "string",

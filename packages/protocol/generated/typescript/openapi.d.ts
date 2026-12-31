@@ -2053,7 +2053,10 @@ export interface components {
          */
         RunKind: "worker" | "scheduler";
         /**
-         * @description Terminal statuses never return to non-terminal; retries create new runs.
+         * @description A worker is leased while preparing without side effects. Running means
+         *     the start grant and authorization consumption committed atomically, not
+         *     that the node has already confirmed DSH execution. Terminal statuses
+         *     never return to non-terminal; retries create new runs.
          * @enum {string}
          */
         RunStatus: "queued" | "leased" | "running" | "waiting_approval" | "completed" | "failed" | "cancelled" | "lost";
@@ -2098,7 +2101,10 @@ export interface components {
             failure_code?: string | null;
             /** Format: date-time */
             created_at: string;
-            /** Format: date-time */
+            /**
+             * Format: date-time
+             * @description Worker logical start time equals authorization consumed_at; a later node confirmation never replaces it.
+             */
             started_at: string | null;
             /** Format: date-time */
             ended_at: string | null;
@@ -2387,13 +2393,13 @@ export interface components {
          *     authenticated WebSocket at /api/v1/agent-gateway.
          * @enum {string}
          */
-        GatewayFrameType: "node.hello" | "node.welcome" | "node.heartbeat" | "run.started" | "run.event" | "run.completed" | "run.cancelled" | "run.failed" | "message.send" | "run.lease" | "run.cancel" | "tool_approval.decision" | "message.deliver" | "command.ack";
+        GatewayFrameType: "node.hello" | "node.welcome" | "node.heartbeat" | "run.start_requested" | "run.start_granted" | "run.start_denied" | "run.started" | "run.event" | "run.completed" | "run.cancelled" | "run.failed" | "message.send" | "run.lease" | "run.cancel" | "tool_approval.decision" | "message.deliver" | "command.ack";
         /**
          * @description Common frame envelope. The payload schema is selected by type
          *     from the Gateway*Payload schemas — machine-checked by the
          *     per-type carriers (GatewayFrame*Carrier), the same allOf
          *     pattern RunEvent uses for (type, data); commands (run.lease,
-         *     run.cancel, tool_approval.decision, message.deliver)
+         *     run.start_granted, run.cancel, tool_approval.decision, message.deliver)
          *     additionally carry command_id (non-empty, minLength 1) and the
          *     node must ack each command exactly once. Duplicate command_ids
          *     are treated idempotently within the node's command dedup
@@ -2401,9 +2407,9 @@ export interface components {
          *     (per node process) within the window — replays within the
          *     window re-deliver the original ack and never re-execute side
          *     effects. The control plane must keep command ids unique across
-         *     the window and treat a replay beyond the window or capacity
-         *     bound as it would a first delivery (reconcile via the node's
-         *     run_already_active guard).
+         *     the window. Worker start grants additionally require durable deduplication
+         *     by (run_id, lease_id) across restarts. Never treat a replay as a new
+         *     execution, renew a grant, or reissue it on a different connection.
          */
         GatewayFrame: {
             protocol_version: number;
@@ -2418,7 +2424,7 @@ export interface components {
             };
         } & ({
             type: string;
-        } & (components["schemas"]["GatewayFrameNodeHelloCarrier"] | components["schemas"]["GatewayFrameNodeWelcomeCarrier"] | components["schemas"]["GatewayFrameNodeHeartbeatCarrier"] | components["schemas"]["GatewayFrameRunStartedCarrier"] | components["schemas"]["GatewayFrameRunEventCarrier"] | components["schemas"]["GatewayFrameRunCompletedCarrier"] | components["schemas"]["GatewayFrameRunCancelledCarrier"] | components["schemas"]["GatewayFrameRunFailedCarrier"] | components["schemas"]["GatewayFrameMessageSendCarrier"] | components["schemas"]["GatewayFrameRunLeaseCarrier"] | components["schemas"]["GatewayFrameRunCancelCarrier"] | components["schemas"]["GatewayFrameToolApprovalDecisionCarrier"] | components["schemas"]["GatewayFrameMessageDeliverCarrier"] | components["schemas"]["GatewayFrameCommandAckCarrier"]));
+        } & (components["schemas"]["GatewayFrameNodeHelloCarrier"] | components["schemas"]["GatewayFrameNodeWelcomeCarrier"] | components["schemas"]["GatewayFrameNodeHeartbeatCarrier"] | components["schemas"]["GatewayFrameRunStartRequestedCarrier"] | components["schemas"]["GatewayFrameRunStartGrantedCarrier"] | components["schemas"]["GatewayFrameRunStartDeniedCarrier"] | components["schemas"]["GatewayFrameRunStartedCarrier"] | components["schemas"]["GatewayFrameRunEventCarrier"] | components["schemas"]["GatewayFrameRunCompletedCarrier"] | components["schemas"]["GatewayFrameRunCancelledCarrier"] | components["schemas"]["GatewayFrameRunFailedCarrier"] | components["schemas"]["GatewayFrameMessageSendCarrier"] | components["schemas"]["GatewayFrameRunLeaseCarrier"] | components["schemas"]["GatewayFrameRunCancelCarrier"] | components["schemas"]["GatewayFrameToolApprovalDecisionCarrier"] | components["schemas"]["GatewayFrameMessageDeliverCarrier"] | components["schemas"]["GatewayFrameCommandAckCarrier"]));
         /** @description Carrier binding frame type=node.hello to its payload schema; applied as an allOf branch on GatewayFrame, so it constrains only type and payload and leaves envelope fields to the owning schema. */
         GatewayFrameNodeHelloCarrier: {
             /** @enum {string} */
@@ -2437,10 +2443,43 @@ export interface components {
             type: "node.heartbeat";
             payload?: components["schemas"]["GatewayNodeHeartbeat"];
         };
-        /** @description Carrier binding frame type=run.started to its payload schema. */
+        GatewayStartReference: string;
+        /** @description Node request. Correlate to the lease command_id and reuse the original message_id on retry. */
+        GatewayFrameRunStartRequestedCarrier: {
+            /** @enum {string} */
+            type: "run.start_requested";
+            /** @constant */
+            protocol_version?: 1;
+            command_id?: null;
+            correlation_id: components["schemas"]["GatewayStartReference"];
+            payload: components["schemas"]["GatewayRunStartRequested"];
+        };
+        /** @description Server command. Its stable command_id identifies the grant; correlation_id is the request message_id. */
+        GatewayFrameRunStartGrantedCarrier: {
+            /** @enum {string} */
+            type: "run.start_granted";
+            /** @constant */
+            protocol_version?: 1;
+            command_id: components["schemas"]["GatewayStartReference"];
+            correlation_id: components["schemas"]["GatewayStartReference"];
+            payload: components["schemas"]["GatewayRunStartGranted"];
+        };
+        /** @description Server response correlated to the request message_id; not a command, no ACK. */
+        GatewayFrameRunStartDeniedCarrier: {
+            /** @enum {string} */
+            type: "run.start_denied";
+            /** @constant */
+            protocol_version?: 1;
+            command_id?: null;
+            correlation_id: components["schemas"]["GatewayStartReference"];
+            payload: components["schemas"]["GatewayRunStartDenied"];
+        };
+        /** @description Worker confirmation requires the grant command_id as correlation_id. Scheduler starts have no grant. */
         GatewayFrameRunStartedCarrier: {
             /** @enum {string} */
             type: "run.started";
+            command_id?: null;
+            correlation_id?: string | null;
             payload?: components["schemas"]["GatewayRunStarted"];
         };
         /** @description Carrier binding frame type=run.event to its payload schema. */
@@ -2473,8 +2512,9 @@ export interface components {
             type: "message.send";
             payload?: components["schemas"]["GatewayMessageSend"];
         };
-        /** @description Carrier binding frame type=run.lease to its payload schema. */
+        /** @description The worker start request must reference this lease command_id. */
         GatewayFrameRunLeaseCarrier: {
+            command_id: components["schemas"]["GatewayStartReference"];
             /** @enum {string} */
             type: "run.lease";
             payload?: components["schemas"]["GatewayRunLease"];
@@ -2509,6 +2549,7 @@ export interface components {
             dsh_version: string;
             os: string;
             architecture: string;
+            /** @description Advertise worker_start_v1 on every connection to support Prepare → Grant. Advertisement alone does not enable worker leases. */
             capabilities: string[];
             max_concurrent_runs: number;
             /** @description Runs in flight at (re)connect; the control plane reconciles them with leases and event seqs. */
@@ -2531,6 +2572,11 @@ export interface components {
             lease_ttl_seconds: number;
             /** @description Issued on first registration only; the node persists it and uses it for reconnects. */
             node_credential?: string;
+            /**
+             * @description Echo only when negotiated for this connection. If absent neither side may dispatch or accept worker leases; scheduler is unaffected.
+             * @constant
+             */
+            worker_start_v1?: true;
         };
         /** @description node.heartbeat payload; carries the current lease scope and load. */
         GatewayNodeHeartbeat: {
@@ -2540,9 +2586,9 @@ export interface components {
             load: number;
         };
         /**
-         * @description run.lease payload; the only run start entry point. Worker leases
-         *     must carry a valid authorization_id; nodes reject leases without
-         *     one.
+         * @description Worker leases require negotiated worker_start_v1 and authorize only
+         *     side-effect-free preparation. The lease deadline is capped by the
+         *     authorization deadline. A scheduler does not use the worker handshake.
          */
         GatewayRunLease: {
             /** Format: uuid */
@@ -2570,8 +2616,48 @@ export interface components {
             dsh_session_spec?: {
                 [key: string]: unknown;
             };
+        } & ({
+            /** @constant */
+            kind: "worker";
+            task_id: string;
+            authorization_id: string;
+            lease_expires_at?: string;
+        } | {
+            /** @constant */
+            kind: "scheduler";
+        });
+        /** @description Prepared worker requests a decision. The authenticated connection and stored Run determine the runtime, task, agent and authorization. */
+        GatewayRunStartRequested: {
+            /** Format: uuid */
+            run_id: string;
+            lease_id: components["schemas"]["GatewayStartReference"];
         };
-        /** @description run.started payload; the node confirms the DSH session began. */
+        /**
+         * @description Send only after committing the unique grant, logical Run start, task
+         *     transition and authorization consumption. ACK means receipt, not DSH
+         *     execution. Reject mismatched, withdrawn or expired grants before launch.
+         */
+        GatewayRunStartGranted: {
+            /** Format: uuid */
+            run_id: string;
+            lease_id: components["schemas"]["GatewayStartReference"];
+            /** Format: uuid */
+            runtime_id: string;
+            /**
+             * Format: date-time
+             * @description Equal to the original lease_expires_at. Launch requires now strictly before this instant; retries never extend it.
+             */
+            grant_expires_at: string;
+        };
+        /** @description A definitive refusal releases preparation without execution. Never deny an uncertain commit or reverse a committed grant. */
+        GatewayRunStartDenied: {
+            /** Format: uuid */
+            run_id: string;
+            lease_id: components["schemas"]["GatewayStartReference"];
+            /** @enum {string} */
+            reason_code: "authorization_invalid" | "lease_invalid" | "run_not_startable" | "dependency_unavailable" | "request_conflict";
+        };
+        /** @description Node confirms actual DSH startup. For workers this is evidence only, never permission to execute or consume an authorization. */
         GatewayRunStarted: {
             /** Format: uuid */
             run_id: string;
@@ -2656,8 +2742,8 @@ export interface components {
             message: components["schemas"]["A2AMessage"];
         };
         /**
-         * @description command.ack payload; the node acks each server command exactly
-         *     once. Duplicate command_ids must not re-execute side effects.
+         * @description command.ack acknowledges receipt, not actual execution. Match the
+         *     original command_id and replay the same result without side effects.
          */
         GatewayCommandAck: {
             command_id: string;
@@ -3034,9 +3120,10 @@ export interface components {
              * Format: date-time
              * @description Fixed end-to-end deadline for this authorization, set when the
              *     request is created from execution_authorization_ttl_seconds (default 86400).
-             *     Pending must be decided and approved must be consumed by worker Run
-             *     start before this instant; approval never extends it. Expiry cancels
-             *     any matching queued or leased worker Run that has not started.
+             *     Pending must be decided and approved must be consumed in the worker
+             *     start grant transaction before this instant; approval never extends it.
+             *     Expiry cancels matching queued or leased workers. A missing node
+             *     confirmation never restores or expires a consumed authorization.
              */
             expires_at: string;
             /**

@@ -1,6 +1,7 @@
 """B-19 agent-slice mock behavior and fake gateway adapter tests."""
 
 import json
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -8,7 +9,6 @@ import pytest
 from fastapi.testclient import TestClient
 from jsonschema import Draft202012Validator
 from mock_server import create_mock_app
-
 from test_mock_server import _auth, _login
 
 PROTOCOL_ROOT = Path(__file__).resolve().parents[1]
@@ -452,9 +452,7 @@ def test_mock_b_run_cancel_cancels_pending_approval() -> None:
         assert cancelled.json()["status"] == "cancelled"
 
         state = client.app.state.mock_state
-        approval = next(
-            item for item in state.tool_approvals if item["id"] == TOOL_APPROVAL_ID
-        )
+        approval = next(item for item in state.tool_approvals if item["id"] == TOOL_APPROVAL_ID)
         assert approval["status"] == "cancelled"
         assert approval["state_version"] == 2
 
@@ -495,29 +493,146 @@ def frame_validator() -> Draft202012Validator:
     return Draft202012Validator(_schema("GatewayFrame"))
 
 
+def _worker_frame(name: str) -> dict:
+    path = PROTOCOL_ROOT / f"contracts/fixtures/agent/gateway-frame-run-{name}.json"
+    return json.loads(path.read_text())
+
+
+@pytest.mark.parametrize("advertise,echo", [(False, False), (True, False), (False, True)])
+def test_worker_cannot_start_without_negotiation(advertise, echo, frame_validator) -> None:
+    import fake_agent_node
+
+    capabilities = ["worker_start_v1"] if advertise else []
+    node = fake_agent_node.FakeAgentNode("fake-node", "0.3.0-rc.4", capabilities)
+    welcome = node.welcome(
+        _worker_frame("start-granted")["payload"]["runtime_id"], worker_start_v1=echo
+    )
+    assert "worker_start_v1" not in welcome["payload"]
+    now = datetime(2026, 12, 18, 8, 49, tzinfo=UTC)
+    with pytest.raises(ValueError, match="not negotiated"):
+        node.request_start(_worker_frame("lease"), now=now)
+    scheduler = fake_agent_node.run_lease_frame(RUN_ID_RUNNING, None, kind="scheduler")
+    frame_validator.validate(scheduler)
+    frame_validator.validate(node.run_started(scheduler, now=now))
+
+
+@pytest.fixture
+def prepared_worker():
+    import fake_agent_node
+
+    lease = _worker_frame("lease")
+    grant = _worker_frame("start-granted")
+    now = datetime.fromisoformat(grant["payload"]["grant_expires_at"]) - timedelta(seconds=1)
+    node = fake_agent_node.FakeAgentNode("fake-node", "0.3.0-rc.4", ["worker_start_v1"])
+    node.welcome(grant["payload"]["runtime_id"], worker_start_v1=True)
+    request = node.request_start(lease, now=now)
+    grant["correlation_id"] = request["message_id"]
+    return node, lease, grant, now
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("runtime_id", ENTERPRISE_ID),
+        ("run_id", RUN_ID_RUNNING),
+        ("lease_id", "old"),
+        ("grant_expires_at", "2026-12-18T08:50:01Z"),
+        ("correlation_id", "other-request"),
+    ],
+)
+def test_worker_rejects_mismatched_grant(prepared_worker, key, value) -> None:
+    node, lease, grant, now = prepared_worker
+    target = grant if key == "correlation_id" else grant["payload"]
+    target[key] = value
+    with pytest.raises(ValueError):
+        node.receive_start_decision(grant, now=now)
+    with pytest.raises(ValueError, match="no matching grant"):
+        node.run_started(lease, now=now)
+    assert not node.event_seqs
+
+
+def test_denial_ends_preparation_and_rejects_late_grant(prepared_worker) -> None:
+    node, lease, grant, now = prepared_worker
+    denial = _worker_frame("start-denied")
+    denial["correlation_id"] = grant["correlation_id"]
+    assert node.receive_start_decision(denial, now=now) is None
+    with pytest.raises(ValueError, match="no pending"):
+        node.receive_start_decision(grant, now=now)
+    with pytest.raises(ValueError, match="no longer startable"):
+        node.request_start(lease, now=now)
+    assert not node.event_seqs
+
+
+@pytest.mark.parametrize("after_ack", [False, True])
+@pytest.mark.parametrize("interruption", ["deadline", "reconnect", "cancel"])
+def test_worker_start_interrupted_before_execution(
+    prepared_worker, after_ack, interruption
+) -> None:
+    node, lease, grant, now = prepared_worker
+    if after_ack:
+        node.receive_start_decision(grant, now=now)
+    if interruption == "deadline":
+        now += timedelta(seconds=1)
+    elif interruption == "cancel":
+        node.cancel_preparation(RUN_ID_WAITING)
+    else:
+        node.welcome(node.runtime_id, worker_start_v1=True)
+    if not after_ack:
+        with pytest.raises(ValueError):
+            node.receive_start_decision(grant, now=now)
+    with pytest.raises(ValueError):
+        node.request_start(lease, now=now)
+    with pytest.raises(ValueError):
+        node.run_started(lease, now=now)
+    assert not node.event_seqs
+
+
+def test_worker_rejects_conflicting_grant_replay(prepared_worker) -> None:
+    node, lease, grant, now = prepared_worker
+    node.receive_start_decision(grant, now=now)
+    grant["payload"]["lease_id"] = "modified"
+    with pytest.raises(ValueError, match="conflicting"):
+        node.receive_start_decision(grant, now=now)
+    assert not node.event_seqs
+    assert node.run_started(lease, now=now)["payload"]["lease_id"] == lease["payload"]["lease_id"]
+
+
 def test_fake_agent_node_emits_schema_valid_frames(frame_validator: Draft202012Validator) -> None:
     import fake_agent_node
 
     node = fake_agent_node.FakeAgentNode(
-        node_name="fake-node", dsh_version="0.3.0-rc.4", capabilities=["shell", "git"]
+        node_name="fake-node",
+        dsh_version="0.3.0-rc.4",
+        capabilities=["shell", "git", "worker_start_v1"],
     )
     hello = node.hello()
     assert hello["type"] == "node.hello"
     frame_validator.validate(hello)
 
-    welcome = node.welcome(runtime_id="0193f60f-0600-7700-8000-000000000001")
+    welcome = node.welcome(runtime_id="0193f60f-0600-7700-8000-000000000001", worker_start_v1=True)
     frame_validator.validate(welcome)
+    frame_validator.validate(node.heartbeat(runtime_id=welcome["payload"]["runtime_id"]))
 
-    heartbeat = node.heartbeat(runtime_id="0193f60f-0600-7700-8000-000000000001")
-    frame_validator.validate(heartbeat)
-
-    lease = fake_agent_node.run_lease_frame(
-        run_id=RUN_ID_WAITING, authorization_id="0193f60f-0600-7600-8000-000000000002"
-    )
+    lease = _worker_frame("lease")
     frame_validator.validate(lease)
-    assert lease["payload"]["authorization_id"] == "0193f60f-0600-7600-8000-000000000002"
-
-    started = node.run_started(run_id=RUN_ID_WAITING, lease_id=lease["payload"]["lease_id"])
+    now = datetime.fromisoformat(lease["payload"]["lease_expires_at"]) - timedelta(seconds=10)
+    frame_validator.validate(node.ack(lease["command_id"]))
+    request = node.request_start(lease, now=now)
+    frame_validator.validate(request)
+    assert node.request_start(lease, now=now) == request
+    assert request["correlation_id"] == lease["command_id"]
+    with pytest.raises(ValueError, match="no matching grant"):
+        node.run_started(lease, now=now)
+    grant = _worker_frame("start-granted")
+    grant["correlation_id"] = request["message_id"]
+    frame_validator.validate(grant)
+    ack = node.receive_start_decision(grant, now=now)
+    frame_validator.validate(ack)
+    assert ack == node.receive_start_decision(grant, now=now)
+    assert not node.event_seqs
+    started = node.run_started(lease, now=now)
+    assert started["correlation_id"] == grant["command_id"]
+    assert node.run_started(lease, now=now + timedelta(minutes=1)) == started
     frame_validator.validate(started)
 
     event = node.run_event(
@@ -546,24 +661,34 @@ def test_fake_agent_node_emits_schema_valid_frames(frame_validator: Draft202012V
     frame_validator.validate(completed)
 
 
-def test_fake_agent_node_rejects_worker_lease_without_authorization() -> None:
+@pytest.mark.parametrize(
+    "field,error_code", [("authorization_id", "missing_authorization"), ("task_id", "missing_task")]
+)
+def test_fake_agent_node_rejects_incomplete_worker_lease(
+    field, error_code, frame_validator
+) -> None:
     import fake_agent_node
 
-    lease = fake_agent_node.run_lease_frame(run_id=RUN_ID_WAITING, authorization_id=None)
+    lease = _worker_frame("lease")
+    lease["payload"][field] = None
     decision = fake_agent_node.FakeAgentNode.check_lease(lease)
     assert decision is not None
+    frame_validator.validate(decision)
     assert decision["type"] == "command.ack"
     assert decision["payload"]["status"] == "rejected"
-    assert decision["payload"]["error_code"] == "missing_authorization"
+    assert decision["payload"]["error_code"] == error_code
 
 
-def test_fake_agent_node_acks_commands_idempotently() -> None:
+def test_fake_agent_node_acks_commands_idempotently(frame_validator) -> None:
     import fake_agent_node
 
     node = fake_agent_node.FakeAgentNode(node_name="fake-node", dsh_version="0.3.0-rc.4")
     lease = fake_agent_node.run_lease_frame(
-        run_id=RUN_ID_WAITING, authorization_id="0193f60f-0600-7600-8000-000000000002"
+        run_id=RUN_ID_WAITING,
+        authorization_id="0193f60f-0600-7600-8000-000000000002",
+        task_id="0193f60f-0600-7400-8000-000000000001",
     )
+    frame_validator.validate(lease)
     command_id = lease["command_id"]
     first = node.ack(command_id)
     assert first["payload"]["status"] == "ok"

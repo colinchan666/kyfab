@@ -10,7 +10,7 @@
         "run_id",
         "lease_id"
       ],
-      "description": "run.started payload; the node confirms the DSH session began.",
+      "description": "Node confirms actual DSH startup. For workers this is evidence only, never permission to execute or consume an authorization.",
       "properties": {
         "run_id": {
           "type": "string",

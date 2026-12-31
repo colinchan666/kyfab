@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/x/0.1.0-w2-draft/GatewayRunStartRequested.schema.json",
+  "title": "GatewayRunStartRequested",
+  "$defs": {
+    "GatewayRunStartRequested": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "run_id",
+        "lease_id"
+      ],
+      "description": "Prepared worker requests a decision. The authenticated connection and stored Run determine the runtime, task, agent and authorization.",
+      "properties": {
+        "run_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "lease_id": {
+          "$ref": "#/$defs/GatewayStartReference"
+        }
+      }
+    },
+    "GatewayStartReference": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    }
+  },
+  "$ref": "#/$defs/GatewayRunStartRequested"
+}

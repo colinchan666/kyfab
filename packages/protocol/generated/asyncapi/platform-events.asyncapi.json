@@ -1,7 +1,7 @@
 {
   "asyncapi": "3.1.0",
   "info": {
-    "title": "Kyfab platform domain-event envelope",
+    "title": "Kyfab domain events and worker start handshake",
     "version": "0.1.0-w2-draft",
     "description": "A-owned common envelope for Kyfab domain events. B-19 and C-16 add the\nconcrete event channels and payload schemas for Agent, Run, Task,\nKnowledge, and messaging. The envelope is the cross-role dependency;\nconsumers deduplicate by event_id and re-read current state by subject.\n",
     "x-contract-owner": "A",
@@ -16,9 +16,186 @@
           "$ref": "#/components/messages/DomainEvent"
         }
       }
+    },
+    "workerStart": {
+      "address": "/api/v1/agent-gateway",
+      "description": "Authenticated WebSocket after worker_start_v1 negotiation. Control-plane perspective; these frames are not domain events.",
+      "messages": {
+        "WorkerLease": {
+          "name": "run.lease",
+          "summary": "Prepare only; requires negotiated worker_start_v1 and command.ack.",
+          "payload": {
+            "allOf": [
+              {
+                "$ref": "../openapi/openapi.json#/components/schemas/GatewayFrame"
+              },
+              {
+                "properties": {
+                  "type": {
+                    "enum": [
+                      "run.lease"
+                    ]
+                  },
+                  "payload": {
+                    "properties": {
+                      "kind": {
+                        "enum": [
+                          "worker"
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "CommandAck": {
+          "name": "command.ack",
+          "summary": "Receipt of a lease or grant command, not proof of execution.",
+          "payload": {
+            "allOf": [
+              {
+                "$ref": "../openapi/openapi.json#/components/schemas/GatewayFrame"
+              },
+              {
+                "properties": {
+                  "type": {
+                    "enum": [
+                      "command.ack"
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "StartRequested": {
+          "name": "run.start_requested",
+          "summary": "Prepared worker requests permission; correlation_id is the lease command ID.",
+          "payload": {
+            "allOf": [
+              {
+                "$ref": "../openapi/openapi.json#/components/schemas/GatewayFrame"
+              },
+              {
+                "properties": {
+                  "type": {
+                    "enum": [
+                      "run.start_requested"
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "StartGranted": {
+          "name": "run.start_granted",
+          "summary": "Committed, expiring permission; the command ID is the grant ID. Requires command.ack.",
+          "payload": {
+            "allOf": [
+              {
+                "$ref": "../openapi/openapi.json#/components/schemas/GatewayFrame"
+              },
+              {
+                "properties": {
+                  "type": {
+                    "enum": [
+                      "run.start_granted"
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "StartDenied": {
+          "name": "run.start_denied",
+          "summary": "Definitive refusal correlated to the request. No command.ack.",
+          "payload": {
+            "allOf": [
+              {
+                "$ref": "../openapi/openapi.json#/components/schemas/GatewayFrame"
+              },
+              {
+                "properties": {
+                  "type": {
+                    "enum": [
+                      "run.start_denied"
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "WorkerStarted": {
+          "name": "run.started",
+          "summary": "Actual DSH start confirmation only; never a second logical start.",
+          "payload": {
+            "allOf": [
+              {
+                "$ref": "../openapi/openapi.json#/components/schemas/GatewayFrame"
+              },
+              {
+                "required": [
+                  "correlation_id"
+                ],
+                "properties": {
+                  "type": {
+                    "enum": [
+                      "run.started"
+                    ]
+                  },
+                  "correlation_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
     }
   },
   "operations": {
+    "receiveWorkerStart": {
+      "action": "receive",
+      "channel": {
+        "$ref": "#/channels/workerStart"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/workerStart/messages/CommandAck"
+        },
+        {
+          "$ref": "#/channels/workerStart/messages/StartRequested"
+        },
+        {
+          "$ref": "#/channels/workerStart/messages/WorkerStarted"
+        }
+      ]
+    },
+    "sendWorkerStart": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/workerStart"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/workerStart/messages/WorkerLease"
+        },
+        {
+          "$ref": "#/channels/workerStart/messages/StartGranted"
+        },
+        {
+          "$ref": "#/channels/workerStart/messages/StartDenied"
+        }
+      ]
+    },
     "receiveDomainEvents": {
       "action": "receive",
       "channel": {

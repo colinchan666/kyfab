@@ -7,7 +7,7 @@
       "version": "0.1.0-w2-draft",
       "status": "w2-draft",
       "source": "contracts/openapi/openapi.yaml",
-      "source_sha256": "ab381da19622ab90528433822afa39dccac3d93964838c701437c2846742c29a",
+      "source_sha256": "fc404240f476d2d0d5c6067a681541c6c6cc765c6ab5cc70aab80a3bc6ca35fa",
       "bundle": "generated/openapi/openapi.json"
     }
   ],
@@ -19,7 +19,7 @@
     "fixtures": "contracts/fixtures/index.json"
   },
   "source_sha256": {
-    "contracts/asyncapi/platform-events.yaml": "040530aff167119777f2b0aaa2649c55ab2fdafa5c627ab981c108479e3ac9ac"
+    "contracts/asyncapi/platform-events.yaml": "18cec8fbd567a59bed23b074724fe39a0c60f103950f3ac7be2e83bf7f325d39"
   },
   "artifacts": [
     "generated/asyncapi/platform-events.asyncapi.json",
@@ -76,6 +76,9 @@
     "generated/json-schema/GatewayFrameRunEventCarrier.schema.json",
     "generated/json-schema/GatewayFrameRunFailedCarrier.schema.json",
     "generated/json-schema/GatewayFrameRunLeaseCarrier.schema.json",
+    "generated/json-schema/GatewayFrameRunStartDeniedCarrier.schema.json",
+    "generated/json-schema/GatewayFrameRunStartGrantedCarrier.schema.json",
+    "generated/json-schema/GatewayFrameRunStartRequestedCarrier.schema.json",
     "generated/json-schema/GatewayFrameRunStartedCarrier.schema.json",
     "generated/json-schema/GatewayFrameToolApprovalDecisionCarrier.schema.json",
     "generated/json-schema/GatewayFrameType.schema.json",
@@ -90,7 +93,11 @@
     "generated/json-schema/GatewayRunEvent.schema.json",
     "generated/json-schema/GatewayRunFailed.schema.json",
     "generated/json-schema/GatewayRunLease.schema.json",
+    "generated/json-schema/GatewayRunStartDenied.schema.json",
+    "generated/json-schema/GatewayRunStartGranted.schema.json",
+    "generated/json-schema/GatewayRunStartRequested.schema.json",
     "generated/json-schema/GatewayRunStarted.schema.json",
+    "generated/json-schema/GatewayStartReference.schema.json",
     "generated/json-schema/GatewayToolApprovalDecision.schema.json",
     "generated/json-schema/KnowledgeCollection.schema.json",
     "generated/json-schema/KnowledgeCollectionCreate.schema.json",
@@ -285,6 +292,9 @@
     "GatewayFrameRunEventCarrier",
     "GatewayFrameRunFailedCarrier",
     "GatewayFrameRunLeaseCarrier",
+    "GatewayFrameRunStartDeniedCarrier",
+    "GatewayFrameRunStartGrantedCarrier",
+    "GatewayFrameRunStartRequestedCarrier",
     "GatewayFrameRunStartedCarrier",
     "GatewayFrameToolApprovalDecisionCarrier",
     "GatewayFrameType",
@@ -299,7 +309,11 @@
     "GatewayRunEvent",
     "GatewayRunFailed",
     "GatewayRunLease",
+    "GatewayRunStartDenied",
+    "GatewayRunStartGranted",
+    "GatewayRunStartRequested",
     "GatewayRunStarted",
+    "GatewayStartReference",
     "GatewayToolApprovalDecision",
     "KnowledgeCollection",
     "KnowledgeCollectionCreate",
@@ -758,6 +772,26 @@
       "name": "gateway-frame-run-lease",
       "schema": "GatewayFrame",
       "file": "agent/gateway-frame-run-lease.json"
+    },
+    {
+      "name": "gateway-frame-run-start-requested",
+      "schema": "GatewayFrame",
+      "file": "agent/gateway-frame-run-start-requested.json"
+    },
+    {
+      "name": "gateway-frame-run-start-granted",
+      "schema": "GatewayFrame",
+      "file": "agent/gateway-frame-run-start-granted.json"
+    },
+    {
+      "name": "gateway-frame-run-start-denied",
+      "schema": "GatewayFrame",
+      "file": "agent/gateway-frame-run-start-denied.json"
+    },
+    {
+      "name": "gateway-frame-run-started",
+      "schema": "GatewayFrame",
+      "file": "agent/gateway-frame-run-started.json"
     },
     {
       "name": "gateway-run-started-payload",
