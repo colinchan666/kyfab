@@ -29,7 +29,7 @@ contract changes are tracked in [`contracts/CHANGELOG.md`](contracts/CHANGELOG.m
 | Source | Contents |
 |---|---|
 | [`contracts/openapi/openapi.yaml`](contracts/openapi/openapi.yaml) | The merged A/B/C contract: A-03 auth/session + `/me`; A-04 enterprise, enterprise-user, team, team-member and audit APIs; A-05 permission query; A-06 registration and token claims; A-07 quota policies; A-09 inbox notifications; shared envelopes. B-19: Agent/AgentVersion APIs, the project Agent directory with worker bindings and atomic manager replacement, visible runtimes, run status/event-stream/cancel, tool-approval decisions; Gateway frame, A2A message, and MCP tool component contracts; run.*/message.* event data. C-16: projects, membership, the Task lifecycle, comments, knowledge mounts/spaces/collections/documents, search, and artifacts |
-| [`contracts/asyncapi/platform-events.yaml`](contracts/asyncapi/platform-events.yaml) | Common domain-event envelope and outbox-event schema |
+| [`contracts/asyncapi/platform-events.yaml`](contracts/asyncapi/platform-events.yaml) | Domain-event envelope, outbox schema and directional worker-start messages referencing the sibling OpenAPI bundle |
 | [`contracts/fixtures/`](contracts/fixtures/) | Contract-valid samples for errors, auth/session, IAM, permission decisions, credentials, quota policies, notifications, audit, events, agents, versions, bindings, directory, runtimes, runs, run events, tool approvals, gateway frames and payloads, A2A messages, MCP calls, and run/message event data |
 | [`scripts/mock_server.py`](scripts/mock_server.py) | Stateful mock covering auth, IAM/user/team administration, audit, permission query, credentials, quota policies, inbox notifications, agents, bindings, runs, and tool approvals |
 | [`generated/`](generated/) | Deterministic OpenAPI/JSON Schema/TypeScript artifacts and a manifest (single bundle: `generated/openapi/openapi.json`) |
@@ -53,8 +53,11 @@ domain-event envelope.
 
 There is deliberately no public run-creation endpoint: worker runs are created
 by the control plane after human execution-authorization approval (C surface)
-and scheduler runs under the manager role; the gateway lease is the only node
-start entry point.
+and scheduler runs under the manager role. A worker lease permits preparation
+only. Both peers must negotiate `worker_start_v1` and complete the
+[Prepare → Grant handshake](../../docs/architecture/interface-contracts.md#73-租约和结果规则).
+The worker-start AsyncAPI messages reference the adjacent OpenAPI document;
+keep `generated/asyncapi` and `generated/openapi` together when distributing.
 
 ## Commands
 

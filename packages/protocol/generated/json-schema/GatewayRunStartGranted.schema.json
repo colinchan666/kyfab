@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/x/0.1.0-w2-draft/GatewayRunStartGranted.schema.json",
+  "title": "GatewayRunStartGranted",
+  "$defs": {
+    "GatewayRunStartGranted": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "run_id",
+        "lease_id",
+        "runtime_id",
+        "grant_expires_at"
+      ],
+      "description": "Send only after committing the unique grant, logical Run start, task\ntransition and authorization consumption. ACK means receipt, not DSH\nexecution. Reject mismatched, withdrawn or expired grants before launch.\n",
+      "properties": {
+        "run_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "lease_id": {
+          "$ref": "#/$defs/GatewayStartReference"
+        },
+        "runtime_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "grant_expires_at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "(Z|\\+00:00)$",
+          "description": "Equal to the original lease_expires_at. Launch requires now strictly before this instant; retries never extend it."
+        }
+      }
+    },
+    "GatewayStartReference": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    }
+  },
+  "$ref": "#/$defs/GatewayRunStartGranted"
+}

@@ -81,19 +81,17 @@ def _collect_schema_refs(node: Any) -> set[str]:
     return refs
 
 
-def _rewrite_refs(node: Any) -> Any:
+def _rewrite_refs(node: Any, source: str, target: str) -> Any:
     if isinstance(node, dict):
         rewritten: dict[str, Any] = {}
         for key, value in node.items():
-            if key == "$ref" and isinstance(value, str):
-                if value.startswith("#/components/schemas/"):
-                    value = value.replace("#/components/schemas/", "#/$defs/", 1)
-                rewritten[key] = value
+            if key == "$ref" and isinstance(value, str) and value.startswith(source):
+                rewritten[key] = target + value.removeprefix(source)
             else:
-                rewritten[key] = _rewrite_refs(value)
+                rewritten[key] = _rewrite_refs(value, source, target)
         return rewritten
     if isinstance(node, list):
-        return [_rewrite_refs(item) for item in node]
+        return [_rewrite_refs(item, source, target) for item in node]
     return node
 
 
@@ -217,7 +215,10 @@ def _extract_schema(
         "$id": f"{base_uri}{version}/{name}.schema.json",
         "title": name,
         "$defs": {
-            schema_name: _rewrite_refs(all_schemas[schema_name]) for schema_name in sorted(visited)
+            schema_name: _rewrite_refs(
+                all_schemas[schema_name], "#/components/schemas/", "#/$defs/"
+            )
+            for schema_name in sorted(visited)
         },
         "$ref": f"#/$defs/{name}",
     }
@@ -290,7 +291,10 @@ def build() -> dict[str, str]:
     for fixture in fixtures:
         _validate_fixture(fixture, schemas)
 
-    asyncapi_json = _dump_json(asyncapi)
+    # Resolve the sibling OpenAPI source against the generated JSON bundle.
+    asyncapi_json = _dump_json(
+        _rewrite_refs(asyncapi, "../openapi/openapi.yaml#", "../openapi/openapi.json#")
+    )
     artifacts: dict[str, str] = {
         "generated/asyncapi/platform-events.asyncapi.json": asyncapi_json,
     }

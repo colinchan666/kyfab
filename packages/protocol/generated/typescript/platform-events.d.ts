@@ -106,7 +106,11 @@ export interface TaskEventData {
  */
 export type RunKind = "worker" | "scheduler";
 /**
- * Terminal statuses never return to non-terminal; retries create new runs.
+ * A worker is leased while preparing without side effects. Running means
+ * the start grant and authorization consumption committed atomically, not
+ * that the node has already confirmed DSH execution. Terminal statuses
+ * never return to non-terminal; retries create new runs.
+ *
  */
 export type RunStatus =
   "queued" | "leased" | "running" | "waiting_approval" | "completed" | "failed" | "cancelled" | "lost";

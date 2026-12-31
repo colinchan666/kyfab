@@ -379,7 +379,7 @@
         "expires_at": {
           "type": "string",
           "format": "date-time",
-          "description": "Fixed end-to-end deadline for this authorization, set when the\nrequest is created from execution_authorization_ttl_seconds (default 86400).\nPending must be decided and approved must be consumed by worker Run\nstart before this instant; approval never extends it. Expiry cancels\nany matching queued or leased worker Run that has not started.\n"
+          "description": "Fixed end-to-end deadline for this authorization, set when the\nrequest is created from execution_authorization_ttl_seconds (default 86400).\nPending must be decided and approved must be consumed in the worker\nstart grant transaction before this instant; approval never extends it.\nExpiry cancels matching queued or leased workers. A missing node\nconfirmation never restores or expires a consumed authorization.\n"
         },
         "decided_by_user_id": {
           "type": [

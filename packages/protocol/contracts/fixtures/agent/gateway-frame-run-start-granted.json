@@ -1,0 +1,13 @@
+{
+  "protocol_version": 1,
+  "message_id": "frame-grant-01",
+  "type": "run.start_granted",
+  "command_id": "grant-worker-01",
+  "correlation_id": "request-worker-01",
+  "payload": {
+    "run_id": "0193f60f-0600-7800-8000-000000000002",
+    "lease_id": "lease-0193f60f-0600-7802",
+    "runtime_id": "0193f60f-0600-7700-8000-000000000001",
+    "grant_expires_at": "2026-12-18T08:50:00Z"
+  }
+}

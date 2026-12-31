@@ -47,7 +47,7 @@
 | `task.execution_rejected` | `pending_authorization` | `open` | 任务人工责任人、项目管理员 | 授权改为 rejected；将当前 acceptance 置为 superseded；清除 assignee |
 | `task.execution_authorization_expired` | `pending_authorization` 或 `authorized` | `open` | 系统 | 到期未决策或未启动；授权改为 expired；acceptance superseded；清除 assignee；取消对应未启动的 worker Run |
 | `task.started` | `accepted` | `in_progress` | 当前人工 assignee | 仅人工任务；Agent 任务不能走这个入口 |
-| `task.started` | `authorized` | `in_progress` | 系统（worker Run 开始） | 将授权改为 consumed；要求有且仅有一个匹配的 worker Run |
+| `task.started` | `authorized` | `in_progress` | 系统（worker 启动许可事务） | 唯一匹配的 worker Run 逻辑启动并消费授权；不等待节点实际执行确认 |
 | `task.execution_revoked` | `authorized` | `open` | 任务人工责任人、项目管理员 | 授权从 approved 改为 revoked；取消尚未开始的 worker Run；acceptance superseded |
 | `task.execution_failed` | `authorized` 或 `in_progress` | `open` | 系统 | 仅工作 Agent 路径；Run failed/lost；授权已 consumed 的保持 consumed，未开始的改为 revoked；acceptance superseded；不自动创建新 Run |
 | `task.submitted` | `in_progress` | `in_review` | 人工 assignee、控制系统（worker Run 成功结束） | 人工提交或 Run 成功结束后提交结果；人工任务不产生授权记录 |
@@ -129,12 +129,12 @@ open → offered → accepted → in_progress → in_review → done
 | `rejected` | 人工拒绝 |
 | `expired` | 在 `expires_at` 前未决策（pending），或在 `expires_at` 前未由 worker Run 启动（approved） |
 | `revoked` | 管理员/人工责任人撤销 |
-| `consumed` | worker Run 已开始，授权被一次性消耗 |
+| `consumed` | worker Run 启动许可已提交，授权被一次性消耗；不等于 DSH 已实际执行 |
 
 ### 3.2 迁移和规则
 
 - `pending` → `approved` / `rejected` / `expired` / `revoked`。
-- `approved` → `consumed`（worker Run 开始）/ `expired` / `revoked`。
+- `approved` → `consumed`（处理 `run.start_requested` 的许可事务提交）/ `expired` / `revoked`。
 - `consumed` 不再被复用；新的执行必须创建新的授权记录。
 - 批准时必须保存范围快照：允许的仓库/分支、知识范围、工具类别、预算、超时、审批人。审批后不能静默扩大范围；扩张或新授权需要重新人工确认。
 - `expires_at` 在创建授权请求时按项目当前 `execution_authorization_ttl_seconds` 计算并固定；它是授权从 pending 决策到 approved 后 worker Run 启动的**同一绝对截止时间**。批准不延长、也不重算 `expires_at`。
@@ -157,8 +157,8 @@ queued/leased/running/waiting_approval → failed | cancelled | lost
 | 状态 | 说明 |
 |---|---|
 | `queued` | 已创建，等待 Runtime/调度服务分派 |
-| `leased` | 控制面已把租约分配给某个 Runtime，等待节点确认启动 |
-| `running` | Agent Node 已开始执行 DSH 会话 |
+| `leased` | 已分配 Runtime。worker 只允许无副作用准备，等待许可事务；scheduler 等待节点确认 |
+| `running` | worker 启动许可已提交（逻辑启动），实际执行以节点确认为证；scheduler 的 DSH 会话已开始 |
 | `waiting_approval` | DSH 工具调用等待人工工具审批 |
 | `completed` | 执行成功结束；worker Run 使任务进入 `in_review` |
 | `failed` | 执行明确失败 |
@@ -178,7 +178,7 @@ queued/leased/running/waiting_approval → failed | cancelled | lost
 |---|---|---|---|
 | `run.created` | — | `queued` | 仅由控制面在授权通过或 manager 调度角色下创建 |
 | `run.leased` | `queued` | `leased` | 调度服务选择 Runtime，写入租约和过期时间 |
-| `run.started` | `leased` | `running` | 节点确认 DSH 会话开始 |
+| `run.started` | `leased` | `running` | 领域事件：worker 在发放启动许可的事务中记录；scheduler 仍由节点确认 DSH 会话开始 |
 | `run.lease_requeued` | `leased` | `queued` | 节点在启动前失败、没有副作用；清理租约后重新分派；不是新 Run |
 | `run.approval_requested` | `running` | `waiting_approval` | 至少一个工具审批待决 |
 | `run.resumed` | `waiting_approval` | `running` | 所有待决工具审批已决策；被拒绝的工具可由 DSH 继续处理 |
@@ -190,10 +190,25 @@ queued/leased/running/waiting_approval → failed | cancelled | lost
 规则：
 
 - 已开始的 worker Run 失联后不自动复用原授权重跑，任务进入 `open`。恢复需要重新 offer、受理和人工授权。
-- `queued` 或 `leased` 阶段在未产生任何执行副作用前，可以通过 `run.lease_requeued` 重新分派同一个 Run；它不改变任务状态和授权。
-- 任何 `worker` Run 的 `run.started` 与任务 `in_progress`、授权 `consumed` 必须在同一事务中记录。
+- 仅在持锁确认尚未发放许可、旧租约失效、无执行副作用且授权仍有效时，可用 `run.lease_requeued` 将 `leased` 回队，重派同一个 Run 必须换租约 ID。已消费后绝不回队。
 - 任何 terminal Run 不能回到非终态。任务侧需要重试时创建新 Run，并保留旧 Run。
 - 事件流使用 Run 内递增 `seq`；断线后可按序号补拉。
+
+#### Worker 两阶段启动和异常恢复
+
+帧字段与限次重试见[接口契约 §7.3](interface-contracts.md#73-租约和结果规则)。以下三个阶段不新增 Run 状态：
+
+1. **准备**：分发和 `run.start_requested` 分别校验。分发后仍为 `leased / authorized / approved`；不因租约或 ACK 消费。每次事务从 Run 无锁定位，再按 Task → 指定 Authorization → Run 加锁重读，必要的 Project 锁只能在 Task 前。精确匹配企业、项目、任务、当前受理、工作 Agent 与版本、Runtime 和租约；不能从 task_id 猜测授权。
+2. **逻辑启动**：收到首个有效请求，拿齐锁后按控制面 UTC 校验 `now < min(expires_at, lease_expires_at)`。同一事务记录唯一 `(run_id, lease_id)` 许可命令、领域 `run.started`、`task.started`、`running / in_progress / consumed` 及对应 Outbox；`Run.started_at = consumed_at` 取同一判定时刻。仅提交成功才生效。已知回滚不发许可，提交结果未知则新事务按唯一键查明原决定，不盲目拒绝、再消费或回队。
+3. **实际执行**：提交后检查未取消、未到期、连接有效，先持久化投递尝试，再发许可。WebSocket `run.started` 仅记录实际启动证据；可补报，不覆盖逻辑时间，不再次迁移或消费。实际启动后，启动截止时间不作为执行超时。
+
+| 竞争或故障 | 权威结果 |
+|---|---|
+| 过期事务先提交 | 按 §3.2 回收；旧请求不发许可，其他迟到帧不能推进任务或复活 Run。 |
+| 许可提交后跨截止，且证明未投递或明确未执行 | 停止投递，Run → `failed`；已消费授权不得改为 expired 或 approved。 |
+| 许可/ACK/确认丢失、断线或重启 | 没有 ACK 不能证明未执行。按原许可核对节点持久记录与补报。至 `grant_expires_at + 2 × 协商心跳间隔` 仍无可靠结果，隔离旧租约、告警、Run → `lost`；宽限不延长执行许可。已确认则按正常运行规则处理。 |
+| 未确认启动的失败或失联收敛 | 按原任务、授权和受理锁定，检查 `in_progress / consumed`，再锁 Run 复核租约、许可及失败证据。`failed/lost` 与 `task.execution_failed` 一次性提交，任务回 open、受理 superseded、清空 assignee；授权版本和 consumed_at 不变。若实际确认抢先提交，超时处理整体回滚；若终态已提交，迟到证据仅用于人工核查。 |
+| 取消与重试 | 消费前撤销未启动租约；消费后显式取消，不将取消误报为启动失败。绝不自动重跑或复用授权；结果不明先人工核对副作用，再重新 offer、受理和授权。 |
 
 ### 4.3 工具审批
 

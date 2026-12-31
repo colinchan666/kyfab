@@ -37,7 +37,7 @@
     },
     "RunStatus": {
       "type": "string",
-      "description": "Terminal statuses never return to non-terminal; retries create new runs.",
+      "description": "A worker is leased while preparing without side effects. Running means\nthe start grant and authorization consumption committed atomically, not\nthat the node has already confirmed DSH execution. Terminal statuses\nnever return to non-terminal; retries create new runs.\n",
       "enum": [
         "queued",
         "leased",

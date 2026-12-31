@@ -44,6 +44,11 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 86400
+        },
+        "worker_start_v1": {
+          "type": "boolean",
+          "const": true,
+          "description": "Echo only when negotiated for this connection. If absent neither side may dispatch or accept worker leases; scheduler is unaffected."
         }
       }
     }

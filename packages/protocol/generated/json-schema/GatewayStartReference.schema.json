@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.kyfab.dev/x/0.1.0-w2-draft/GatewayStartReference.schema.json",
+  "title": "GatewayStartReference",
+  "$defs": {
+    "GatewayStartReference": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    }
+  },
+  "$ref": "#/$defs/GatewayStartReference"
+}

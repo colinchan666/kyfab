@@ -85,9 +85,7 @@ def test_c02_c03_review_contract_decisions_are_locked() -> None:
 
 
 def test_a_contract_covers_the_implemented_auth_and_iam_surface() -> None:
-    openapi = json.loads(
-        (PROTOCOL_ROOT / "generated" / "openapi" / "openapi.json").read_text()
-    )
+    openapi = json.loads((PROTOCOL_ROOT / "generated" / "openapi" / "openapi.json").read_text())
     paths = openapi["paths"]
 
     assert "/api/v1/auth/oidc/start" in paths
@@ -190,9 +188,7 @@ def test_implemented_a03_routes_are_published_in_the_a_contract() -> None:
     from kyfab.core.config import Settings
 
     actual = create_app(Settings(environment="test", _env_file=None)).openapi()
-    contract = json.loads(
-        (PROTOCOL_ROOT / "generated" / "openapi" / "openapi.json").read_text()
-    )
+    contract = json.loads((PROTOCOL_ROOT / "generated" / "openapi" / "openapi.json").read_text())
     implemented = {
         path: methods
         for path, methods in actual["paths"].items()
@@ -214,10 +210,149 @@ def test_asyncapi_artifact_is_generated_and_versioned() -> None:
     assert "DomainEventEnvelope" in document["components"]["schemas"]
 
 
-def test_a04_admin_and_a05_permission_contract_shape() -> None:
-    openapi = json.loads(
-        (PROTOCOL_ROOT / "generated" / "openapi" / "openapi.json").read_text()
+def _gateway_fixture(name: str) -> dict:
+    suffix = name.replace(".", "-").replace("_", "-")
+    return json.loads(
+        (PROTOCOL_ROOT / f"contracts/fixtures/agent/gateway-frame-{suffix}.json").read_text()
     )
+
+
+@pytest.fixture(scope="module")
+def gateway_schema() -> Draft202012Validator:
+    schema = json.loads(
+        (PROTOCOL_ROOT / "generated/json-schema/GatewayFrame.schema.json").read_text()
+    )
+    return Draft202012Validator(schema, format_checker=FormatChecker())
+
+
+def test_worker_start_fixture_chain_and_scheduler_compatibility(gateway_schema) -> None:
+    hello = _gateway_fixture("node.hello")
+    welcome = json.loads(
+        (PROTOCOL_ROOT / "contracts/fixtures/agent/gateway-node-welcome-payload.json").read_text()
+    )
+    assert "worker_start_v1" in hello["payload"]["capabilities"]
+    assert welcome["worker_start_v1"] is True
+    reply = {**hello, "type": "node.welcome", "payload": welcome}
+    gateway_schema.validate(reply)
+    welcome["worker_start_v1"] = False
+    assert not gateway_schema.is_valid(reply)
+    del welcome["worker_start_v1"]
+    gateway_schema.validate(reply)
+    lease = _gateway_fixture("run.lease")
+    request = _gateway_fixture("run.start_requested")
+    grant = _gateway_fixture("run.start_granted")
+    denial = _gateway_fixture("run.start_denied")
+    started = _gateway_fixture("run.started")
+    assert request["correlation_id"] == lease["command_id"]
+    assert grant["correlation_id"] == denial["correlation_id"] == request["message_id"]
+    assert started["correlation_id"] == grant["command_id"]
+    assert grant["payload"]["runtime_id"] == welcome["runtime_id"]
+    assert grant["payload"]["grant_expires_at"] == lease["payload"]["lease_expires_at"]
+    for frame in (request, grant, denial, started):
+        for key in ("run_id", "lease_id"):
+            assert frame["payload"][key] == lease["payload"][key]
+    for key in ("task_id", "authorization_id"):
+        payload = lease["payload"].copy()
+        del payload[key]
+        assert not gateway_schema.is_valid({**lease, "payload": payload})
+        assert not gateway_schema.is_valid({**lease, "payload": {**payload, key: None}})
+    assert not gateway_schema.is_valid({**lease, "command_id": None})
+    lease["payload"].update(kind="scheduler", task_id=None, authorization_id=None)
+    gateway_schema.validate(lease)
+    gateway_schema.validate({**started, "correlation_id": None})
+
+
+@pytest.mark.parametrize("name", ["run.start_requested", "run.start_granted", "run.start_denied"])
+def test_worker_handshake_rejects_invalid_envelopes_and_payloads(gateway_schema, name) -> None:
+    frame = _gateway_fixture(name)
+    gateway_schema.validate(frame)
+    assert not gateway_schema.is_valid({**frame, "protocol_version": 2})
+    for key in ("correlation_id", "message_id", "payload"):
+        assert not gateway_schema.is_valid({k: v for k, v in frame.items() if k != key})
+    for bad in (None, "", "x" * 129, 1):
+        assert not gateway_schema.is_valid({**frame, "correlation_id": bad})
+    if name == "run.start_granted":
+        assert not gateway_schema.is_valid({k: v for k, v in frame.items() if k != "command_id"})
+        for bad in (None, "", "x" * 129):
+            assert not gateway_schema.is_valid({**frame, "command_id": bad})
+    else:
+        assert not gateway_schema.is_valid({**frame, "command_id": "not-a-command"})
+    payload = frame["payload"]
+    for key in payload:
+        assert not gateway_schema.is_valid(
+            {**frame, "payload": {k: v for k, v in payload.items() if k != key}}
+        )
+        assert not gateway_schema.is_valid({**frame, "payload": {**payload, key: None}})
+    invalid = {"enterprise_id": "untrusted", "run_id": "bad-id", "lease_id": ""}
+    if name == "run.start_granted":
+        invalid.update(runtime_id="bad-id", grant_expires_at="2026-12-18T08:50:00+05:00")
+    if name == "run.start_denied":
+        invalid["reason_code"] = "unknown"
+        for reason in (
+            "authorization_invalid",
+            "lease_invalid",
+            "run_not_startable",
+            "dependency_unavailable",
+            "request_conflict",
+        ):
+            gateway_schema.validate({**frame, "payload": {**payload, "reason_code": reason}})
+    for key, value in invalid.items():
+        assert not gateway_schema.is_valid({**frame, "payload": {**payload, key: value}})
+
+
+def test_rejected_command_needs_a_reason(gateway_schema) -> None:
+    frame = _gateway_fixture("command.ack")
+    frame["payload"]["status"] = "rejected"
+    for bad in (None, ""):
+        frame["payload"]["error_code"] = bad
+        assert not gateway_schema.is_valid(frame)
+    del frame["payload"]["error_code"]
+    assert not gateway_schema.is_valid(frame)
+    frame["payload"]["error_code"] = "lease_invalid"
+    gateway_schema.validate(frame)
+
+
+def test_worker_start_asyncapi_frames_resolve_to_the_openapi_bundle() -> None:
+    from referencing import Registry
+    from referencing.jsonschema import DRAFT202012
+
+    generated = PROTOCOL_ROOT / "generated"
+    document = json.loads((generated / "asyncapi/platform-events.asyncapi.json").read_text())
+    bundle = json.loads((generated / "openapi/openapi.json").read_text())
+    registry = Registry().with_resource(
+        (generated / "openapi/openapi.json").as_uri(), DRAFT202012.create_resource(bundle)
+    )
+    messages = document["channels"]["workerStart"]["messages"]
+    directions = {
+        "receive": {"command.ack", "run.start_requested", "run.started"},
+        "send": {"run.lease", "run.start_granted", "run.start_denied"},
+    }
+    for action, names in directions.items():
+        op = document["operations"][f"{action}WorkerStart"]
+        assert op["action"] == action
+        assert op["channel"]["$ref"] == "#/channels/workerStart"
+        assert {messages[m["$ref"].split("/")[-1]]["name"] for m in op["messages"]} == names
+    for message in messages.values():
+        frame = _gateway_fixture(message["name"])
+        schema = {
+            "$id": (generated / "asyncapi/platform-events.asyncapi.json").as_uri(),
+            **message["payload"],
+        }
+        validator = Draft202012Validator(schema, registry=registry, format_checker=FormatChecker())
+        validator.validate(frame)
+        for other in messages.values():
+            if other != message:
+                assert not validator.is_valid(_gateway_fixture(other["name"]))
+        if frame["type"] == "run.started":
+            del frame["correlation_id"]
+            assert not validator.is_valid(frame)
+        if frame["type"] == "run.lease":
+            frame["payload"]["kind"] = "scheduler"
+            assert not validator.is_valid(frame)
+
+
+def test_a04_admin_and_a05_permission_contract_shape() -> None:
+    openapi = json.loads((PROTOCOL_ROOT / "generated" / "openapi" / "openapi.json").read_text())
     schemas = openapi["components"]["schemas"]
     assert set(schemas["PermissionDecision"]["required"]) == {
         "allowed",
@@ -247,9 +382,7 @@ def test_a04_admin_and_a05_permission_contract_shape() -> None:
 
 
 def test_a06_a07_a09_contract_shapes_and_paths() -> None:
-    openapi = json.loads(
-        (PROTOCOL_ROOT / "generated" / "openapi" / "openapi.json").read_text()
-    )
+    openapi = json.loads((PROTOCOL_ROOT / "generated" / "openapi" / "openapi.json").read_text())
     schemas = openapi["components"]["schemas"]
     paths = openapi["paths"]
 
@@ -295,9 +428,7 @@ def test_implemented_a04_iam_routes_are_published_in_the_a_contract() -> None:
     from kyfab.core.config import Settings
 
     actual = create_app(Settings(environment="test", _env_file=None)).openapi()
-    contract = json.loads(
-        (PROTOCOL_ROOT / "generated" / "openapi" / "openapi.json").read_text()
-    )
+    contract = json.loads((PROTOCOL_ROOT / "generated" / "openapi" / "openapi.json").read_text())
     implemented = {
         path: methods
         for path, methods in actual["paths"].items()
@@ -315,9 +446,7 @@ def test_implemented_a05_permission_query_route_is_published() -> None:
     from kyfab.core.config import Settings
 
     actual = create_app(Settings(environment="test", _env_file=None)).openapi()
-    contract = json.loads(
-        (PROTOCOL_ROOT / "generated" / "openapi" / "openapi.json").read_text()
-    )
+    contract = json.loads((PROTOCOL_ROOT / "generated" / "openapi" / "openapi.json").read_text())
     assert "/api/v1/authz/query" in actual["paths"]
     assert actual["paths"]["/api/v1/authz/query"]["post"]["operationId"] == "queryPermission"
     assert "/api/v1/authz/query" in contract["paths"]
@@ -329,9 +458,7 @@ def test_implemented_a07_quota_routes_are_published() -> None:
     from kyfab.core.config import Settings
 
     actual = create_app(Settings(environment="test", _env_file=None)).openapi()
-    contract = json.loads(
-        (PROTOCOL_ROOT / "generated" / "openapi" / "openapi.json").read_text()
-    )
+    contract = json.loads((PROTOCOL_ROOT / "generated" / "openapi" / "openapi.json").read_text())
     paths = {
         "/api/v1/enterprises/{enterprise_id}/quota-policies": "get",
         "/api/v1/enterprises/{enterprise_id}/quota-policies/{key}": "put",
@@ -349,9 +476,7 @@ def test_implemented_a09_inbox_routes_are_published() -> None:
     from kyfab.core.config import Settings
 
     actual = create_app(Settings(environment="test", _env_file=None)).openapi()
-    contract = json.loads(
-        (PROTOCOL_ROOT / "generated" / "openapi" / "openapi.json").read_text()
-    )
+    contract = json.loads((PROTOCOL_ROOT / "generated" / "openapi" / "openapi.json").read_text())
     paths = {
         "/api/v1/me/inbox": "get",
         "/api/v1/me/inbox/{notification_id}/read": "post",
@@ -369,9 +494,7 @@ def test_implemented_a06_runtime_registration_route_is_published() -> None:
     from kyfab.core.config import Settings
 
     actual = create_app(Settings(environment="test", _env_file=None)).openapi()
-    contract = json.loads(
-        (PROTOCOL_ROOT / "generated" / "openapi" / "openapi.json").read_text()
-    )
+    contract = json.loads((PROTOCOL_ROOT / "generated" / "openapi" / "openapi.json").read_text())
     path = "/api/v1/enterprises/{enterprise_id}/runtime-registration-tokens"
     assert (
         actual["paths"][path]["post"]["operationId"]
@@ -380,9 +503,7 @@ def test_implemented_a06_runtime_registration_route_is_published() -> None:
 
 
 def test_c_contract_covers_the_work_and_knowledge_surface() -> None:
-    contract = json.loads(
-        (PROTOCOL_ROOT / "generated" / "openapi" / "openapi.json").read_text()
-    )
+    contract = json.loads((PROTOCOL_ROOT / "generated" / "openapi" / "openapi.json").read_text())
     paths = contract["paths"]
 
     assert contract["info"]["x-contract-owner"] == "X"
@@ -425,9 +546,7 @@ def test_the_merged_contract_is_the_single_normative_source() -> None:
     """
     import yaml
 
-    source = yaml.safe_load(
-        (PROTOCOL_ROOT / "contracts" / "openapi" / "openapi.yaml").read_text()
-    )
+    source = yaml.safe_load((PROTOCOL_ROOT / "contracts" / "openapi" / "openapi.yaml").read_text())
     declared: set[tuple[str, str]] = set()
     for kind in ("schemas", "responses", "parameters", "securitySchemes"):
         for name in source.get("components", {}).get(kind, {}) or {}:
@@ -537,6 +656,9 @@ def test_gateway_frame_types_cover_the_documented_protocol() -> None:
         "node.hello",
         "node.welcome",
         "node.heartbeat",
+        "run.start_requested",
+        "run.start_granted",
+        "run.start_denied",
         "run.started",
         "run.event",
         "run.completed",
@@ -552,9 +674,7 @@ def test_gateway_frame_types_cover_the_documented_protocol() -> None:
 
 
 def test_b_contract_covers_the_agent_and_execution_surface() -> None:
-    source = yaml.safe_load(
-        (PROTOCOL_ROOT / "contracts" / "openapi" / "openapi.yaml").read_text()
-    )
+    source = yaml.safe_load((PROTOCOL_ROOT / "contracts" / "openapi" / "openapi.yaml").read_text())
     paths = set(source["paths"])
     # docs/architecture/interface-contracts.md sections 3.2 and 3.5.
     assert {
@@ -624,9 +744,7 @@ def test_b_write_operations_require_idempotency_key() -> None:
     tags); the A auth/session flows are exempt by the state/ticket
     one-time semantics documented alongside this rule.
     """
-    source = yaml.safe_load(
-        (PROTOCOL_ROOT / "contracts" / "openapi" / "openapi.yaml").read_text()
-    )
+    source = yaml.safe_load((PROTOCOL_ROOT / "contracts" / "openapi" / "openapi.yaml").read_text())
     b_tags = {"agents", "runtimes", "project-agents", "runs", "tool-approvals"}
     write_methods = {"post", "patch", "put", "delete"}
     for path, path_item in source["paths"].items():
@@ -655,9 +773,7 @@ def test_b_write_operations_require_idempotency_key() -> None:
 
 def test_b_state_resources_carry_state_version_and_commands_expect_version() -> None:
     """state-machines.md: state resources expose state_version; commands echo it."""
-    source = yaml.safe_load(
-        (PROTOCOL_ROOT / "contracts" / "openapi" / "openapi.yaml").read_text()
-    )
+    source = yaml.safe_load((PROTOCOL_ROOT / "contracts" / "openapi" / "openapi.yaml").read_text())
     schemas = source["components"]["schemas"]
     for resource in ["Agent", "AgentDetail", "ProjectAgentBinding", "Run", "RunToolApproval"]:
         props = schemas[resource]["properties"]
@@ -683,9 +799,7 @@ def test_b_state_resources_carry_state_version_and_commands_expect_version() -> 
 
 def test_b_run_event_data_union_covers_every_stream_event_type() -> None:
     """RunEvent.data must be a typed payload per RunStreamEventType, not open."""
-    source = yaml.safe_load(
-        (PROTOCOL_ROOT / "contracts" / "openapi" / "openapi.yaml").read_text()
-    )
+    source = yaml.safe_load((PROTOCOL_ROOT / "contracts" / "openapi" / "openapi.yaml").read_text())
     schemas = source["components"]["schemas"]
     event_types = set(schemas["RunStreamEventType"]["enum"])
     union = schemas["RunEventDataUnion"]["oneOf"]
@@ -739,13 +853,12 @@ def test_b_run_event_type_is_machine_bound_to_its_data_payload() -> None:
     assert validator.is_valid({**envelope, "type": "status", "data": payloads["status"]})
     # Every type/payload mismatch from the cross product is rejected.
     for event_type, payload in payloads.items():
-        for other_type, other_payload in payloads.items():
+        for other_type in payloads:
             if event_type == other_type:
                 continue
             value = {**envelope, "type": other_type, "data": payload}
             assert not validator.is_valid(value), (
-                f"RunEvent type={other_type!r} wrongly accepted the "
-                f"{event_type!r} payload"
+                f"RunEvent type={other_type!r} wrongly accepted the {event_type!r} payload"
             )
 
 
@@ -796,7 +909,13 @@ def test_gateway_frame_type_is_machine_bound_to_its_payload() -> None:
     envelope = {"protocol_version": 1, "message_id": "frame-1"}
 
     def frame(frame_type: str, payload: dict) -> dict:
-        return {**envelope, "type": frame_type, "command_id": None, "correlation_id": None, "payload": payload}
+        return {
+            **envelope,
+            "type": frame_type,
+            "command_id": None,
+            "correlation_id": None,
+            "payload": payload,
+        }
 
     # Matching (type, payload) pairs validate.
     for frame_type, payload in payloads.items():
@@ -805,13 +924,12 @@ def test_gateway_frame_type_is_machine_bound_to_its_payload() -> None:
         )
     # Every cross-type mismatch from the product is rejected.
     for frame_type, payload in payloads.items():
-        for other_type, other_payload in payloads.items():
+        for other_type in payloads:
             if frame_type == other_type:
                 continue
             value = frame(other_type, payload)
             assert not validator.is_valid(value), (
-                f"GatewayFrame type={other_type!r} wrongly accepted the "
-                f"{frame_type!r} payload"
+                f"GatewayFrame type={other_type!r} wrongly accepted the {frame_type!r} payload"
             )
 
 
@@ -830,9 +948,7 @@ def test_all_of_branches_never_close_the_object() -> None:
     contract and fails on any branch that closes the object.
     """
     for source_file in OPENAPI_SOURCE_FILES:
-        source = yaml.safe_load(
-            (PROTOCOL_ROOT / "contracts" / "openapi" / source_file).read_text()
-        )
+        source = yaml.safe_load((PROTOCOL_ROOT / "contracts" / "openapi" / source_file).read_text())
         schemas = source["components"]["schemas"]
         for schema_name, definition in schemas.items():
             branches = definition.get("allOf")
